@@ -1,2 +1,6 @@
 dist/
 build/
+radio/bin/modem73
+radio/bin/modem73.exe
+modem/out/
+modem/work/
