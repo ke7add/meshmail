@@ -1,4 +1,4 @@
-# Meshmail 0.2.1
+# Meshmail 0.2.2
 
 A mailbox and mesh router for amateur radio in one program. This version runs
 on a **simulated** radio channel. It has no real modem and never transmits.
@@ -12,8 +12,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.2.1_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.2.1_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.2.2_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.2.2_amd64.deb    # Ubuntu or Debian PC
 
 It runs in the background. Open http://127.0.0.1:8073 on that computer. To
 open the screens from another computer, set an address and a password in
