@@ -17,12 +17,13 @@ import (
 	"unicode/utf8"
 
 	"meshmail/core"
+	"meshmail/radio"
 	"meshmail/sim"
 )
 
 type Settings struct {
 	Call       string          `json:"call"`
-	Mode       string          `json:"mode"` // practice or join
+	Mode       string          `json:"mode"` // practice, join or radio
 	Role       int             `json:"role"`
 	Place      int             `json:"place"`
 	Join       string          `json:"join"`  // address of the hosting computer
@@ -36,6 +37,7 @@ type Settings struct {
 	Off        map[string]bool `json:"off"`  // simulated stations switched off
 	AutoUpdate bool            `json:"autoUpdate"`
 	UpdateURL  string          `json:"updateUrl"` // empty means the built-in address
+	Radio      radio.Config    `json:"radio"`     // for mode radio
 }
 
 type practiceStation struct {
@@ -55,6 +57,7 @@ type engine struct {
 	host     *sim.Host
 	hostErr  string
 	guest    *sim.Guest
+	link     *radio.Link // a real modem, in mode radio
 	stations []*practiceStation
 }
 
@@ -83,6 +86,11 @@ func OpenApp(dir string) (*App, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("could not read settings.json: %w", err)
+	}
+	if a.set.Mode == "radio" {
+		// A real radio never starts keyed: after every start the owner
+		// switches transmit on by hand.
+		a.set.TxOff = true
 	}
 	if a.set.Call != "" {
 		if err := a.start(); err != nil {
@@ -117,7 +125,22 @@ func (a *App) start() error {
 	cfg := core.Config{Call: call, Role: role, Wide: !s.Narrow, TxOff: s.TxOff, HopLimit: s.HopLimit, Mailbox: s.Hold}
 	cfg.Lat, cfg.Lon = latlon(place.X, place.Y)
 	var ports []core.Port
-	if s.Mode == "join" {
+	if s.Mode == "radio" {
+		cfg.Lat, cfg.Lon = 0, 0 // a real station's position is not known yet
+		e.loop = core.NewLoop(now)
+		rc := s.Radio
+		rc.Defaults()
+		rc.Call = call.String()
+		rc.Audio = os.Getenv("MESHMAIL_RADIO_AUDIO") // tests only: audio over TCP in place of a sound card
+		bin := ""
+		if rc.Kind == "builtin" {
+			if bin, err = radio.Unpack(filepath.Join(a.dir, "modem")); err != nil {
+				return err
+			}
+		}
+		e.link = radio.New(e.loop, rc, bin)
+		ports = append(ports, core.Port{Name: "radio", Modem: e.link})
+	} else if s.Mode == "join" {
 		e.loop = core.NewLoop(now)
 		e.guest = sim.Join(e.loop, s.Join, call.String(), role, s.Place)
 		for i, r := range e.guest.Radios {
@@ -149,7 +172,18 @@ func (a *App) start() error {
 	}
 	e.node = core.NewNode(e.loop, cfg, store, ports, now.UnixNano())
 	e.loop.SetSpeed(s.Speed)
-	if e.guest != nil {
+	if e.link != nil {
+		e.loop.SetSpeed(1)
+		up := false
+		go e.link.Run(func() {
+			if !up {
+				up = true
+				e.node.Start()
+			} else {
+				e.node.Reconnected()
+			}
+		})
+	} else if e.guest != nil {
 		up := false
 		go e.guest.Run(func() {
 			if !up {
@@ -248,6 +282,9 @@ func (a *App) stop() {
 	if e.guest != nil {
 		e.guest.Stop()
 	}
+	if e.link != nil {
+		e.link.Stop()
+	}
 	e.loop.Do(func() {
 		e.node.Stop()
 		for _, p := range e.stations {
@@ -294,7 +331,7 @@ func (a *App) Change(b []byte) error {
 	}
 	next.Call = call.String()
 	switch {
-	case next.Mode != "practice" && next.Mode != "join":
+	case next.Mode != "practice" && next.Mode != "join" && next.Mode != "radio":
 		return errors.New("Choose how to connect.")
 	case next.Mode == "join" && next.Join == "":
 		return errors.New("Enter the address shown on the other computer.")
@@ -311,6 +348,19 @@ func (a *App) Change(b []byte) error {
 		}
 	}
 	old := a.set
+	if next.Mode == "radio" {
+		next.Radio.Defaults()
+		if err := next.Radio.Check(); err != nil {
+			return err
+		}
+		if next.Radio.Kind == "builtin" && !radio.HasBuiltin() {
+			return errors.New("This build of Meshmail has no built-in modem for this kind of computer. Choose “Another modem” and give its address.")
+		}
+		next.Speed = 1
+		if old.Mode != "radio" {
+			next.TxOff = true // going on a real radio always starts with transmit off
+		}
+	}
 	if next.Role != old.Role && next.Hold == old.Hold {
 		next.Hold = next.Role != 0 // repeaters hold mail unless told not to
 	}
@@ -320,7 +370,7 @@ func (a *App) Change(b []byte) error {
 		return fmt.Errorf("The settings could not be saved: %w", err)
 	}
 	if a.eng == nil || next.Call != old.Call || next.Mode != old.Mode || next.Role != old.Role || next.Place != old.Place ||
-		next.Join != old.Join || next.Share != old.Share || next.Hold != old.Hold {
+		next.Join != old.Join || next.Share != old.Share || next.Hold != old.Hold || next.Mode == "radio" && next.Radio != old.Radio {
 		a.stop()
 		if err := a.start(); err != nil {
 			a.err = err.Error()
@@ -463,6 +513,19 @@ type State struct {
 	Link     string                 `json:"link"`
 	LinkOK   bool                   `json:"linkOk"`
 	Update   UpdateView             `json:"update"`
+	Radio    radioView              `json:"radio"`
+}
+
+// radioView is what the screens show about a real modem.
+type radioView struct {
+	Builtin bool     `json:"builtin"` // this build carries modem73 for this computer
+	Modem73 string   `json:"modem73"` // its version
+	On      bool     `json:"on"`      // a real modem is in use
+	Status  string   `json:"status"`
+	OK      bool     `json:"ok"`
+	Keyed   bool     `json:"keyed"` // the radio is transmitting right now
+	Level   float64  `json:"level"` // receive audio of the last frame heard, dBFS
+	Lines   []string `json:"lines"` // the modem's own last words
 }
 
 // State gathers everything the screens show. view names a practice station
@@ -474,6 +537,7 @@ func (a *App) State(view string) *State {
 	if a.up != nil {
 		s.Update = a.up.View()
 	}
+	s.Radio.Builtin, s.Radio.Modem73 = radio.HasBuiltin(), radio.Modem73
 	a.do(func(e *engine) error {
 		s.Ready = true
 		s.Now = e.loop.Stamp().Unix()
@@ -515,6 +579,13 @@ func (a *App) State(view string) *State {
 			s.Link, s.LinkOK = e.guest.Status()
 			s.Settings.Speed = e.loop.Speed()
 		}
+		if e.link != nil {
+			r := &s.Radio
+			r.On = true
+			r.Status, r.OK = e.link.Status()
+			r.Lines, r.Level, r.Keyed = e.link.Detail()
+			s.Link, s.LinkOK = r.Status, r.OK
+		}
 		return nil
 	})
 	return s
@@ -529,6 +600,16 @@ func localAddresses() []string {
 		}
 	}
 	return out
+}
+
+// Devices lists the sound cards and keying interfaces the built-in modem can
+// see. Nothing is opened or keyed.
+func (a *App) Devices() (radio.Devices, error) {
+	bin, err := radio.Unpack(filepath.Join(a.dir, "modem"))
+	if err != nil {
+		return radio.Devices{}, err
+	}
+	return radio.ListDevices(bin)
 }
 
 // Close stops the station. Everything it needs is already on disk.

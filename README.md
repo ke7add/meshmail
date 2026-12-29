@@ -1,7 +1,9 @@
-# Meshmail 0.2.2
+# Meshmail 0.3.0
 
-A mailbox and mesh router for amateur radio in one program. This version runs
-on a **simulated** radio channel. It has no real modem and never transmits.
+A mailbox and mesh router for amateur radio in one program. It starts on a
+**simulated** radio channel, which never transmits. New in this version: it
+can also run a **real radio** through the modem73 modem it carries inside.
+On a real radio, transmit is off until you switch it on, every time.
 
 ## Start it
 
@@ -12,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.2.2_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.2.2_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.0_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.0_amd64.deb    # Ubuntu or Debian PC
 
 It runs in the background. Open http://127.0.0.1:8073 on that computer. To
 open the screens from another computer, set an address and a password in
@@ -30,6 +32,40 @@ crosses your network unencrypted, so use this only on a network you trust.
 
 Under Practice region you can run time up to 20 times faster.
 
+## A real radio
+
+This part is new and has only been tested with two copies joined by audio
+in software. It has not yet been on the air.
+
+You need an FM radio, a sound card interface between radio and computer, and
+a way to key the radio (most interfaces, such as the Masters Communications
+DRA, key through the sound chip).
+
+1. Close any other program that uses the interface, such as VARA FM.
+2. In Radio and setup, under Station setup, set "Connect to" to "A real
+   radio, through a modem" and save. Meshmail starts its built-in modem,
+   modem73, with transmit off and keying set to "listen only".
+3. Under Modem, choose the interface's sound card for both directions and
+   how the radio is keyed, then "Save and restart the modem".
+4. Watch the Stations screen. Other Meshmail stations appear as they are heard.
+5. When you are ready to transmit, tick "Allow transmit on the real radio".
+   From then on Meshmail keys the radio by itself: a hello every ten
+   minutes, answers to other stations, and your mail.
+
+Transmit goes back to off whenever Meshmail starts. You are the control
+operator. Every frame carries your callsign, in the modem's header and in
+Meshmail's own. Messages are signed, never encrypted.
+
+modem73 puts every mode in 2.4 kHz of audio, so it fits a narrow FM voice
+channel. Meshmail chooses the mode for each frame: a sturdy one (QPSK) for
+short frames and weak signals, and faster ones (16-QAM, 64-QAM) for long
+messages to stations it hears strongly. On Windows 11, turn off "Audio
+enhancements" for the interface's input, or modem73 hears nothing.
+
+"Another modem you start yourself" connects to any modem with KISS over TCP,
+such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
+set in that modem. Every station on a channel must use the same modem.
+
 ## Two computers
 
 On the first, open Radio and setup and tick "Let other computers join". On
@@ -40,10 +76,10 @@ number such as -1. This uses TCP port 7373, with no password.
 ## What is real and what is not
 
 Real: messages, signatures, receipts, mailboxes, hop limit, route tables,
-directory, retries and storage on disk. Simulated: the radio channel, with
-modem73's published speeds and guessed range, collisions and loss.
+directory, retries and storage on disk, and the modem when "A real radio" is
+chosen. Simulated: the practice channel, with guessed range, collisions and loss.
 
-Not in this version: a real modem, links to other regions
+Not in this version: more than one radio per station, links to other regions
 by HF or internet, relayed position beacons, and links to APRS or Winlink.
 
 Known limits:
@@ -89,8 +125,15 @@ lost, everyone has to install the next version by hand.
 - `core/` mesh frames, links, routing, mail. The `Modem` interface in
   `frame.go` is the slot for a real modem.
 - `sim/` the simulated channel, the made-up region, joining over a network.
+- `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
+- `modem/build.sh` fetches and builds modem73 for the three kinds of computer.
 - `launcher.go`, `update.go`, `release/` updates and rollback.
 - `web/`, `app.go`, `main.go` the screens and the program around them.
 
-`go test ./...` runs the tests. `./build.sh` makes the packages.
-Free to use and change under the MIT licence.
+`go test ./...` runs the tests. `modem/build.sh` builds modem73, then
+`./build.sh` makes the packages. The radio tests run two real copies of
+modem73 joined by audio in software, and take a few minutes; `go test -short
+./...` skips them.
+
+Free to use and change under the MIT licence. modem73 is public domain;
+the licences of its parts are in THIRD-PARTY.txt in each package.

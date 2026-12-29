@@ -1,5 +1,6 @@
 // Meshmail is a mailbox and mesh router for amateur radio in one program.
-// This version runs on a simulated radio channel and never transmits.
+// It practices on a simulated radio channel, and can run a real modem with the
+// owner's transmit switch off until they turn it on.
 package main
 
 import (
@@ -23,7 +24,7 @@ import (
 	"meshmail/release"
 )
 
-var version = "0.2.2" // a test build may set another
+var version = "0.3.0" // a test build may set another
 
 //go:embed web
 var web embed.FS
@@ -190,6 +191,10 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {})
 	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, a.State(r.URL.Query().Get("view")), nil)
+	})
+	m.HandleFunc("GET /api/radio/devices", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.Devices()
+		reply(w, d, err)
 	})
 	post := func(path string, f func([]byte) (any, error)) {
 		m.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
