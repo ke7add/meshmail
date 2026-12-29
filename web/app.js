@@ -1,0 +1,314 @@
+"use strict";
+const $ = id => document.getElementById(id);
+// h builds an element. Text is always set as text, so messages cannot carry markup.
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "value" || k === "checked") e[k] = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat(3)) if (c != null && c !== false) e.append(c);
+  return e;
+}
+const SVG = "http://www.w3.org/2000/svg";
+function s(tag, props, ...kids) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(props || {})) if (v != null) e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+}
+const mono = t => h("span", { class: "mono" }, t);
+const btn = (t, f, o = {}) => h("button", { type: "button", class: "b " + (o.main ? "main" : ""), onclick: f, "aria-pressed": o.on == null ? null : String(o.on), disabled: o.disabled }, t);
+
+let S = null, page = "mail", folder = "inbox", open = null, draft = null, view = "QB1WST", undo = null, last = "", gone = 0, loaded = "";
+
+async function call(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "X-Meshmail": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "That did not work.");
+  return j;
+}
+async function refresh() {
+  try {
+    S = await call("/api/state?view=" + encodeURIComponent(page === "region" ? view : ""));
+    gone = 0;
+    if (loaded && loaded !== S.version && !draft) return location.reload();
+    loaded = loaded || S.version;
+  } catch (e) { gone++; }
+  draw();
+}
+let timer = 0;
+async function tick() { clearTimeout(timer); await refresh(); timer = setTimeout(tick, 1000); }
+
+function say(text) { const a = $("alert"); a.hidden = !text; if (a.textContent !== text) a.textContent = text; }
+let problem = "", problemAt = 0;
+function fail(e) { problem = e.message; problemAt = Date.now(); draw(true); }
+async function change(o) { try { await call("/api/settings", o); problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
+
+const ago = n => n < 60 ? "just now" : n < 3600 ? Math.floor(n / 60) + " min ago" : n < 86400 ? Math.floor(n / 3600) + " h ago" : Math.floor(n / 86400) + " d ago";
+function when(t) { const d = new Date(t * 1000), n = new Date(); return d.toDateString() === n.toDateString() ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : d.toLocaleDateString([], { month: "short", day: "numeric" }); }
+const clock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+
+// Sped-up practice time leaves Meshmail's clock ahead until it is restarted.
+function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 1000) / 60) : 0; return m < 2 ? "" : m < 120 ? m + " minutes" : Math.round(m / 60) + " hours"; }
+
+const pages = [["mail", "Mailbox"], ["stations", "Stations"], ["routes", "Routes"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
+
+function draw(force) {
+  if (problem && Date.now() - problemAt > 12000) problem = "";
+  say(gone > 1 ? "Meshmail has stopped. Start it again, and this page will carry on." : problem || (S && S.error) || (S && !S.linkOk ? S.link : ""));
+  if (!S) return;
+  const a = ahead(), b = "Practice channel: nothing here transmits on the air." + (a ? " Its clock is " + a + " ahead of yours because time was sped up. Restarting Meshmail sets it right." : "");
+  if ($("banner").textContent !== b) $("banner").textContent = b;
+  const need = !S.settings.call;
+  const unread = S.ready ? S.mail.inbox.filter(m => !m.read).length : 0;
+  const top = JSON.stringify([need, page, unread, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100)]);
+  if (top !== draw.top) {
+    draw.top = top;
+    $("who").replaceChildren(...(need ? [] : ["You are ", mono(S.settings.call)]));
+    $("nav").replaceChildren(...(need ? [] : pages.filter(p => p[0] !== "region" || S.settings.mode === "practice").map(([id, name]) =>
+      h("button", { type: "button", "aria-current": id === page ? "page" : null, onclick: () => go(id) }, name, id === "mail" && unread ? h("span", {}, String(unread)) : null))));
+    $("facts").replaceChildren(...(need || !S.me ? [] : [h("div", {}, "Transmit: ", S.settings.txOff ? "off" : "on", " (simulated)"),
+      h("div", {}, "Home repeater: ", S.me.home || (S.settings.role === 2 ? "not needed" : "looking")), h("div", {}, "Channel use: ", Math.round(S.me.load * 100) + "%"), h("div", {}, "Version ", S.version)]));
+  }
+  const body = need ? null : page;
+  // Rebuild a screen only when what it shows has changed, and never under someone's typing.
+  const key = JSON.stringify([body, folder, open, view, undo, draft && draft.id, need ? 0 : show[body].key()]);
+  if (key === last && !force) return;
+  const f = document.activeElement;
+  if (!force && f && $("page").contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName) && f.type !== "checkbox" && last && JSON.parse(last)[0] === body && !draft) return;
+  last = key;
+  if (need) { if (!$("setup")) $("page").replaceChildren(setupForm(true)); return; }
+  const focus = f && f.dataset ? f.dataset.k : null;
+  show[body].draw($("page"));
+  if (focus) { const e = document.querySelector(`[data-k="${CSS.escape(focus)}"]`); if (e) e.focus(); }
+}
+function go(p) { page = p; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
+
+const show = {};
+
+// ---- mailbox ----
+const folders = [["inbox", "Inbox"], ["sent", "Sent"], ["held", "Held for others"], ["trash", "Deleted"]];
+const notes = { inbox: "Mail for you, saved on this computer.", sent: "Mail you wrote, and where each message is now.", held: "Mail this station is keeping for others until they are heard.", trash: "Kept for 14 days, then removed." };
+function status(m) {
+  if (folder === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
+  if (folder === "held") return "For " + m.to + (m.kind === 1 ? ", a receipt" : m.kind === 2 ? ", a delivery notice" : "");
+  return { waiting: "Waiting on this computer", sending: "On its way", held: "Waiting in the mailbox at " + m.heldAt, delivered: "Delivered", expired: "Not delivered", received: "" }[m.status];
+}
+show.mail = {
+  key: () => [S.mail[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate()],
+  draw(root) {
+    const list = S.mail[folder], cur = list.find(m => m.id === open);
+    const left = h("div", { class: "stack" },
+      h("p", { class: "note" }, notes[folder]),
+      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(m.id === open), onclick: () => pick(m) },
+        h("span", { class: "top" }, mono(folder === "sent" ? m.to : m.from), h("span", {}, when(m.time))),
+        h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, "Nothing here yet."));
+    let right = $("compose");
+    if (!draft) right = cur ? reader(cur) : h("p", { class: "note" }, list.length ? "Pick a message to read it." : "");
+    else if (!right || right.dataset.id !== String(draft.id)) right = compose();
+    const heads = [h("div", { class: "row between" }, h("h1", {}, "Mailbox"), btn("Write a message", () => write(""), { main: true })),
+      h("div", { class: "row", role: "group", "aria-label": "Folders" }, folders.filter(f => f[0] !== "held" || S.settings.hold || S.mail.held.length).map(([id, name]) => {
+        const n = id === "inbox" ? S.mail.inbox.filter(m => !m.read).length : id === "held" ? S.mail.held.length : 0;
+        return btn(name + (n ? " (" + n + ")" : ""), () => { folder = id; open = null; draft = null; undo = null; draw(true); }, { on: folder === id });
+      })), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
+    if (draft && right.isConnected) { // keep the form, with its cursor, where it is
+      const cols = right.parentNode;
+      cols.firstChild.replaceWith(left);
+      while (root.firstChild !== cols) root.firstChild.remove();
+      cols.before(...heads.filter(Boolean));
+      return;
+    }
+    root.replaceChildren(...heads.filter(Boolean), h("div", { class: "cols" }, left, h("div", { class: "wide", id: "right" }, right)));
+    if (draft) { const c = $("compose"); $("right").replaceWith(c); c.classList.add("wide"); }
+  }
+};
+async function act(action, id) { try { await call("/api/mail", { action, id }); } catch (e) { fail(e); } await refresh(); }
+function pick(m) { open = m.id; draft = null; undo = null; if (folder === "inbox" && !m.read) act("read", m.id); draw(true); }
+function reader(m) {
+  const key = { first: "Signed. This is the first message seen from this callsign, so its key is now remembered.", same: "Signed with the same key as before.", changed: "Warning: this callsign used a different key before. Someone else may be using the callsign, or the sender set up a new computer." }[m.keyState];
+  return h("article", { class: "stack" }, h("h2", {}, m.subject || (m.kind ? "Receipt" : "(no subject)")),
+    h("p", { class: "note" }, "From ", mono(m.from), " to ", mono(m.to), ", " + new Date(m.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
+    m.body ? h("p", { class: "body" }, m.body) : null, key ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
+    m.steps && m.steps.length ? h("div", { class: "box" }, h("h3", {}, folder === "inbox" ? "How it got here" : "Where this message is"), h("ol", { class: "steps", "aria-live": "polite" }, m.steps.map(x => h("li", {}, x.text, h("time", {}, clock(x.at)))))) : null,
+    h("div", { class: "row" }, folder === "inbox" ? btn("Reply", () => write(m.from, /^Re: /.test(m.subject) ? m.subject : [..."Re: " + m.subject].slice(0, 60).join("")), { main: true }) : null,
+      folder === "trash" ? btn("Put back", () => { open = null; act("restore", m.id); }) : null,
+      btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => {
+        if (folder === "held" && !confirmOnce(m.id)) return;
+        open = null; if (folder === "inbox" || folder === "sent") undo = m.id; act("delete", m.id);
+      }), arm === m.id ? h("span", { class: "note" }, "This cannot be undone. Press again to remove it.") : null));
+}
+let arm = null;
+function confirmOnce(id) { if (arm === id) { arm = null; return true; } arm = id; draw(true); return false; }
+function write(to, subject) { page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) f.elements[to ? 2 : 0].focus(); }); }
+function known() {
+  const all = new Set();
+  for (const m of [...S.mail.inbox.map(m => m.from), ...S.mail.sent.map(m => m.to)]) all.add(m);
+  for (const n of S.me.neighbors) all.add(n.call);
+  for (const x of S.sites || []) if (x.role === "station") all.add(x.call);
+  all.delete(S.settings.call);
+  return [...all].sort();
+}
+function compose() {
+  const size = h("p", { class: "note" }), err = h("p", { class: "err", role: "alert", hidden: true });
+  const bytes = t => new TextEncoder().encode(t).length;
+  const f = h("form", { id: "compose", class: "stack", "data-id": draft.id, onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; err.hidden = true;
+    try {
+      const r = await call("/api/send", { to: to.value, subject: subj.value, body: body.value });
+      draft = null; f.remove(); folder = "sent"; open = r.id; await refresh();
+    } catch (x) { err.textContent = x.message; err.hidden = false; go.disabled = false; }
+  } }, h("h2", {}, "New message"));
+  const to = h("input", { value: draft.to, list: "calls", autocomplete: "off", spellcheck: "false", maxlength: 12, required: true });
+  const subj = h("input", { value: draft.subject, maxlength: 60 });
+  const body = h("textarea", { rows: 7 });
+  const go = h("button", { type: "submit", class: "b main" }, "Send");
+  const count = () => {
+    const n = 130 + bytes(subj.value) + bytes(body.value), one = n <= 205, k = one ? 1 : Math.ceil(n / 973);
+    const sec = k * ((one ? 1.33 : 1.84) + 1.28), over = bytes(body.value) > 8000;
+    size.textContent = over ? "Too long: 8,000 characters is the most." : `About ${sec.toFixed(0)} seconds of airtime for each hop. Anyone listening can read this: messages are signed, not hidden.`;
+    go.disabled = over;
+  };
+  subj.addEventListener("input", count); body.addEventListener("input", count); count();
+  f.append(h("label", { class: "f" }, "To (callsign)", to), h("datalist", { id: "calls" }, known().map(c => h("option", { value: c }))), h("label", { class: "f" }, "Subject", subj), h("label", { class: "f" }, "Message", body), size, err,
+    h("div", { class: "row" }, go, btn("Cancel", () => { draft = null; f.remove(); draw(true); })));
+  return f;
+}
+
+// ---- stations ----
+function table(heads, rows, empty) { return rows.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map(x => h("th", { scope: "col" }, x)))), h("tbody", {}, rows.map(r => h("tr", {}, r.map((c, i) => h(i ? "td" : "th", i ? {} : { scope: "row" }, c))))))) : h("p", { class: "note" }, empty); }
+const KM = 79.85;
+function miles(a, b) { const x = (b.lon - a.lon) * KM, y = (b.lat - a.lat) * 111; return Math.hypot(x, y) * 0.621; }
+function map(points, links, label) {
+  const xs = points.map(p => p.lon * KM), ys = points.map(p => -p.lat * 111);
+  // Never zoom in so far that two stations fill the whole map.
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+  const w = Math.max(Math.max(...xs) - Math.min(...xs) + 32, 110), hh = Math.max(Math.max(...ys) - Math.min(...ys) + 28, 36), at = {};
+  const x0 = cx - w / 2, y0 = cy - hh / 2;
+  points.forEach((p, i) => at[p.call] = [xs[i], ys[i]]);
+  const g = s("svg", { class: "map", viewBox: `${x0} ${y0} ${w} ${hh}`, role: "img", "aria-label": label });
+  for (const [a, b, strong] of links) if (at[a] && at[b]) g.append(s("line", { x1: at[a][0], y1: at[a][1], x2: at[b][0], y2: at[b][1], stroke: strong ? "#f0a07f" : "#5f8d93", "stroke-width": strong ? .7 : .5 }));
+  const f = Math.max(2.6, w / 62);
+  for (const p of points) {
+    const [x, y] = at[p.call];
+    g.append(p.role === "station" ? s("circle", { cx: x, cy: y, r: f * .45, fill: p.off ? "none" : p.me ? "#f0a07f" : "#fff", stroke: "#fff", "stroke-width": .3 }) : s("path", { d: `M${x} ${y - f * .8}l${f * .8} ${f * 1.4}h${-f * 1.6}z`, fill: p.off ? "none" : p.role[0] === "b" ? "#fff" : "#9cc3c8", stroke: "#fff", "stroke-width": .3 }));
+    g.append(s("text", { x, y: p.role === "station" ? y - f * .8 : y + f * 1.6, "text-anchor": "middle", "font-size": f, "font-family": "Consolas,monospace", "font-weight": 600, fill: p.off ? "#9cc3c8" : "#fff" }, p.call + (p.off ? " off" : "")));
+  }
+  return g;
+}
+const meAt = () => ({ call: S.settings.call, role: S.me.role, lat: S.lat, lon: S.lon, me: true });
+show.stations = {
+  key: () => [S.me.neighbors.map(n => [n.call, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), Math.floor(n.ago / 60), Math.round(n.quality * 10)]), S.me.home],
+  draw(root) {
+    const ns = S.me.neighbors, by = {};
+    ns.forEach(n => by[n.call] = by[n.call] || n);
+    const pts = [meAt(), ...Object.values(by).filter(n => n.lat || n.lon).map(n => ({ ...n, off: n.down }))];
+    root.replaceChildren(h("h1", {}, "Stations heard"), h("p", {}, ns.length ? "These stations reach you directly. Everyone else is reached through a repeater." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
+      pts.length > 1 ? map(pts, ns.map(n => [S.settings.call, n.call, n.call === S.me.home]), "Map of stations heard directly") : "",
+      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home repeater" : ""), n.lat ? miles(meAt(), n).toFixed(0) + " mi" : "not given", Math.round(n.snr) + " dB on " + n.band + (n.down ? ", not answering" : ""), [n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : ""].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""));
+  }
+};
+
+// ---- routes ----
+function logBox(v) { return h("details", { open: page === "region" }, h("summary", {}, "What it has been doing"), h("ol", { class: "steps", reversed: true }, v.log.map(l => h("li", {}, l.text, h("time", {}, ago(l.ago)))))); }
+const logKey = v => v.log.map(l => [l.text, Math.floor(l.ago / 60)]);
+show.routes = {
+  key: () => [S.me.home, S.settings.hopLimit, S.me.routes, S.me.directory.map(d => [d.call, d.home]), logKey(S.me), S.me.attached],
+  draw(root) {
+    const r = S.settings.role, lim = S.settings.hopLimit, set = n => change({ hopLimit: n });
+    root.replaceChildren(h("h1", {}, "Routes"),
+      h("p", {}, r === 2 ? "This station is a backbone repeater, so it keeps a route to every other backbone repeater and the directory of who uses which repeater." : "Your station only needs to know its home repeater. The big tables live on the backbone repeaters, which look up the rest of the way."),
+      h("div", { class: "box row" }, h("span", {}, "Home repeater: "), S.me.home ? mono(S.me.home) : r === 2 ? "not needed" : "looking for one"),
+      h("div", { class: "box row" }, h("strong", {}, "Hop limit"), btn("−", () => set(lim - 1), { disabled: lim <= 1 }), h("span", { class: "mono big", "aria-live": "polite" }, String(lim)), btn("+", () => set(lim + 1), { disabled: lim >= 16 }), h("span", { class: "note" }, lim === 8 ? "8 is the recommended limit: you plus 7 relays." : lim < 8 ? "Distant stations may only be reached by way of a mailbox." : "More than 8 can take over 30 seconds and uses everyone's airtime.")),
+      r === 2 ? tables(S.me) : r === 1 ? h("div", { class: "stack" }, h("h2", {}, "Stations using this repeater"), h("p", {}, S.me.attached.length ? S.me.attached.join(", ") : "None yet.")) : "", logBox(S.me));
+  }
+};
+function tables(v) {
+  return h("div", { class: "cols" }, h("div", { class: "stack" }, h("h2", {}, "Routes between backbone repeaters"), table(["To", "Next hop", "Airtime"], v.routes.map(r => [mono(r.to), r.lost ? "no route" : mono(r.via), r.lost ? "" : r.cost.toFixed(1) + " s"]), "None yet.")),
+    h("div", { class: "stack" }, h("h2", {}, "Directory: who uses which repeater"), table(["Callsign", "Repeater"], v.directory.map(d => [mono(d.call), mono(d.home)]), "None yet.")));
+}
+
+// ---- radio and setup ----
+function setupForm(first) {
+  const c = S.settings, err = h("p", { class: "err", role: "alert", hidden: true });
+  const callI = h("input", { value: c.call, maxlength: 12, required: true, spellcheck: "false", autocomplete: "off" });
+  const mode = h("select", { onchange: () => sync() }, h("option", { value: "practice" }, "A made-up region on this computer"), h("option", { value: "join" }, "The practice channel on another computer")); mode.value = c.mode;
+  const join = h("input", { value: c.join, placeholder: "192.168.1.20", spellcheck: "false" });
+  const role = h("select", {}, ["Station", "Area repeater", "Backbone repeater"].map((t, i) => h("option", { value: i }, t))); role.value = c.role;
+  const place = h("select", {}, S.places.map((p, i) => h("option", { value: i }, p.Name))); place.value = c.place;
+  const joinRow = h("label", { class: "f" }, "Address shown on the other computer", join);
+  const sync = () => { joinRow.hidden = mode.value !== "join"; }; sync();
+  const go = h("button", { type: "submit", class: "b main" }, first ? "Start" : "Save setup");
+  return h("form", { id: "setup", class: "stack", onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; err.hidden = true;
+    try { await call("/api/settings", { call: callI.value, mode: mode.value, join: join.value, role: +role.value, place: +place.value }); if (document.activeElement) document.activeElement.blur(); if (first) $("setup").remove(); page = first ? "mail" : page; draw.top = last = ""; await refresh(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; }
+    go.disabled = false;
+  } }, first ? [h("h1", {}, "Set up your station"), h("p", {}, "This version practices on a simulated radio channel. It never transmits, so you can try anything.")] : h("h2", {}, "Station setup"),
+    h("label", { class: "f" }, "Your callsign", callI), h("label", { class: "f" }, "Connect to", mode), joinRow, h("label", { class: "f" }, "This station is", role), h("label", { class: "f" }, "Where it stands on the practice map", place), err, h("div", { class: "row" }, go));
+}
+const check = (text, on, f, k) => h("label", { class: "c" }, h("input", { type: "checkbox", checked: on, "data-k": k, onchange: e => f(e.target.checked) }), h("span", {}, text));
+show.radio = {
+  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length],
+  draw(root) {
+    const c = S.settings;
+    root.replaceChildren(h("h1", {}, "Radio and setup"), h("div", { class: "cols" },
+      h("div", { class: "stack" }, h("h2", {}, "Radio"),
+        check("Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"),
+        check("Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide"),
+        check("Hold mail here for stations that are off the air", c.hold, v => change({ hold: v }), "hold"),
+        h("p", { class: "note" }, "The modem in use is a simulation with modem73's published speeds: about 5.5 kbit/s narrow and 10.5 wide. A real modem will plug in here after the radio test."),
+        c.mode === "practice" ? [h("h2", {}, "Other computers"), check("Let other computers on this network join this practice channel", c.share, v => change({ share: v }), "share"),
+          c.share && S.linkOk ? h("div", { class: "box stack" }, h("p", {}, "On the other computer, choose “The practice channel on another computer” and enter ", (S.address || []).length ? S.address.map((a, i) => [i ? " or " : "", mono(a)]) : "this computer's network address", "."), h("p", {}, (S.peers || []).length ? ["Joined: ", mono(S.peers.join(", "))] : "Nobody has joined yet."), h("p", { class: "note" }, "Windows may ask to allow Meshmail on private networks. Turn this on only on a network you trust.")) : null] : h("p", {}, S.link)),
+      setupForm(false)));
+  }
+};
+
+// ---- practice region ----
+show.region = {
+  key: () => [S.sites, S.settings.speed, S.settings.loss, S.peers, S.view && [S.view.routes, S.view.directory.map(d => [d.call, d.home]), S.view.home, S.view.attached, logKey(S.view), S.view.held, S.view.neighbors.map(n => [n.call, n.down])], S.me.home, S.me.neighbors.map(n => [n.call, n.down])],
+  draw(root) {
+    const c = S.settings, sites = S.sites || [], cur = sites.find(x => x.call === view) || sites[0], v = S.view;
+    const links = [...S.me.neighbors.filter(n => !n.down).map(n => [c.call, n.call, false])];
+    if (v) for (const n of v.neighbors) if (!n.down) links.push([v.call, n.call, true]);
+    const sel = (opts, val, f, k) => { const e = h("select", { "data-k": k, onchange: x => { x.target.blur(); f(+x.target.value); } }, opts.map(([a, b]) => h("option", { value: a }, b))); e.value = val; return e; };
+    root.replaceChildren(h("h1", {}, "Practice region"), h("p", {}, "These stations are made up. No real callsign starts with Q. Switch one off to see mail wait for it, or to see traffic find another way."),
+      map([meAt(), ...sites], links, "Map of the practice region"),
+      h("p", { class: "note" }, "Triangles are repeaters, white for the backbone. Orange lines are the links of the station picked below."),
+      h("div", { class: "cols" }, h("label", { class: "f" }, "Speed of time", sel([[1, "Real time"], [5, "5 times faster"], [20, "20 times faster"]], c.speed, x => change({ speed: x }), "speed")),
+        h("label", { class: "f" }, "Extra signal loss", sel([[0, "None"], [.1, "1 frame in 10"], [.3, "3 frames in 10"], [.5, "Half of all frames"]], c.loss, x => change({ loss: x }), "loss"))),
+      h("div", { class: "scroll" }, table(["Station", "What it is", "Mail", "Power", "Tables"], sites.map(x => [mono(x.call), x.note, x.role === "station" ? x.inbox + " received" : x.held + " held", btn(x.off ? "Switch on" : "Switch off", () => change({ off: { ...c.off, [x.call]: !x.off } })), btn("Look inside", () => { view = x.call; refresh().then(() => { const e = $("inside"); if (e) e.scrollIntoView({ block: "start" }); }); }, { on: x.call === cur.call })]), "")),
+      h("section", { class: "stack", id: "inside" }, h("h2", {}, "Inside ", mono(cur.call)), !v || v.call !== cur.call ? h("p", {}, "This station is switched off.") : [h("p", {}, cur.note + ". " + (v.home ? "Its home repeater is " + v.home + "." : "")),
+        v.role === "backbone repeater" ? tables(v) : v.role === "area repeater" ? h("p", {}, "Stations using it: ", v.attached.length ? v.attached.join(", ") : "none", ".") : null, logBox(v)]));
+  }
+};
+
+// ---- updates ----
+let waiting = false;
+async function upd(f) { waiting = true; draw(true); try { await f(); problem = ""; } catch (e) { fail(e); } waiting = false; last = ""; await refresh(); }
+show.updates = {
+  key: () => [S.version, S.update, S.settings.autoUpdate, waiting],
+  draw(root) {
+    const u = S.update, idle = !waiting && !u.busy;
+    const addr = h("input", { value: u.url, "aria-label": "Update address", spellcheck: "false", autocomplete: "off" });
+    const setAddr = url => upd(() => call("/api/update", { action: "address", url }));
+    const file = h("input", { type: "file", accept: ".zip", "aria-label": "Update file", onchange: () => { const f = file.files[0]; file.blur(); if (f) upd(async () => {
+      const r = await fetch("/api/update/file", { method: "POST", headers: { "X-Meshmail": "1" }, body: f });
+      if (!r.ok) throw new Error((await r.json()).error);
+    }); } });
+    root.replaceChildren(...[h("h1", {}, "Updates"), h("p", {}, "Version ", mono(S.version), " is running."), u.note ? h("p", { class: "box" }, u.note) : null,
+      !u.ready ? h("p", {}, "Updating is not set up in this version yet. It will be switched on once the release keys are chosen.") : null,
+      u.online ? h("div", { class: "stack" }, h("h2", {}, "From the internet"),
+        u.found ? h("p", {}, "Version ", mono(u.found), " is ready to install. ", u.notes) : h("p", { class: "note" }, u.checked ? "No newer version at the last check, " + when(u.checked) + "." : "Checked once a day."),
+        h("div", { class: "row" }, u.found ? btn("Install and restart", () => upd(() => call("/api/update", { action: "install" })), { main: true, disabled: !idle }) : null, btn("Check now", () => upd(() => call("/api/update", { action: "check" })), { disabled: !idle })),
+        check("Install new versions by themselves", S.settings.autoUpdate, v => change({ autoUpdate: v }), "auto")) : null,
+      u.ready ? h("details", {}, h("summary", {}, "Where updates come from"), h("p", {}, "Change this only if the project moves. A GitHub project address works too."),
+        h("div", { class: "row" }, addr, btn("Save address", () => setAddr(addr.value), { disabled: !idle }), u.own ? btn("Use the built-in address", () => setAddr(""), { disabled: !idle }) : null)) : null,
+      u.ready ? h("div", { class: "stack" }, h("h2", {}, "From a file"), h("p", {}, "For a computer with no internet. Pick an update file from a USB stick."), h("div", {}, file)) : null,
+      !idle ? h("p", { role: "status" }, u.busy || "Working", "…") : null, u.error && !problem ? h("p", { class: "err" }, u.error) : null,
+      u.ready ? h("p", { class: "note" }, "Only updates signed with the release keys are accepted. A new version must pass a self-check, or the old one comes back. Your mail is kept separately.") : null].filter(Boolean));
+  }
+};
+tick();
