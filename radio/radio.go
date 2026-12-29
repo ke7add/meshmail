@@ -1,0 +1,739 @@
+// Package radio connects Meshmail to a real modem. The built-in choice is
+// modem73, which Meshmail unpacks and runs itself; any other modem that
+// offers KISS over TCP (Dire Wolf, for one) can be used at its address.
+//
+// Nothing here keys a radio on its own. A frame is sent only when the mesh
+// asks for one, and the mesh asks only while the owner's transmit switch is on.
+package radio
+
+import (
+	"bufio"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"meshmail/core"
+)
+
+// Config is what the owner chooses on the Radio screen.
+type Config struct {
+	Kind    string `json:"kind"`    // "builtin" (modem73 run by Meshmail) or "kiss" (a modem at Addr)
+	Addr    string `json:"addr"`    // host:port of a KISS modem, for kind "kiss"
+	In      string `json:"in"`      // sound card the radio's receive audio comes in on
+	Out     string `json:"out"`     // sound card the transmit audio goes out on
+	PTT     string `json:"ptt"`     // none, cm108, com or vox
+	ComPort string `json:"comPort"` // serial port for PTT "com"
+	ComLine string `json:"comLine"` // rts, dtr or both, "-" in front inverts
+	Gpio    int    `json:"gpio"`    // CM108 pin, 3 on nearly every interface
+	TxLevel int    `json:"txLevel"` // transmit audio, 5 to 100 percent
+	TxDelay int    `json:"txDelay"` // ms between keying and data, 250 to 2500
+
+	Call  string `json:"-"` // the station's callsign, which modem73 puts in every frame's header
+	Audio string `json:"-"` // tests only: "tcp:host:port" in place of sound cards
+}
+
+// Defaults fills in what was left empty.
+func (c *Config) Defaults() {
+	if c.Kind == "" {
+		c.Kind = "builtin"
+	}
+	if c.In == "" {
+		c.In = "default"
+	}
+	if c.Out == "" {
+		c.Out = "default"
+	}
+	if c.PTT == "" {
+		c.PTT = "none"
+	}
+	if c.ComLine == "" {
+		c.ComLine = "rts"
+	}
+	if c.Gpio == 0 {
+		c.Gpio = 3
+	}
+	if c.TxLevel == 0 {
+		c.TxLevel = 60
+	}
+	if c.TxDelay == 0 {
+		c.TxDelay = 300
+	}
+}
+
+// Check says what is wrong with a configuration, in words for the screen.
+func (c *Config) Check() error {
+	switch {
+	case c.Kind != "builtin" && c.Kind != "kiss":
+		return errors.New("Choose which modem to use.")
+	case c.Kind == "kiss" && c.Addr == "":
+		return errors.New("Enter the modem's address, such as 127.0.0.1:8001.")
+	case c.PTT != "none" && c.PTT != "cm108" && c.PTT != "com" && c.PTT != "vox":
+		return errors.New("Choose how the radio is keyed.")
+	case c.PTT == "com" && c.ComPort == "":
+		return errors.New("Enter the serial port that keys the radio, such as COM4.")
+	case c.ComLine != "rts" && c.ComLine != "dtr" && c.ComLine != "both" && c.ComLine != "-rts" && c.ComLine != "-dtr" && c.ComLine != "-both":
+		return errors.New("The serial line must be rts, dtr or both.")
+	case c.Gpio < 1 || c.Gpio > 8:
+		return errors.New("The CM108 pin must be 1 to 8.")
+	case c.TxLevel < 5 || c.TxLevel > 100:
+		return errors.New("The transmit level must be 5 to 100.")
+	case c.TxDelay < 250 || c.TxDelay > 2500:
+		return errors.New("The key-up delay must be 250 to 2500 ms.")
+	}
+	for _, s := range []string{c.In, c.Out, c.ComPort, c.Addr} {
+		if strings.ContainsAny(s, "\r\n\x00") || len(s) > 200 {
+			return errors.New("That name has characters that cannot be used.")
+		}
+	}
+	return nil
+}
+
+// ---- modes ----
+
+// A mode is how one frame goes on the air. modem73's receiver decodes every
+// mode at once, so the sender is free to choose per frame.
+type mode struct {
+	name    string
+	oper    int // modem73's operating mode number
+	room    int // largest frame it carries, in bytes
+	symbols int // OFDM symbols of data
+}
+
+// The ladder. Short control frames always use the sturdiest mode. Mail uses
+// a sturdy mode unless the mesh has measured a strong signal ("wide" in the
+// mesh's words), when it uses a faster one.
+var (
+	modeSmall = mode{"QPSK 1/2 short", 1 << 4, 126, 4}
+	modeSure  = mode{"QPSK 1/2", 1<<4 | 1, 510, 16}
+	modeSureL = mode{"8PSK 2/3", 2<<4 | 1<<1 | 1, 1363, 22}
+	modeFastS = mode{"QAM16 2/3 short", 3<<4 | 1<<1, 339, 4}
+	modeFast  = mode{"QAM64 2/3 short", 4<<4 | 1<<1, 1363, 11}
+)
+
+func pick(n int, fast bool) mode {
+	switch {
+	case n <= modeSmall.room:
+		return modeSmall
+	case fast && n <= modeFastS.room:
+		return modeFastS
+	case fast:
+		return modeFast
+	case n <= modeSure.room:
+		return modeSure
+	}
+	return modeSureL
+}
+
+// An OFDM symbol with its guard, and the sync and header ahead of the data.
+const (
+	symbolTime = 146 * time.Millisecond
+	leadTime   = 680 * time.Millisecond
+)
+
+func (m mode) airtime(txDelay time.Duration) time.Duration {
+	return txDelay + leadTime + time.Duration(m.symbols)*symbolTime
+}
+
+// fastMode reports whether a received operating mode is one of the fast ones.
+func fastMode(oper int) bool { return oper>>4&7 >= 3 }
+
+// ---- the link ----
+
+// Link is a modem on a real radio. It implements core.Modem.
+type Link struct {
+	l   *core.Loop
+	cfg Config
+	bin string // unpacked modem73, for kind "builtin"
+
+	mu      sync.Mutex
+	status  string
+	ok      bool
+	stopped bool
+	cmd     *exec.Cmd
+	kiss    net.Conn
+	ctl     *control
+	lines   []string // the modem's own last words
+	heard   rxInfo
+	chBusy  bool
+	ptt     bool
+	level   float64
+
+	// touched only on the loop
+	rx      func(core.Rx)
+	sending bool
+	n       int
+}
+
+type rxInfo struct {
+	at   time.Time
+	snr  float64
+	oper int
+	ofdm bool
+}
+
+// New prepares a link. bin is the unpacked modem73 program, or "" for kind "kiss".
+func New(l *core.Loop, cfg Config, bin string) *Link {
+	cfg.Defaults()
+	return &Link{l: l, cfg: cfg, bin: bin, status: "Starting the modem"}
+}
+
+func (k *Link) CanWide() bool               { return k.cfg.Kind == "builtin" }
+func (k *Link) SetReceiver(f func(core.Rx)) { k.rx = f }
+
+// Busy is true while anyone, this station included, is on the channel.
+func (k *Link) Busy() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.sending || k.chBusy || k.ptt
+}
+
+// Airtime and Slack let the mesh time a real radio, which is slower to turn
+// round than the simulated one.
+func (k *Link) Airtime(n int, wide bool) time.Duration {
+	if k.cfg.Kind != "builtin" {
+		return 500*time.Millisecond + time.Duration(n+20)*8*time.Second/1200 // 1200 baud packet
+	}
+	return pick(n, wide).airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
+}
+func (k *Link) Slack() time.Duration { return 2 * time.Second }
+
+// Status says how the modem is, in words for the screen.
+func (k *Link) Status() (string, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.status, k.ok
+}
+
+// Detail is for the Radio screen: the modem's last lines, and the receive level.
+func (k *Link) Detail() (lines []string, level float64, keyed bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]string(nil), k.lines...), k.level, k.ptt
+}
+
+func (k *Link) set(s string, ok bool) {
+	k.mu.Lock()
+	k.status, k.ok = s, ok
+	k.mu.Unlock()
+}
+
+func (k *Link) note(s string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return
+	}
+	k.mu.Lock()
+	k.lines = append(k.lines, s)
+	if len(k.lines) > 40 {
+		k.lines = k.lines[len(k.lines)-40:]
+	}
+	k.mu.Unlock()
+}
+
+// Send hands one frame to the modem. done runs on the loop when the
+// transmission has ended, or was lost.
+func (k *Link) Send(data []byte, wide bool, done func()) {
+	k.n++
+	n := k.n
+	finished := false
+	finish := func() {
+		if !finished {
+			finished = true
+			k.mu.Lock()
+			if k.n == n {
+				k.sending = false
+			}
+			k.mu.Unlock()
+			done()
+		}
+	}
+	k.mu.Lock()
+	ctl, kiss := k.ctl, k.kiss
+	up := k.ok
+	k.sending = true
+	k.mu.Unlock()
+	if !up || kiss == nil {
+		// No modem, so the frame is simply lost, as on a dead channel.
+		k.l.After(time.Second, finish)
+		return
+	}
+	air := k.Airtime(len(data), wide)
+	if ctl == nil {
+		kiss.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		kiss.Write(kissFrame(data))
+		k.l.After(air, finish)
+		return
+	}
+	m := pick(len(data), wide)
+	buf := append([]byte(nil), data...)
+	go func() {
+		ok := ctl.tx(buf, m.oper) && ctl.waitSent(air+12*time.Second)
+		if !ok {
+			time.Sleep(time.Second)
+		}
+		k.l.Post(finish)
+	}()
+}
+
+// Stop ends the link and the modem it started.
+func (k *Link) Stop() {
+	k.mu.Lock()
+	k.stopped = true
+	kiss, ctl, cmd := k.kiss, k.ctl, k.cmd
+	k.mu.Unlock()
+	if kiss != nil {
+		kiss.Close()
+	}
+	if ctl != nil {
+		ctl.c.Close()
+	}
+	kill(cmd)
+}
+
+// Run starts the modem, and keeps it running, until Stop. onUp runs on the
+// loop each time the modem becomes ready.
+func (k *Link) Run(onUp func()) {
+	for {
+		err := k.once(onUp)
+		k.mu.Lock()
+		stop := k.stopped
+		k.kiss, k.ctl = nil, nil
+		k.chBusy, k.ptt = false, false
+		cmd := k.cmd
+		k.cmd = nil
+		k.mu.Unlock()
+		kill(cmd)
+		if stop {
+			return
+		}
+		k.set(err.Error(), false)
+		time.Sleep(3 * time.Second)
+	}
+}
+
+func (k *Link) once(onUp func()) error {
+	kissAddr, ctlAddr := k.cfg.Addr, ""
+	var gone chan struct{} // closed when the modem Meshmail started has exited
+	if k.cfg.Kind == "builtin" {
+		if k.bin == "" {
+			return errors.New("This build of Meshmail has no built-in modem for this kind of computer. Choose “Another modem” and give its address.")
+		}
+		kp, cp, err := freePorts()
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command(k.bin, k.args(kp, cp)...)
+		hide(cmd)
+		out, _ := cmd.StdoutPipe()
+		cmd.Stderr = cmd.Stdout
+		if err := cmd.Start(); err != nil {
+			return errors.New("The built-in modem could not be started: " + err.Error())
+		}
+		tie(cmd)
+		k.mu.Lock()
+		k.cmd = cmd
+		stop := k.stopped
+		k.mu.Unlock()
+		if stop {
+			return errors.New("stopped")
+		}
+		exited := make(chan struct{})
+		gone = exited
+		go func() {
+			s := bufio.NewScanner(out)
+			for s.Scan() {
+				k.note(s.Text())
+			}
+			cmd.Wait()
+			close(exited)
+		}()
+		defer func() { kill(cmd); <-exited }()
+		kissAddr, ctlAddr = "127.0.0.1:"+strconv.Itoa(kp), "127.0.0.1:"+strconv.Itoa(cp)
+	} else if _, _, err := net.SplitHostPort(kissAddr); err != nil {
+		kissAddr = net.JoinHostPort(kissAddr, "8001")
+	}
+	kiss, err := dial(kissAddr, 15*time.Second, k, gone)
+	if err != nil {
+		if k.cfg.Kind == "builtin" {
+			return errors.New("The built-in modem did not start. " + k.lastLine())
+		}
+		return errors.New("Cannot reach a modem at " + kissAddr + ". Trying again.")
+	}
+	defer kiss.Close()
+	var ctl *control
+	if ctlAddr != "" {
+		c, err := dial(ctlAddr, 10*time.Second, k, gone)
+		if err != nil {
+			return errors.New("The built-in modem did not answer. " + k.lastLine())
+		}
+		defer c.Close()
+		ctl = newControl(c, k)
+		go ctl.read()
+		go ctl.poll()
+	}
+	k.mu.Lock()
+	k.kiss, k.ctl = kiss, ctl
+	stop := k.stopped
+	k.mu.Unlock()
+	if stop {
+		return errors.New("stopped")
+	}
+	if ctl != nil {
+		k.set("The built-in modem (modem73) is running", true)
+	} else {
+		k.set("Connected to the modem at "+kissAddr, true)
+	}
+	k.l.Post(onUp)
+	err = readKISS(kiss, func(b []byte) {
+		k.mu.Lock()
+		h := k.heard
+		k.mu.Unlock()
+		rx := core.Rx{Data: b, SNR: 20}
+		if ctl != nil && time.Since(h.at) < 2*time.Second {
+			rx.SNR, rx.Wide = h.snr, h.ofdm && fastMode(h.oper)
+		}
+		k.l.Post(func() {
+			if k.rx != nil {
+				k.rx(rx)
+			}
+		})
+	})
+	if k.cfg.Kind == "builtin" {
+		return errors.New("The built-in modem stopped. " + k.lastLine() + " Starting it again.")
+	}
+	return errors.New("Lost the modem at " + kissAddr + ". Trying again.")
+}
+
+func (k *Link) lastLine() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for i := len(k.lines) - 1; i >= 0; i-- {
+		s := k.lines[i]
+		low := strings.ToLower(s)
+		if strings.HasPrefix(s, "ALSA lib") {
+			continue // the sound system's own chatter
+		}
+		said := "It said: " + strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(s, "(!)"), "error")) + "."
+		switch {
+		case strings.Contains(low, "audio") && (strings.Contains(low, "fail") || strings.Contains(low, "error") || strings.Contains(low, "unhealthy")):
+			return "It could not open the sound card. Check the two sound card choices, and that no other program, such as VARA FM, is using the interface. " + said
+		case strings.Contains(low, "cm108") && (strings.Contains(low, "fail") || strings.Contains(low, "error") || strings.Contains(low, "not found") || strings.Contains(low, "no ")):
+			return "It could not find the keying interface on the sound card. Check that it is plugged in. " + said
+		case strings.Contains(low, "serial") || strings.Contains(low, "com port"):
+			return "It could not open the serial port that keys the radio. " + said
+		case strings.Contains(s, "(!)") || strings.Contains(low, "error") || strings.Contains(low, "fail"):
+			return said
+		}
+	}
+	if len(k.lines) > 0 {
+		return "It said: " + k.lines[len(k.lines)-1]
+	}
+	return ""
+}
+
+// args is the command line for modem73. The KISS and control ports listen on
+// this computer only. modem73's own channel timing is off because the mesh
+// already takes turns; two layers of waiting would only make acknowledgements late.
+func (k *Link) args(kissPort, ctlPort int) []string {
+	c := k.cfg
+	a := []string{"--headless", "--config", os.DevNull, "-p", strconv.Itoa(kissPort), "--bind", "127.0.0.1",
+		"--control-port", strconv.Itoa(ctlPort), "--control-bind", "127.0.0.1",
+		"-m", "QPSK", "-r", "1/2", "--short", "--no-frag", "--no-csma", "--no-probe-reply",
+		"--tx-delay", strconv.Itoa(c.TxDelay), "--tx-level", strconv.Itoa(c.TxLevel)}
+	if call := modemCall(c.Call); call != "" {
+		a = append(a, "-c", call)
+	}
+	if c.Audio != "" {
+		a = append(a, "-d", c.Audio)
+	} else {
+		a = append(a, "--input-device", c.In, "--output-device", c.Out)
+	}
+	switch c.PTT {
+	case "cm108":
+		a = append(a, "--ptt", "cm108", "--cm108-gpio", strconv.Itoa(c.Gpio))
+	case "com":
+		a = append(a, "--ptt", "com", "--com-port", c.ComPort, "--com-line", c.ComLine)
+	case "vox":
+		a = append(a, "--ptt", "vox")
+	default:
+		a = append(a, "--ptt", "none")
+	}
+	return a
+}
+
+// modemCall fits a callsign to what modem73 accepts: up to nine letters,
+// digits, "-" and "/".
+func modemCall(s string) string {
+	if len(s) == 0 || len(s) > 9 {
+		return ""
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c == '-' || c == '/') {
+			return ""
+		}
+	}
+	return s
+}
+
+func freePorts() (int, int, error) {
+	var p [2]int
+	for i := range p {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return 0, 0, err
+		}
+		defer ln.Close()
+		p[i] = ln.Addr().(*net.TCPAddr).Port
+	}
+	return p[0], p[1], nil
+}
+
+func dial(addr string, wait time.Duration, k *Link, gone chan struct{}) (net.Conn, error) {
+	var err error
+	for end := time.Now().Add(wait); ; {
+		var c net.Conn
+		if c, err = net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
+			return c, nil
+		}
+		k.mu.Lock()
+		stop := k.stopped
+		k.mu.Unlock()
+		if stop || time.Now().After(end) {
+			return nil, err
+		}
+		select {
+		case <-gone: // a nil channel never fires, so this is only for a modem we started
+			return nil, err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func kill(cmd *exec.Cmd) {
+	if cmd != nil && cmd.Process != nil {
+		cmd.Process.Kill()
+	}
+}
+
+// ---- KISS ----
+
+const (
+	fend  = 0xC0
+	fesc  = 0xDB
+	tfend = 0xDC
+	tfesc = 0xDD
+)
+
+func kissFrame(data []byte) []byte {
+	b := []byte{fend, 0}
+	for _, c := range data {
+		switch c {
+		case fend:
+			b = append(b, fesc, tfend)
+		case fesc:
+			b = append(b, fesc, tfesc)
+		default:
+			b = append(b, c)
+		}
+	}
+	return append(b, fend)
+}
+
+// readKISS calls f with each data frame from port 0 until the connection ends.
+func readKISS(c io.Reader, f func([]byte)) error {
+	r := bufio.NewReader(c)
+	var cur []byte
+	in, esc := false, false
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			return err
+		}
+		switch {
+		case b == fend:
+			if in && len(cur) > 1 && cur[0]&0x0F == 0 {
+				f(append([]byte(nil), cur[1:]...))
+			}
+			in, esc, cur = true, false, cur[:0]
+		case !in:
+		case esc:
+			esc = false
+			if b == tfend {
+				b = fend
+			} else if b == tfesc {
+				b = fesc
+			}
+			cur = append(cur, b)
+		case b == fesc:
+			esc = true
+		default:
+			if len(cur) < 8192 {
+				cur = append(cur, b)
+			}
+		}
+	}
+}
+
+// ---- modem73's control port: a 4-byte length, then JSON ----
+
+type control struct {
+	c    net.Conn
+	k    *Link
+	wmu  sync.Mutex // one request at a time
+	resp chan map[string]any
+	dead chan struct{}
+}
+
+func newControl(c net.Conn, k *Link) *control {
+	return &control{c: c, k: k, resp: make(chan map[string]any, 4), dead: make(chan struct{})}
+}
+
+func (c *control) read() {
+	defer close(c.dead)
+	for {
+		var n [4]byte
+		if _, err := io.ReadFull(c.c, n[:]); err != nil {
+			return
+		}
+		size := binary.BigEndian.Uint32(n[:])
+		if size > 1<<20 {
+			return
+		}
+		b := make([]byte, size)
+		if _, err := io.ReadFull(c.c, b); err != nil {
+			return
+		}
+		var m map[string]any
+		if json.Unmarshal(b, &m) != nil {
+			continue
+		}
+		if ev, _ := m["event"].(string); ev != "" {
+			if ev == "rx_frame" {
+				h := rxInfo{at: time.Now(), ofdm: m["modem"] == "ofdm"}
+				h.snr, _ = m["snr"].(float64)
+				if o, ok := m["oper_mode"].(float64); ok {
+					h.oper = int(o)
+				}
+				lv, _ := m["level_db"].(float64)
+				c.k.mu.Lock()
+				c.k.heard, c.k.level = h, lv
+				c.k.mu.Unlock()
+			}
+			continue
+		}
+		select {
+		case c.resp <- m:
+		default:
+		}
+	}
+}
+
+func (c *control) ask(q map[string]any) map[string]any {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	for len(c.resp) > 0 {
+		<-c.resp
+	}
+	b, _ := json.Marshal(q)
+	msg := binary.BigEndian.AppendUint32(nil, uint32(len(b)))
+	c.c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if _, err := c.c.Write(append(msg, b...)); err != nil {
+		return nil
+	}
+	select {
+	case m := <-c.resp:
+		return m
+	case <-c.dead:
+	case <-time.After(3 * time.Second):
+	}
+	return nil
+}
+
+func (c *control) tx(data []byte, oper int) bool {
+	m := c.ask(map[string]any{"cmd": "tx", "data": base64.StdEncoding.EncodeToString(data), "oper_mode": oper})
+	ok, _ := m["ok"].(bool)
+	return ok
+}
+
+type chState struct {
+	state string
+	ptt   bool
+	queue int
+	audio bool
+}
+
+func (c *control) state() (chState, bool) {
+	m := c.ask(map[string]any{"cmd": "get_status"})
+	if m == nil {
+		return chState{}, false
+	}
+	var s chState
+	s.state, _ = m["channel_state"].(string)
+	s.ptt, _ = m["ptt_on"].(bool)
+	q, _ := m["tx_queue"].(float64)
+	s.queue = int(q)
+	s.audio = true
+	if a, ok := m["audio_connected"].(bool); ok {
+		s.audio = a
+	}
+	return s, true
+}
+
+// poll keeps the channel state fresh for Busy.
+func (c *control) poll() {
+	for {
+		select {
+		case <-c.dead:
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+		if s, ok := c.state(); ok {
+			c.k.mu.Lock()
+			c.k.chBusy, c.k.ptt = s.state != "idle" || s.queue > 0, s.ptt || s.state == "tx"
+			if c.k.ctl == c && !c.k.stopped {
+				if s.audio {
+					c.k.status, c.k.ok = "The built-in modem (modem73) is running", true
+				} else {
+					c.k.status, c.k.ok = "The built-in modem is running, but it has lost the sound card. Check that the interface is plugged in.", false
+				}
+			}
+			c.k.mu.Unlock()
+		}
+	}
+}
+
+// waitSent returns once a queued frame has gone out: the modem was seen
+// transmitting and then stopped. If it never starts, the frame is given up.
+func (c *control) waitSent(limit time.Duration) bool {
+	end := time.Now().Add(limit)
+	started := false
+	for time.Now().Before(end) {
+		s, ok := c.state()
+		if !ok {
+			return false
+		}
+		active := s.state == "tx" || s.ptt || s.queue > 0
+		if active {
+			started = true
+		} else if started {
+			return true
+		} else if time.Until(end) < limit-3*time.Second {
+			return false // it never keyed
+		}
+		select {
+		case <-c.dead:
+			return false
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+	return started
+}
