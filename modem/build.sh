@@ -1,0 +1,78 @@
+#!/bin/sh
+# Builds modem73 for Windows, PC Linux and Raspberry Pi into modem/out/.
+# Meshmail's own build.sh then puts the right one inside each Meshmail program.
+#
+# Needs, on Debian or Ubuntu (amd64):
+#   git make g++ g++-mingw-w64-x86-64-posix g++-aarch64-linux-gnu
+#   libncurses-dev libhidapi-dev libudev-dev
+# and, for the Raspberry Pi build, the arm64 copies of libncurses-dev,
+# libhidapi-dev, libudev-dev and libudev1 unpacked (dpkg -x) under $ARM64_ROOT.
+#
+# modem73 is public domain (the Unlicense). The licences of what it is built
+# from are gathered into modem/out/THIRD-PARTY.txt, which ships with Meshmail.
+set -eu
+cd "$(dirname "$0")"
+HERE=$(pwd)
+# The exact sources. Change these three lines to move to a newer modem73,
+# and the version in radio/bundle.go to match.
+LINUX_REPO=https://github.com/RFnexus/modem73.git
+LINUX_REV=af5babb4cf69cf45c7a198d527e1fa4e3c5530c3
+WIN_REPO=https://github.com/RFnexus/modem73-win.git
+WIN_REV=cadc35dc47a3a0607bdca86e31444f9671dd0a2e
+VER=2.5.0
+ARM64_ROOT=${ARM64_ROOT:-}
+
+W=${WORK:-$HERE/work}
+mkdir -p "$W" out
+get() { # repo, revision, folder
+  if [ ! -d "$W/$3/.git" ]; then git clone -q "$1" "$W/$3"; fi
+  git -C "$W/$3" fetch -q origin "$2" 2>/dev/null || true
+  git -C "$W/$3" checkout -q "$2"
+  [ "$(git -C "$W/$3" rev-parse HEAD)" = "$2" ] || { echo "wrong revision in $3" >&2; exit 1; }
+}
+get $LINUX_REPO $LINUX_REV modem73
+get $WIN_REPO $WIN_REV modem73-win
+
+echo "Windows..."
+make -s -C "$W/modem73-win" clean >/dev/null 2>&1 || true
+make -s -C "$W/modem73-win" -j"$(nproc)" VERSION=$VER 2>/dev/null
+x86_64-w64-mingw32-strip -o out/modem73-windows-amd64.exe "$W/modem73-win/modem73.exe"
+
+# Linux: the C++ runtime, ncurses and hidapi are linked in, so the only
+# things asked of the computer are glibc 2.35 or newer and libudev, which
+# every Debian, Ubuntu and Raspberry Pi OS of the last few years has.
+linux() { # name, C compiler, C++ compiler, strip, -march, extra -I, extra -L
+  echo "$1..."
+  S="$W/modem73"; O="$W/obj-$1"; mkdir -p "$O"
+  $2 -c -O2 -o "$O/miniaudio.o" "$S/deps/miniaudio.c"
+  $2 -c -O2 -o "$O/cJSON.o" "$S/deps/cJSON.c"
+  $2 -c -O2 -o "$O/shim.o" "$HERE/glibc_shim.c"
+  (cd "$S" && $3 -std=c++17 -O3 $5 -w -DMODEM73_VERSION=\"$VER\" -DWITH_UI -DWITH_CM108 $6 \
+    -Ideps/aicodix/dsp -Ideps/aicodix/code -Ideps/aicodix/modem -o "$O/modem73" kiss_tnc.cc \
+    "$O/miniaudio.o" "$O/cJSON.o" "$O/shim.o" -static-libstdc++ -static-libgcc $7 -Wl,--allow-shlib-undefined \
+    -Wl,-Bstatic -lncursesw -ltinfo -lhidapi-hidraw -Wl,-Bdynamic -ludev -lpthread -ldl -lm)
+  $4 -o "out/modem73-$1" "$O/modem73"
+}
+linux linux-amd64 gcc g++ strip -march=x86-64-v2 -I/usr/include/hidapi ""
+if [ -n "$ARM64_ROOT" ]; then
+  linux linux-arm64 aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-strip -march=armv8-a \
+    "-I$ARM64_ROOT/usr/include/hidapi -I$ARM64_ROOT/usr/include" "-L$ARM64_ROOT/usr/lib/aarch64-linux-gnu"
+else
+  echo "ARM64_ROOT is not set, so no Raspberry Pi modem was built." >&2
+fi
+
+{
+  echo "Meshmail carries modem73 $VER inside its program file and runs it as a"
+  echo "separate program. modem73 and the parts it is built from have these licences."
+  part() { printf '\n\n==== %s ====\n\n' "$1"; shift; cat "$@"; }
+  part "modem73 (github.com/RFnexus/modem73 at $LINUX_REV, and modem73-win at $WIN_REV)" "$W/modem73/LICENSE"
+  part "aicodix modem, by Ahmet Inan" "$W/modem73/deps/aicodix/modem/LICENSE"
+  part "aicodix dsp" "$W/modem73/deps/aicodix/dsp/LICENSE"
+  part "aicodix code" "$W/modem73/deps/aicodix/code/LICENSE"
+  part "hidapi (used under its BSD licence)" "$W/modem73-win/deps/hidapi/LICENSE-bsd.txt"
+  printf '\n\n==== cJSON ====\n\n'; sed -n '1,/\*\//p' "$W/modem73/deps/cJSON.c"
+  printf '\n\n==== miniaudio ====\n\n'; awk '/^This software is available as a choice of the following licenses/,0' "$W/modem73/deps/miniaudio.h"
+  if [ -f "$W/modem73-win/deps/pdcurses/README.md" ]; then printf '\n\n==== PDCurses (Windows build) ====\n\nPDCurses is in the public domain. See https://github.com/wmcbrine/PDCurses\n'; fi
+  if [ -f /usr/share/doc/libncurses-dev/copyright ]; then part "ncurses (Linux builds)" /usr/share/doc/libncurses-dev/copyright; fi
+} > out/THIRD-PARTY.txt
+(cd out && sha256sum modem73-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
