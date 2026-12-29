@@ -1,0 +1,587 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"meshmail/core"
+	"meshmail/sim"
+)
+
+type Settings struct {
+	Call       string          `json:"call"`
+	Mode       string          `json:"mode"` // practice or join
+	Role       int             `json:"role"`
+	Place      int             `json:"place"`
+	Join       string          `json:"join"`  // address of the hosting computer
+	Share      bool            `json:"share"` // let other computers join
+	Speed      float64         `json:"speed"`
+	Loss       float64         `json:"loss"`
+	TxOff      bool            `json:"txOff"`
+	Narrow     bool            `json:"narrow"`
+	HopLimit   int             `json:"hopLimit"`
+	Hold       bool            `json:"hold"` // keep mail for other stations
+	Off        map[string]bool `json:"off"`  // simulated stations switched off
+	AutoUpdate bool            `json:"autoUpdate"`
+	UpdateURL  string          `json:"updateUrl"` // empty means the built-in address
+}
+
+type practiceStation struct {
+	sim.Sample
+	node   *core.Node
+	radios []*sim.Radio
+	store  *core.Store
+}
+
+// engine is one running station with its channel. It is thrown away and
+// rebuilt when a setting changes that a running station cannot take.
+type engine struct {
+	mailFrom time.Time
+	loop     *core.Loop
+	node     *core.Node
+	air      *sim.Air
+	host     *sim.Host
+	hostErr  string
+	guest    *sim.Guest
+	stations []*practiceStation
+}
+
+type App struct {
+	dir string
+	mu  sync.Mutex
+	set Settings
+	eng *engine
+	err string
+	up  *Updater
+}
+
+func OpenApp(dir string) (*App, error) {
+	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}}}
+	for _, s := range sim.Practice {
+		a.set.Off[s.Call] = s.Off
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &a.set)
+	} else if os.IsNotExist(err) {
+		err = nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not read settings.json: %w", err)
+	}
+	if a.set.Call != "" {
+		if err := a.start(); err != nil {
+			a.err = err.Error()
+			log.Print(err)
+		}
+	}
+	return a, nil
+}
+
+func (a *App) save() error {
+	b, _ := json.MarshalIndent(&a.set, "", " ")
+	return core.WriteFile(filepath.Join(a.dir, "settings.json"), b)
+}
+
+func latlon(x, y float64) (float64, float64) { return 44 + y/111, -121 + x/79.85 }
+
+func (a *App) start() error {
+	s := &a.set
+	call, err := core.ParseAddr(s.Call)
+	if err != nil {
+		return err
+	}
+	store, err := core.OpenStore(filepath.Join(a.dir, "stations", call.String()))
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	e := &engine{}
+	role := core.Role(s.Role)
+	place := sim.Places[s.Place]
+	cfg := core.Config{Call: call, Role: role, Wide: !s.Narrow, TxOff: s.TxOff, HopLimit: s.HopLimit, Mailbox: s.Hold}
+	cfg.Lat, cfg.Lon = latlon(place.X, place.Y)
+	var ports []core.Port
+	if s.Mode == "join" {
+		e.loop = core.NewLoop(now)
+		e.guest = sim.Join(e.loop, s.Join, call.String(), role, s.Place)
+		for i, r := range e.guest.Radios {
+			ports = append(ports, core.Port{Name: sim.Bands(role)[i], Modem: r})
+		}
+	} else {
+		// Let the made-up region run for a while first, so its repeaters have
+		// already found each other when the person arrives.
+		const warm = 40 * time.Minute
+		e.loop = core.NewLoop(now.Add(-warm))
+		e.mailFrom = now.Add(30 * time.Second)
+		e.air = sim.NewAir(e.loop, now.UnixNano())
+		for i, smp := range sim.Practice {
+			st, err := core.OpenStore(filepath.Join(a.dir, "practice", smp.Call))
+			if err != nil {
+				return err
+			}
+			p := &practiceStation{Sample: smp, store: st}
+			e.stations = append(e.stations, p)
+			if !s.Off[smp.Call] {
+				e.powerOn(p, now.UnixNano()+int64(i))
+			}
+		}
+		e.loop.RunUntil(now)
+		e.air.Loss = s.Loss
+		for _, b := range sim.Bands(role) {
+			ports = append(ports, core.Port{Name: b, Modem: e.air.Radio(b, sim.Site{X: place.X, Y: place.Y, Height: s.Role}, true)})
+		}
+	}
+	e.node = core.NewNode(e.loop, cfg, store, ports, now.UnixNano())
+	e.loop.SetSpeed(s.Speed)
+	if e.guest != nil {
+		up := false
+		go e.guest.Run(func() {
+			if !up {
+				up = true
+				e.node.Start()
+			} else {
+				e.node.Reconnected()
+			}
+		})
+	} else {
+		e.node.Start()
+		if s.Share {
+			e.host, err = sim.NewHost(e.air, ":"+sim.Port, e.taken)
+			if err != nil {
+				e.hostErr = "Could not open port " + sim.Port + " for other computers: " + err.Error()
+			}
+		}
+	}
+	go e.loop.Run()
+	a.eng, a.err = e, ""
+	return nil
+}
+
+func (e *engine) taken(call string) bool {
+	if e.node.Cfg.Call.String() == call {
+		return true
+	}
+	for _, p := range e.stations {
+		if p.Call == call {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *engine) powerOn(p *practiceStation, seed int64) {
+	cfg := core.Config{Call: core.MustAddr(p.Call), Role: p.Role, Wide: true, Mailbox: p.Role != core.Client, HopLimit: 8}
+	cfg.Lat, cfg.Lon = latlon(p.X, p.Y)
+	// Mail kept from last time waits until the person's own station is back on
+	// the air, or its receipts would find nobody there.
+	cfg.MailFrom = e.mailFrom
+	var ports []core.Port
+	p.radios = nil
+	for _, b := range sim.Bands(p.Role) {
+		r := e.air.Radio(b, sim.Site{X: p.X, Y: p.Y, Height: int(p.Role)}, true)
+		p.radios = append(p.radios, r)
+		ports = append(ports, core.Port{Name: b, Modem: r})
+	}
+	p.node = core.NewNode(e.loop, cfg, p.store, ports, seed)
+	if p.Call == "QK7PAL" {
+		n := p.node
+		n.OnMail = func(it *core.Item) { e.answer(n, it) }
+	}
+	p.node.Start()
+}
+
+// answer makes the practice friend reply to real people, never to itself or
+// the other made-up stations, so two programs cannot talk in circles.
+func (e *engine) answer(n *core.Node, it *core.Item) {
+	from := it.Mail.From.String()
+	for _, p := range e.stations {
+		if p.Call == from {
+			return
+		}
+	}
+	e.loop.After(6*time.Second, func() {
+		subject := it.Mail.Subject
+		if !strings.HasPrefix(subject, "Re: ") {
+			subject = "Re: " + subject
+		}
+		for utf8.RuneCountInString(subject) > core.MaxSubject {
+			_, k := utf8.DecodeLastRuneInString(subject)
+			subject = subject[:len(subject)-k]
+		}
+		n.Compose(it.Mail.From, subject, fmt.Sprintf("Your message of %d characters arrived. This is an automatic answer from a made-up station.", utf8.RuneCountInString(it.Mail.Body)))
+	})
+}
+
+func (e *engine) powerOff(p *practiceStation) {
+	if p.node == nil {
+		return
+	}
+	p.node.Stop()
+	for _, r := range p.radios {
+		r.Close()
+	}
+	p.node = nil
+}
+
+func (a *App) stop() {
+	e := a.eng
+	if e == nil {
+		return
+	}
+	a.eng = nil
+	if e.guest != nil {
+		e.guest.Stop()
+	}
+	e.loop.Do(func() {
+		e.node.Stop()
+		for _, p := range e.stations {
+			e.powerOff(p)
+		}
+		if e.host != nil {
+			e.host.Close()
+		}
+	})
+	e.loop.Stop()
+	e.loop.Wait()
+}
+
+var errNotSetUp = errors.New("Set up your station first.")
+
+// do runs f on the running station's loop.
+func (a *App) do(f func(e *engine) error) error {
+	if a.eng == nil {
+		return errNotSetUp
+	}
+	var err error
+	if !a.eng.loop.Do(func() { err = f(a.eng) }) {
+		return errNotSetUp
+	}
+	return err
+}
+
+// Change applies new settings, restarting the station if it has to.
+func (a *App) Change(b []byte) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := a.set
+	next.Off = map[string]bool{}
+	for k, v := range a.set.Off {
+		next.Off[k] = v
+	}
+	if err := json.Unmarshal(b, &next); err != nil {
+		return errors.New("Those settings could not be read.")
+	}
+	next.Join = strings.TrimSpace(next.Join)
+	call, err := core.ParseAddr(next.Call)
+	if err != nil {
+		return fmt.Errorf("Check the callsign: %w.", err)
+	}
+	next.Call = call.String()
+	switch {
+	case next.Mode != "practice" && next.Mode != "join":
+		return errors.New("Choose how to connect.")
+	case next.Mode == "join" && next.Join == "":
+		return errors.New("Enter the address shown on the other computer.")
+	case next.Role < 0 || next.Role > 2 || next.Place < 0 || next.Place >= len(sim.Places):
+		return errors.New("Choose a kind of station and a place.")
+	case next.HopLimit < 1 || next.HopLimit > 16:
+		return errors.New("The hop limit must be 1 to 16.")
+	case math.IsNaN(next.Speed) || next.Speed < 1 || next.Speed > 60 || next.Loss < 0 || next.Loss > 0.9:
+		return errors.New("That practice setting is out of range.")
+	}
+	for _, s := range sim.Practice {
+		if s.Call == next.Call {
+			return errors.New("That callsign belongs to a made-up practice station. Use your own.")
+		}
+	}
+	old := a.set
+	if next.Role != old.Role && next.Hold == old.Hold {
+		next.Hold = next.Role != 0 // repeaters hold mail unless told not to
+	}
+	a.set = next
+	if err := a.save(); err != nil {
+		a.set = old
+		return fmt.Errorf("The settings could not be saved: %w", err)
+	}
+	if a.eng == nil || next.Call != old.Call || next.Mode != old.Mode || next.Role != old.Role || next.Place != old.Place ||
+		next.Join != old.Join || next.Share != old.Share || next.Hold != old.Hold {
+		a.stop()
+		if err := a.start(); err != nil {
+			a.err = err.Error()
+			return err
+		}
+		return nil
+	}
+	return a.do(func(e *engine) error {
+		if next.TxOff != old.TxOff {
+			e.node.SetTx(!next.TxOff)
+		}
+		if next.Narrow != old.Narrow {
+			e.node.SetWide(!next.Narrow)
+		}
+		e.node.SetHopLimit(next.HopLimit)
+		if e.air != nil {
+			e.air.Loss = next.Loss
+			if next.Speed != old.Speed {
+				e.loop.SetSpeed(next.Speed)
+				if e.host != nil {
+					e.host.SetSpeed(next.Speed)
+				}
+			}
+		}
+		for _, p := range e.stations {
+			if off := next.Off[p.Call]; off && p.node != nil {
+				e.powerOff(p)
+			} else if !off && p.node == nil {
+				e.powerOn(p, time.Now().UnixNano())
+			}
+		}
+		return nil
+	})
+}
+
+// SetUpdateURL changes where updates come from. They must still be signed.
+func (a *App) SetUpdateURL(s string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.up.SetURL(s); err != nil {
+		return err
+	}
+	old := a.set.UpdateURL
+	a.set.UpdateURL = ""
+	if v := a.up.View(); v.Own {
+		a.set.UpdateURL = v.URL
+	}
+	if err := a.save(); err != nil {
+		a.set.UpdateURL = old
+		a.up.SetURL(old)
+		return fmt.Errorf("The settings could not be saved: %w", err)
+	}
+	return nil
+}
+
+func (a *App) Send(to, subject, body string) (string, error) {
+	addr, err := core.ParseAddr(to)
+	if err != nil {
+		return "", fmt.Errorf("Check the callsign: %w.", err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := ""
+	err = a.do(func(e *engine) error {
+		it, err := e.node.Compose(addr, subject, body)
+		if err == nil {
+			id = it.Mail.ID.String()
+		}
+		return err
+	})
+	return id, err
+}
+
+func (a *App) Mail(action, id string) error {
+	var m core.MailID
+	if err := m.Parse(id); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.do(func(e *engine) error {
+		switch action {
+		case "delete":
+			return e.node.Delete(m)
+		case "restore":
+			return e.node.Restore(m)
+		case "read":
+			it := e.node.Store.Items[m]
+			if it == nil || it.Read {
+				return nil
+			}
+			it.Read = true
+			return e.node.Store.Save(it)
+		}
+		return errors.New("Unknown action.")
+	})
+}
+
+type mailView struct {
+	ID       string      `json:"id"`
+	Kind     byte        `json:"kind"`
+	From     core.Addr   `json:"from"`
+	To       core.Addr   `json:"to"`
+	Time     int64       `json:"time"`
+	Subject  string      `json:"subject"`
+	Body     string      `json:"body"`
+	Status   core.Status `json:"status"`
+	HeldAt   core.Addr   `json:"heldAt"`
+	Read     bool        `json:"read"`
+	KeyState string      `json:"keyState"`
+	Steps    []core.Step `json:"steps"`
+}
+
+type siteView struct {
+	Call  string  `json:"call"`
+	Role  string  `json:"role"`
+	Note  string  `json:"note"`
+	Lat   float64 `json:"lat"`
+	Lon   float64 `json:"lon"`
+	Off   bool    `json:"off"`
+	Held  int     `json:"held"`
+	Inbox int     `json:"inbox"`
+}
+
+type State struct {
+	Version  string                 `json:"version"`
+	Ready    bool                   `json:"ready"`
+	Error    string                 `json:"error"`
+	Settings Settings               `json:"settings"`
+	Places   []sim.Place            `json:"places"`
+	Now      int64                  `json:"now"`
+	Me       *core.Snapshot         `json:"me"`
+	Lat      float64                `json:"lat"`
+	Lon      float64                `json:"lon"`
+	Mail     map[string][]*mailView `json:"mail"`
+	Sites    []siteView             `json:"sites"`
+	View     *core.Snapshot         `json:"view"`
+	Peers    []string               `json:"peers"`
+	Address  []string               `json:"address"`
+	Link     string                 `json:"link"`
+	LinkOK   bool                   `json:"linkOk"`
+	Update   UpdateView             `json:"update"`
+}
+
+// State gathers everything the screens show. view names a practice station
+// whose tables to include.
+func (a *App) State(view string) *State {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := &State{Version: version, Settings: a.set, Places: sim.Places, Error: a.err, Mail: map[string][]*mailView{}, LinkOK: true}
+	if a.up != nil {
+		s.Update = a.up.View()
+	}
+	a.do(func(e *engine) error {
+		s.Ready = true
+		s.Now = e.loop.Stamp().Unix()
+		me := e.node.Snapshot()
+		s.Me = &me
+		s.Lat, s.Lon = e.node.Cfg.Lat, e.node.Cfg.Lon
+		if err := e.node.Store.Err; err != nil {
+			s.Error = "Messages cannot be saved on this computer: " + err.Error()
+		}
+		for _, box := range []core.Box{core.Inbox, core.Sent, core.Held, core.Trash} {
+			s.Mail[string(box)] = []*mailView{}
+			for _, it := range e.node.Store.List(box) {
+				if it.Mail.Kind != core.KindMail && box != core.Held || len(s.Mail[string(box)]) >= 300 {
+					continue
+				}
+				m := it.Mail
+				s.Mail[string(box)] = append(s.Mail[string(box)], &mailView{m.ID.String(), m.Kind, m.From, m.To, m.Time, m.Subject, m.Body,
+					it.Status, it.HeldAt, it.Read, it.KeyState, append([]core.Step(nil), it.Steps...)})
+			}
+		}
+		for _, p := range e.stations {
+			v := siteView{Call: p.Call, Role: p.Role.String(), Note: p.Note, Off: p.node == nil,
+				Held: len(p.store.List(core.Held)), Inbox: len(p.store.List(core.Inbox))}
+			v.Lat, v.Lon = latlon(p.X, p.Y)
+			s.Sites = append(s.Sites, v)
+			if p.Call == view && p.node != nil {
+				n := p.node.Snapshot()
+				s.View = &n
+			}
+		}
+		if e.host != nil {
+			s.Peers = e.host.Peers()
+			sort.Strings(s.Peers)
+			s.Address = localAddresses()
+		}
+		s.Link = e.hostErr
+		s.LinkOK = e.hostErr == ""
+		if e.guest != nil {
+			s.Link, s.LinkOK = e.guest.Status()
+			s.Settings.Speed = e.loop.Speed()
+		}
+		return nil
+	})
+	return s
+}
+
+func localAddresses() []string {
+	var out []string
+	as, _ := net.InterfaceAddrs()
+	for _, a := range as {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+			out = append(out, n.IP.String())
+		}
+	}
+	return out
+}
+
+// Close stops the station. Everything it needs is already on disk.
+func (a *App) Close() { a.mu.Lock(); a.stop(); a.mu.Unlock() }
+
+// Restart lets messages in progress finish, for up to two minutes, and hands
+// over to the launcher.
+func (a *App) Restart() {
+	time.Sleep(time.Second) // let the page hear that it worked
+	for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+		busy := false
+		a.mu.Lock()
+		a.do(func(e *engine) error { busy = e.node.Sending(); return nil })
+		a.mu.Unlock()
+		if !busy {
+			break
+		}
+	}
+	a.Close()
+	os.Exit(exitRestart)
+}
+
+// SelfCheck is what a new version must pass: mailbox open, router running,
+// modem answering without transmitting, and screens reachable.
+func (a *App) SelfCheck(url, password string) error {
+	a.mu.Lock()
+	err := error(nil)
+	if a.set.Call != "" {
+		if a.err != "" {
+			err = errors.New(a.err)
+		} else {
+			err = a.do(func(e *engine) error { e.node.Snapshot(); return e.node.CheckModem() })
+		}
+	}
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for i := 0; ; i++ {
+		q, _ := http.NewRequest("GET", url+"api/state", nil)
+		q.SetBasicAuth("meshmail", password)
+		c := http.Client{Timeout: 5 * time.Second}
+		r, err := c.Do(q)
+		if err == nil {
+			r.Body.Close()
+			if r.StatusCode == 200 {
+				return nil
+			}
+			err = errors.New(r.Status)
+		}
+		if i == 10 {
+			return err
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}

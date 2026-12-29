@@ -1,0 +1,267 @@
+// Meshmail is a mailbox and mesh router for amateur radio in one program.
+// This version runs on a simulated radio channel and never transmits.
+package main
+
+import (
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"meshmail/release"
+)
+
+var version = "0.2.1" // a test build may set another
+
+//go:embed web
+var web embed.FS
+
+func main() {
+	dir, _ := os.UserConfigDir()
+	env := func(k, d string) string {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		return d
+	}
+	data := flag.String("data", env("MESHMAIL_DATA", filepath.Join(dir, "meshmail")), "folder for messages, keys and settings")
+	listen := flag.String("listen", env("MESHMAIL_LISTEN", "127.0.0.1:8073"), "address of the screens")
+	quiet := flag.Bool("no-browser", false, "do not open a web browser")
+	ver := flag.Bool("version", false, "print the version")
+	flag.Parse()
+	if *ver {
+		fmt.Println("Meshmail", version)
+		return
+	}
+	if os.Getenv(childEnv) == "" {
+		if _, port, err := net.SplitHostPort(*listen); err == nil && running(port, *quiet) {
+			return
+		}
+		code := launch(*data, os.Args[1:])
+		if code != 0 && runtime.GOOS == "windows" && !*quiet {
+			fmt.Println("Press Enter to close.")
+			fmt.Scanln()
+		}
+		os.Exit(code)
+	}
+	password := os.Getenv("MESHMAIL_PASSWORD")
+	if err := run(*data, *listen, password, *quiet); err != nil {
+		fmt.Fprintln(os.Stderr, "Meshmail could not start:", err)
+		os.Exit(1)
+	}
+}
+
+// running shows the copy that is already running, if there is one.
+func running(port string, quiet bool) bool {
+	url := "http://" + net.JoinHostPort("127.0.0.1", port) + "/"
+	c := http.Client{Timeout: 2 * time.Second}
+	r, err := c.Get(url + "api/ping")
+	if err != nil {
+		return false
+	}
+	r.Body.Close()
+	if r.Header.Get("X-Meshmail") == "" {
+		return false
+	}
+	fmt.Println("Meshmail is already running at", url)
+	if !quiet {
+		open(url)
+	}
+	return true
+}
+
+func run(data, listen, password string, quiet bool) error {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	local := host == "localhost" || ip != nil && ip.IsLoopback()
+	if !local && len(password) < 8 {
+		return errors.New("to open the screens to other computers, set MESHMAIL_PASSWORD to at least 8 characters")
+	}
+	url := "http://" + net.JoinHostPort("127.0.0.1", port) + "/"
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return err
+	}
+	app, err := OpenApp(data)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Meshmail", version, "is running at", url)
+	fmt.Println("Messages are kept in", data)
+	fmt.Println("Leave this window open. Closing it stops Meshmail.")
+	if !quiet {
+		open(url)
+	}
+	child(app.Close)
+	app.up = NewUpdater(data, app.Restart)
+	app.up.SetURL(app.set.UpdateURL) // a bad one leaves the built-in address
+	go app.up.Watch(func() bool { app.mu.Lock(); defer app.mu.Unlock(); return app.set.AutoUpdate })
+	go func() {
+		// Say we are well only once the screens answer and the station runs.
+		if err := app.SelfCheck(url, password); err != nil {
+			log.Print("self-check: ", err)
+			return
+		}
+		os.WriteFile(os.Getenv(childEnv), []byte(version), 0o600)
+	}()
+	srv := &http.Server{Handler: guard(app.routes(), password), ReadHeaderTimeout: 10 * time.Second}
+	return srv.Serve(ln)
+}
+
+func open(url string) {
+	var c *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		c = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		c = exec.Command("xdg-open", url)
+	}
+	if c.Start() != nil {
+		fmt.Println("Open", url, "in a web browser.")
+		return
+	}
+	go c.Wait()
+}
+
+// guard keeps other web pages, and other computers without the password, out.
+func guard(next http.Handler, password string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Meshmail", version)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		h.Set("Cache-Control", "no-store")
+		if password != "" {
+			_, p, _ := r.BasicAuth()
+			if subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
+				h.Set("WWW-Authenticate", `Basic realm="Meshmail"`)
+				http.Error(w, "Password needed", http.StatusUnauthorized)
+				return
+			}
+		} else {
+			name := r.Host
+			if n, _, err := net.SplitHostPort(r.Host); err == nil {
+				name = n
+			}
+			if name != "localhost" && name != "127.0.0.1" && strings.Trim(name, "[]") != "::1" {
+				http.Error(w, "Open this page at 127.0.0.1", http.StatusForbidden)
+				return
+			}
+		}
+		// A page from elsewhere cannot add this header without permission.
+		if r.Method == http.MethodPost && r.Header.Get("X-Meshmail") == "" {
+			http.Error(w, "Not allowed", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) routes() http.Handler {
+	m := http.NewServeMux()
+	page := func(path, file, kind string) {
+		b, err := web.ReadFile("web/" + file)
+		if err != nil {
+			log.Fatal(err)
+		}
+		m.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", kind)
+			w.Write(b)
+		})
+	}
+	page("/{$}", "index.html", "text/html; charset=utf-8")
+	page("/app.js", "app.js", "text/javascript; charset=utf-8")
+	page("/style.css", "style.css", "text/css; charset=utf-8")
+	m.HandleFunc("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {})
+	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, a.State(r.URL.Query().Get("view")), nil)
+	})
+	post := func(path string, f func([]byte) (any, error)) {
+		m.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+			if err != nil {
+				reply(w, nil, errors.New("That is too large."))
+				return
+			}
+			v, err := f(b)
+			reply(w, v, err)
+		})
+	}
+	post("/api/settings", func(b []byte) (any, error) { return nil, a.Change(b) })
+	post("/api/send", func(b []byte) (any, error) {
+		var q struct{ To, Subject, Body string }
+		if json.Unmarshal(b, &q) != nil {
+			return nil, errors.New("The message could not be read.")
+		}
+		id, err := a.Send(q.To, q.Subject, q.Body)
+		return map[string]string{"id": id}, err
+	})
+	post("/api/mail", func(b []byte) (any, error) {
+		var q struct{ Action, ID string }
+		if json.Unmarshal(b, &q) != nil {
+			return nil, errors.New("That could not be read.")
+		}
+		return nil, a.Mail(q.Action, q.ID)
+	})
+	post("/api/update", func(b []byte) (any, error) {
+		var q struct{ Action, URL string }
+		json.Unmarshal(b, &q)
+		switch q.Action {
+		case "check":
+			return nil, a.up.Check()
+		case "install":
+			return nil, a.up.InstallFound()
+		case "address":
+			return nil, a.SetUpdateURL(q.URL)
+		}
+		return nil, errors.New("Unknown action.")
+	})
+	m.HandleFunc("POST /api/update/file", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, a.updateFile(http.MaxBytesReader(w, r.Body, 4*release.MaxFile)))
+	})
+	return m
+}
+
+func (a *App) updateFile(r io.Reader) error {
+	if !a.up.View().Ready {
+		return errors.New("Updates are not set up in this version.")
+	}
+	f, err := os.CreateTemp("", "meshmail-update-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	n, err := io.Copy(f, r)
+	if err != nil {
+		return errors.New("The file did not arrive whole.")
+	}
+	return a.up.InstallFile(f, n)
+}
+
+func reply(w http.ResponseWriter, v any, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		v = map[string]string{"error": err.Error()}
+	}
+	if v == nil {
+		v = map[string]bool{"ok": true}
+	}
+	json.NewEncoder(w).Encode(v)
+}
