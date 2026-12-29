@@ -60,7 +60,9 @@ function draw(force) {
   if (problem && Date.now() - problemAt > 12000) problem = "";
   say(gone > 1 ? "Meshmail has stopped. Start it again, and this page will carry on." : problem || (S && S.error) || (S && !S.linkOk ? S.link : ""));
   if (!S) return;
-  const a = ahead(), b = "Practice channel: nothing here transmits on the air." + (a ? " Its clock is " + a + " ahead of yours because time was sped up. Restarting Meshmail sets it right." : "");
+  const real = S.settings.mode === "radio";
+  const a = ahead(), b = real ? (S.settings.txOff ? "Real radio: transmit is OFF. Meshmail is only listening." : "Real radio: transmit is ON. Meshmail keys the radio by itself when it has something to send.")
+    : "Practice channel: nothing here transmits on the air." + (a ? " Its clock is " + a + " ahead of yours because time was sped up. Restarting Meshmail sets it right." : "");
   if ($("banner").textContent !== b) $("banner").textContent = b;
   const need = !S.settings.call;
   const unread = S.ready ? S.mail.inbox.filter(m => !m.read).length : 0;
@@ -70,7 +72,7 @@ function draw(force) {
     $("who").replaceChildren(...(need ? [] : ["You are ", mono(S.settings.call)]));
     $("nav").replaceChildren(...(need ? [] : pages.filter(p => p[0] !== "region" || S.settings.mode === "practice").map(([id, name]) =>
       h("button", { type: "button", "aria-current": id === page ? "page" : null, onclick: () => go(id) }, name, id === "mail" && unread ? h("span", {}, String(unread)) : null))));
-    $("facts").replaceChildren(...(need || !S.me ? [] : [h("div", {}, "Transmit: ", S.settings.txOff ? "off" : "on", " (simulated)"),
+    $("facts").replaceChildren(...(need || !S.me ? [] : [h("div", {}, "Transmit: ", S.settings.txOff ? "off" : "on", real ? " (real radio)" : " (simulated)"),
       h("div", {}, "Home repeater: ", S.me.home || (S.settings.role === 2 ? "not needed" : "looking")), h("div", {}, "Channel use: ", Math.round(S.me.load * 100) + "%"), h("div", {}, "Version ", S.version)]));
   }
   const body = need ? null : page;
@@ -234,34 +236,79 @@ function tables(v) {
 function setupForm(first) {
   const c = S.settings, err = h("p", { class: "err", role: "alert", hidden: true });
   const callI = h("input", { value: c.call, maxlength: 12, required: true, spellcheck: "false", autocomplete: "off" });
-  const mode = h("select", { onchange: () => sync() }, h("option", { value: "practice" }, "A made-up region on this computer"), h("option", { value: "join" }, "The practice channel on another computer")); mode.value = c.mode;
+  const mode = h("select", { onchange: () => sync() }, h("option", { value: "practice" }, "A made-up region on this computer"), h("option", { value: "join" }, "The practice channel on another computer"), h("option", { value: "radio" }, "A real radio, through a modem")); mode.value = c.mode;
   const join = h("input", { value: c.join, placeholder: "192.168.1.20", spellcheck: "false" });
   const role = h("select", {}, ["Station", "Area repeater", "Backbone repeater"].map((t, i) => h("option", { value: i }, t))); role.value = c.role;
   const place = h("select", {}, S.places.map((p, i) => h("option", { value: i }, p.Name))); place.value = c.place;
   const joinRow = h("label", { class: "f" }, "Address shown on the other computer", join);
-  const sync = () => { joinRow.hidden = mode.value !== "join"; }; sync();
+  const placeRow = h("label", { class: "f" }, "Where it stands on the practice map", place);
+  const realNote = h("p", { class: "box" }, "On a real radio, transmit starts switched off. Choose the sound card and how the radio is keyed on the “Radio and setup” screen, then switch transmit on yourself when you are ready.");
+  const sync = () => { joinRow.hidden = mode.value !== "join"; placeRow.hidden = realNote.hidden = false; placeRow.hidden = mode.value === "radio"; realNote.hidden = mode.value !== "radio"; }; sync();
   const go = h("button", { type: "submit", class: "b main" }, first ? "Start" : "Save setup");
   return h("form", { id: "setup", class: "stack", onsubmit: async e => {
     e.preventDefault(); go.disabled = true; err.hidden = true;
-    try { await call("/api/settings", { call: callI.value, mode: mode.value, join: join.value, role: +role.value, place: +place.value }); if (document.activeElement) document.activeElement.blur(); if (first) $("setup").remove(); page = first ? "mail" : page; draw.top = last = ""; await refresh(); }
+    try { await call("/api/settings", { call: callI.value, mode: mode.value, join: join.value, role: +role.value, place: +place.value }); rdraft = null; if (document.activeElement) document.activeElement.blur(); if (first) $("setup").remove(); page = first ? "mail" : page; draw.top = last = ""; await refresh(); }
     catch (x) { err.textContent = x.message; err.hidden = false; }
     go.disabled = false;
-  } }, first ? [h("h1", {}, "Set up your station"), h("p", {}, "This version practices on a simulated radio channel. It never transmits, so you can try anything.")] : h("h2", {}, "Station setup"),
-    h("label", { class: "f" }, "Your callsign", callI), h("label", { class: "f" }, "Connect to", mode), joinRow, h("label", { class: "f" }, "This station is", role), h("label", { class: "f" }, "Where it stands on the practice map", place), err, h("div", { class: "row" }, go));
+  } }, first ? [h("h1", {}, "Set up your station"), h("p", {}, "Start on the practice channel: it is simulated and never transmits, so you can try anything. A real radio can be chosen here later.")] : h("h2", {}, "Station setup"),
+    h("label", { class: "f" }, "Your callsign", callI), h("label", { class: "f" }, "Connect to", mode), joinRow, h("label", { class: "f" }, "This station is", role), placeRow, realNote, err, h("div", { class: "row" }, go));
 }
 const check = (text, on, f, k) => h("label", { class: "c" }, h("input", { type: "checkbox", checked: on, "data-k": k, onchange: e => f(e.target.checked) }), h("span", {}, text));
+// The real-radio form keeps what is being chosen here, so a redraw while
+// the modem reports does not undo it.
+let rdev = null, rdevErr = "", rdraft = null, rsaving = false;
+async function loadDevices() {
+  try { rdev = await call("/api/radio/devices"); rdevErr = ""; } catch (e) { rdev = { in: [], out: [], cm108: [] }; rdevErr = e.message; }
+  last = ""; draw(true);
+}
+function radioForm() {
+  const c = S.settings.radio || {};
+  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300 };
+  const d = rdraft, err = h("p", { class: "err", role: "alert", hidden: true });
+  const sel = (k, opts) => { const e = h("select", { "data-k": "r" + k, onchange: () => { d[k] = e.value; last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
+  const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
+  const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
+  const builtin = d.kind === "builtin";
+  if (builtin && !rdev) loadDevices();
+  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay });
+  const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save and restart the modem" : "Restart the modem");
+  return h("form", { class: "stack", onsubmit: async e => {
+    e.preventDefault(); rsaving = true; err.hidden = true;
+    try { await call("/api/settings", { radio: d }); rdraft = null; problem = ""; } catch (x) { err.textContent = x.message; err.hidden = false; rsaving = false; return; }
+    rsaving = false; last = ""; await refresh();
+  } },
+    h("label", { class: "f" }, "Modem", sel("kind", [...(S.radio.builtin ? [["builtin", "Built in: modem73 " + S.radio.modem73 + ", run by Meshmail"]] : []), ["kiss", "Another modem you start yourself (KISS over TCP)"]])),
+    builtin ? [
+      rdevErr ? h("p", { class: "err" }, rdevErr) : null,
+      h("label", { class: "f" }, "Sound card the radio's receive audio comes in on", cards("in", rdev && rdev.in)),
+      h("label", { class: "f" }, "Sound card the transmit audio goes out on", cards("out", rdev && rdev.out)),
+      h("div", { class: "row" }, btn("Look for sound cards again", () => { rdev = null; loadDevices(); })),
+      h("label", { class: "f" }, "How the radio is keyed", sel("ptt", [["none", "Not at all: listen only"], ["cm108", "Through the sound card's chip (CM108 or CM119, as on a DRA)"], ["com", "A serial port line (RTS or DTR)"], ["vox", "The interface keys itself from the audio (VOX)"]])),
+      d.ptt === "cm108" ? [h("p", { class: "note" }, rdev && (rdev.cm108 || []).length ? "Found: " + rdev.cm108.join(", ") + "." : "No CM108 keying interface is connected right now."), h("label", { class: "f" }, "Pin on the chip (3 on nearly every interface)", txt("gpio", "3", true))] : null,
+      d.ptt === "com" ? [h("label", { class: "f" }, "Serial port", txt("comPort", "COM4 or /dev/ttyUSB0")), h("label", { class: "f" }, "Line", sel("comLine", [["rts", "RTS"], ["dtr", "DTR"], ["both", "Both"], ["-rts", "RTS, inverted"], ["-dtr", "DTR, inverted"]]))] : null,
+      h("label", { class: "f" }, "Transmit audio level, 5 to 100 percent", txt("txLevel", "60", true)),
+      h("label", { class: "f" }, "Wait after keying before data, 250 to 2500 ms", txt("txDelay", "300", true)),
+    ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
+      h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. Meshmail cannot tell when its channel is busy, and sends everything at one speed.")],
+    err, h("div", { class: "row" }, save));
+}
 show.radio = {
-  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length],
+  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, S.radio, rdev, rdevErr, rsaving],
   draw(root) {
-    const c = S.settings;
+    const c = S.settings, real = c.mode === "radio", r = S.radio;
     root.replaceChildren(h("h1", {}, "Radio and setup"), h("div", { class: "cols" },
       h("div", { class: "stack" }, h("h2", {}, "Radio"),
-        check("Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"),
-        check("Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide"),
+        real ? h("div", { class: "box stack" }, h("p", {}, h("strong", {}, c.txOff ? "Transmit is off. " : "Transmit is on. "), c.txOff ? "Meshmail is listening only and will not key the radio." : "Meshmail keys the radio by itself: a hello every ten minutes, answers to other stations, and your mail."),
+          h("p", { class: "note" }, "Transmit goes back to off every time Meshmail starts. You are the control operator: stay with the station while it is on, and identify as your licence requires. Every frame carries your callsign.")) : null,
+        check(real ? "Allow transmit on the real radio" : "Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"),
+        check(real ? "Use faster modes for long messages when the signal is strong" : "Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide"),
         check("Hold mail here for stations that are off the air", c.hold, v => change({ hold: v }), "hold"),
-        h("p", { class: "note" }, "The modem in use is a simulation with modem73's published speeds: about 5.5 kbit/s narrow and 10.5 wide. A real modem will plug in here after the radio test."),
+        real ? [h("h2", {}, "Modem"), h("p", { class: r.ok ? "" : "err" }, r.status, r.keyed ? " Transmitting now." : ""),
+          radioForm(),
+          h("details", {}, h("summary", {}, "What the modem last said"), h("pre", { class: "note log" }, (r.lines || []).join("\n") || "Nothing yet."))]
+          : h("p", { class: "note" }, "The modem in use is a simulation. To use a real radio, choose “A real radio, through a modem” under Station setup."),
         c.mode === "practice" ? [h("h2", {}, "Other computers"), check("Let other computers on this network join this practice channel", c.share, v => change({ share: v }), "share"),
-          c.share && S.linkOk ? h("div", { class: "box stack" }, h("p", {}, "On the other computer, choose “The practice channel on another computer” and enter ", (S.address || []).length ? S.address.map((a, i) => [i ? " or " : "", mono(a)]) : "this computer's network address", "."), h("p", {}, (S.peers || []).length ? ["Joined: ", mono(S.peers.join(", "))] : "Nobody has joined yet."), h("p", { class: "note" }, "Windows may ask to allow Meshmail on private networks. Turn this on only on a network you trust.")) : null] : h("p", {}, S.link)),
+          c.share && S.linkOk ? h("div", { class: "box stack" }, h("p", {}, "On the other computer, choose “The practice channel on another computer” and enter ", (S.address || []).length ? S.address.map((a, i) => [i ? " or " : "", mono(a)]) : "this computer's network address", "."), h("p", {}, (S.peers || []).length ? ["Joined: ", mono(S.peers.join(", "))] : "Nobody has joined yet."), h("p", { class: "note" }, "Windows may ask to allow Meshmail on private networks. Turn this on only on a network you trust.")) : null] : real ? null : h("p", {}, S.link)),
       setupForm(false)));
   }
 };

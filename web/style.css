@@ -52,3 +52,5 @@ thead th{font-size:14px;font-weight:600;color:var(--soft);border-bottom:2px soli
 .big{font-size:28px;min-width:2ch;text-align:center}
 #setup{max-width:620px}
 @media(max-width:760px){body{flex-direction:column}#side{flex:none;gap:12px;padding:14px}nav{flex-direction:row;flex-wrap:wrap}#facts{display:none}#page{padding:20px 16px 48px}#banner,#alert{padding:9px 16px}}
+pre.log{margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;background:var(--pale);border-radius:8px;padding:12px 14px}
+details summary{cursor:pointer;font-weight:600;min-height:32px}
