@@ -505,7 +505,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		return
 	}
 	now := n.L.Now()
-	p.used(Airtime(len(rx.Data), rx.Wide))
+	p.used(p.air(len(rx.Data), rx.Wide))
 	p.sawMail(f)
 	if nb := n.nb[f.Prev]; nb != nil {
 		if lk := nb.Links[p.i]; lk != nil {

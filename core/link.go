@@ -55,6 +55,27 @@ type port struct {
 	lastMail time.Time // mail or an answer to it was last on this channel
 }
 
+// Timed is an extra a real modem offers: how long its own frames take, and
+// how much longer than the simulated radio it needs to turn an answer round.
+type Timed interface {
+	Airtime(n int, wide bool) time.Duration
+	Slack() time.Duration
+}
+
+func (p *port) air(n int, wide bool) time.Duration {
+	if t, ok := p.m.(Timed); ok {
+		return t.Airtime(n, wide)
+	}
+	return Airtime(n, wide)
+}
+
+func (p *port) slack() time.Duration {
+	if t, ok := p.m.(Timed); ok {
+		return t.Slack()
+	}
+	return 0
+}
+
 func (p *port) idle() bool {
 	return !p.sending && p.waiting == nil && len(p.q) == 0 && !p.n.Cfg.TxOff
 }
@@ -149,7 +170,7 @@ func (p *port) transmit(t *txItem) {
 	}
 	p.sending = true
 	p.sawMail(t.f)
-	p.used(Airtime(len(data), t.wide))
+	p.used(p.air(len(data), t.wide))
 	n.Sent++
 	n.seen[seenKey(t.f.Src, t.f.ID)] = n.L.Now()
 	p.m.Send(data, t.wide, func() {
@@ -159,9 +180,9 @@ func (p *port) transmit(t *txItem) {
 		p.sending = false
 		if unicast {
 			p.waiting = t
-			d := 100*time.Millisecond + Airtime(HeaderSize+4, false) + 300*time.Millisecond
+			d := 100*time.Millisecond + p.air(HeaderSize+4, false) + 300*time.Millisecond + p.slack()
 			if t.f.Next != t.f.Dst {
-				d = max(d, 300*time.Millisecond+Airtime(len(data), false)+300*time.Millisecond)
+				d = max(d, 300*time.Millisecond+p.air(len(data), false)+300*time.Millisecond+p.slack())
 			}
 			p.waitTm = n.after(d, func() { p.noAnswer(t, 0) })
 		} else if t.done != nil {
@@ -191,7 +212,7 @@ func (p *port) overheard(f *Frame) {
 	if t.prio == prioBulk && t.f.Next != t.f.Dst {
 		// Let this piece get two hops ahead before sending another, because
 		// the station after next cannot be heard from here.
-		p.hold = p.n.L.Now().Add(2*Airtime(LongFrame, false) + time.Second)
+		p.hold = p.n.L.Now().Add(2*p.air(LongFrame, false) + time.Second + 2*p.slack())
 	}
 	if t.done != nil {
 		t.done(true)
