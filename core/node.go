@@ -1,0 +1,686 @@
+package core
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"math/rand"
+	"sort"
+	"time"
+)
+
+type Role byte
+
+const (
+	Client   Role = 0
+	Area     Role = 1
+	Backbone Role = 2
+)
+
+func (r Role) String() string {
+	return [...]string{"station", "area repeater", "backbone repeater"}[min(int(r), 2)]
+}
+
+const (
+	helloEvery     = 10 * time.Minute
+	neighborExpiry = 35 * time.Minute
+	attachedExpiry = 24 * time.Hour
+	seenExpiry     = 10 * time.Minute
+)
+
+const (
+	capWide    = 1
+	capMailbox = 2
+	capAsk     = 4 // just started: please say hello back
+)
+
+type Config struct {
+	Call     Addr
+	Role     Role
+	Lat, Lon float64 // both zero: no position
+	Wide     bool    // owner allows wide data
+	Mailbox  bool    // holds mail for other stations
+	TxOff    bool
+	HopLimit int
+	MailFrom time.Time // hold all mail until then; zero for no wait
+}
+
+type Port struct {
+	Name  string
+	Modem Modem
+}
+
+type Neighbor struct {
+	Addr     Addr
+	Role     Role
+	Caps     byte
+	Home     Addr
+	HomeSeq  uint32
+	Lat, Lon float64
+	Links    map[int]*Link
+}
+
+type Link struct {
+	SNR       float64
+	Heard     time.Time
+	Quality   float64 // share of tries that were acknowledged
+	DownUntil time.Time
+	NoWide    time.Time
+	wideFails int
+	fails     int
+	failed    time.Time
+}
+
+type dirRec struct {
+	Home Addr
+	Seq  uint32
+	At   time.Time
+}
+
+type learned struct {
+	via  Addr
+	hops byte
+	at   time.Time
+}
+
+type LogLine struct {
+	At   time.Time
+	Text string
+}
+
+// Node is one station. Every method must be called on the Loop.
+type Node struct {
+	L     *Loop
+	Cfg   Config
+	Store *Store
+	Log   []LogLine
+
+	// OnMail is called when a message for this station has been saved.
+	OnMail func(*Item)
+
+	rng      *rand.Rand
+	ports    []*port
+	nextID   uint32
+	seen     map[uint64]time.Time
+	nb       map[Addr]*Neighbor
+	home     Addr
+	lostHome Addr // the home repeater that last stopped answering
+	started  time.Time
+	dirAt    time.Time // last change to the directory
+	pend     map[Addr]*pendDir
+	met      map[Addr]time.Time
+	atch     map[Addr]time.Time
+	dir      map[Addr]dirRec
+	routes   map[Addr]*Route
+	adv      map[Addr]map[Addr]advert
+	fd       map[Addr]advert
+	learn    map[Addr]learned
+	finds    map[Addr]*find
+	lastDir  map[Addr]time.Time
+	xfers    map[MailID]*xfer
+	rxs      map[rxKey]*rxMail
+
+	helloTimer *Timer
+	helloAt    time.Time
+	lastHello  time.Time
+	lonely     int // hellos sent without finding a repeater
+	routeTimer *Timer
+	lastRoute  time.Time
+	stopped    bool
+
+	Sent, Relayed int
+}
+
+func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
+	if cfg.HopLimit < 1 || cfg.HopLimit > 16 {
+		cfg.HopLimit = 8
+	}
+	n := &Node{L: l, Cfg: cfg, Store: st, rng: rand.New(rand.NewSource(seed)),
+		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{},
+		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
+		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{},
+		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}}
+	n.nextID = n.rng.Uint32()
+	for i, p := range ports {
+		pt := &port{n: n, i: i, name: p.Name, m: p.Modem}
+		n.ports = append(n.ports, pt)
+		p.Modem.SetReceiver(func(rx Rx) {
+			if !n.stopped {
+				n.receive(pt, rx)
+			}
+		})
+	}
+	return n
+}
+
+func (n *Node) Start() {
+	n.started = n.L.Now()
+	n.sendHelloIn(n.jitter(500, 3000), true)
+	n.after(time.Minute, n.housekeep)
+	if n.Cfg.Role == Backbone {
+		n.after(15*time.Minute, n.routeTick)
+	}
+	n.resumeMail()
+}
+
+// Reconnected says the channel is back after a break.
+func (n *Node) Reconnected() {
+	n.sendHelloIn(n.jitter(300, 1500), true)
+	n.kickAll()
+}
+
+// Stop switches the station off. Everything not on disk is gone.
+func (n *Node) Stop() { n.stopped = true }
+
+func (n *Node) after(d time.Duration, f func()) *Timer {
+	return n.L.After(d, func() {
+		if !n.stopped {
+			f()
+		}
+	})
+}
+
+func (n *Node) jitter(minMs, maxMs int) time.Duration {
+	return time.Duration(minMs+n.rng.Intn(maxMs-minMs+1)) * time.Millisecond
+}
+
+func (n *Node) logf(format string, a ...any) {
+	n.Log = append(n.Log, LogLine{n.L.Stamp(), fmt.Sprintf(format, a...)})
+	if len(n.Log) > 200 {
+		n.Log = append([]LogLine(nil), n.Log[len(n.Log)-150:]...)
+	}
+}
+
+func (n *Node) newID() uint32 { n.nextID++; return n.nextID }
+
+func seenKey(a Addr, id uint32) uint64 {
+	h := uint64(14695981039346656037)
+	for _, c := range a {
+		h = (h ^ uint64(c)) * 1099511628211
+	}
+	for i := 0; i < 4; i++ {
+		h = (h ^ uint64(byte(id>>(8*i)))) * 1099511628211
+	}
+	return h
+}
+
+func (n *Node) isRepeater() bool { return n.Cfg.Role != Client }
+
+// ---- hello ----
+
+func (n *Node) sendHelloIn(d time.Duration, ask bool) {
+	at := n.L.Now().Add(d)
+	if n.helloTimer != nil && n.helloAt.Before(at) && !ask {
+		return
+	}
+	n.helloTimer.Stop()
+	n.helloAt = at
+	n.helloTimer = n.after(d, func() { n.hello(ask) })
+}
+
+func (n *Node) helloBytes(p *port, ask bool) []byte {
+	caps := byte(0)
+	if n.Cfg.Mailbox {
+		caps |= capMailbox
+	}
+	if ask {
+		caps |= capAsk
+	}
+	if n.Cfg.Wide && p.m.CanWide() {
+		caps |= capWide
+	}
+	b := []byte{byte(n.Cfg.Role), caps}
+	b = append(b, n.home[:]...)
+	b = binary.BigEndian.AppendUint32(b, n.Store.State.HomeSeq)
+	lat, lon := int32(math.MaxInt32), int32(math.MaxInt32)
+	if n.Cfg.Lat != 0 || n.Cfg.Lon != 0 {
+		lat, lon = int32(math.Round(n.Cfg.Lat*1e5)), int32(math.Round(n.Cfg.Lon*1e5))
+	}
+	b = binary.BigEndian.AppendUint32(b, uint32(lat))
+	b = binary.BigEndian.AppendUint32(b, uint32(lon))
+	return binary.BigEndian.AppendUint32(b, n.dirHash())
+}
+
+func (n *Node) hello(ask bool) {
+	n.helloTimer = nil
+	n.lastHello = n.L.Now()
+	for _, p := range n.ports {
+		f := &Frame{Type: THello, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: n.helloBytes(p, ask)}
+		p.enqueue(&txItem{f: f, prio: prioControl})
+	}
+	if n.home == None && n.Cfg.Role != Backbone {
+		// Nobody has answered yet. Ask again soon, then less and less often.
+		n.lonely = min(n.lonely+1, 6)
+		if d := 10 * time.Second << n.lonely; d < helloEvery {
+			n.sendHelloIn(d+n.jitter(0, 5000), true)
+			return
+		}
+	} else {
+		n.lonely = 0
+	}
+	n.sendHelloIn(helloEvery+n.jitter(-30000, 30000), false)
+}
+
+// helloTo greets one station and gets an acknowledgement for it.
+func (n *Node) helloTo(p *port, a Addr, ask bool) {
+	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, ask)}
+	p.enqueue(&txItem{f: f, prio: prioControl})
+}
+
+// register tells our home repeater that we use it.
+func (n *Node) register() {
+	if p, lk := n.bestLinkTo(n.home); lk != nil {
+		n.helloTo(p, n.home, false)
+	}
+}
+
+// stranger is called for traffic from a station whose hello we missed.
+func (n *Node) stranger(p *port, a Addr) {
+	now := n.L.Now()
+	if t, ok := n.met[a]; ok && now.Sub(t) < time.Minute {
+		return
+	}
+	n.met[a] = now
+	n.after(n.jitter(1000, 10000), func() {
+		if n.link(p, a) == nil {
+			n.helloTo(p, a, true)
+		}
+	})
+}
+
+func (n *Node) onHello(p *port, f *Frame, snr float64) {
+	r := reader{b: f.Payload}
+	role, caps, home, seq := Role(r.u8()), r.u8(), r.addr(), r.u32()
+	lat, lon := int32(r.u32()), int32(r.u32())
+	hash := r.u32()
+	if r.bad || role > Backbone {
+		return
+	}
+	now := n.L.Now()
+	nb := n.nb[f.Prev]
+	fresh := nb == nil
+	if fresh {
+		nb = &Neighbor{Addr: f.Prev, Links: map[int]*Link{}}
+		n.nb[f.Prev] = nb
+	}
+	lk := nb.Links[p.i]
+	if lk == nil {
+		lk = &Link{SNR: snr, Quality: 0.9}
+		nb.Links[p.i] = lk
+		fresh = true
+	}
+	wasDown := now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry
+	lk.Heard = now
+	lk.SNR += (snr - lk.SNR) * 0.3
+	if caps&capAsk != 0 || now.Sub(lk.failed) > 20*time.Second {
+		lk.DownUntil = time.Time{}
+		if lk.Quality < 0.5 {
+			lk.Quality = 0.5
+		}
+	}
+	nb.Role, nb.Home, nb.HomeSeq = role, home, seq
+	nb.Caps = caps
+	if lat != math.MaxInt32 {
+		nb.Lat, nb.Lon = float64(lat)/1e5, float64(lon)/1e5
+	}
+	if fresh {
+		n.logf("Heard %s (%s) on %s", f.Prev, role, p.name)
+	}
+	// Answer someone who has just started, so they need not wait ten minutes.
+	if f.Next == n.Cfg.Call {
+		if caps&capAsk != 0 {
+			n.helloTo(p, f.Prev, false)
+		}
+	} else if since := now.Sub(n.lastHello); caps&capAsk != 0 && since > 10*time.Second || fresh && since > time.Minute {
+		n.sendHelloIn(n.jitter(600, 8000), false)
+	}
+	if n.isRepeater() {
+		if home == n.Cfg.Call {
+			n.attach(f.Prev, seq)
+		} else if _, ok := n.atch[f.Prev]; ok {
+			delete(n.atch, f.Prev)
+			if n.Cfg.Role == Area {
+				delete(n.dir, f.Prev)
+			}
+		}
+	}
+	if n.Cfg.Role == Backbone && role == Backbone {
+		if fresh || wasDown {
+			n.routesChangedSoon()
+		}
+		settled := now.Sub(n.dirAt) > 2*time.Minute && now.Sub(n.lastDir[f.Prev]) > 5*time.Minute
+		if hash != n.dirHash() && (fresh || caps&capAsk != 0 || settled) {
+			n.lastDir[f.Prev] = now
+			n.queueDir(f.Prev, n.allRecords()...)
+		}
+	}
+	n.chooseHome()
+	if caps&capAsk != 0 && f.Next == Everyone && f.Prev == n.home {
+		n.register()
+		n.reportAll() // it has restarted, so tell it again who is here
+	}
+	n.stationHeard(f.Prev)
+}
+
+// chooseHome picks the repeater this station relies on.
+func (n *Node) chooseHome() {
+	if n.Cfg.Role == Backbone {
+		return
+	}
+	need := Area
+	if n.Cfg.Role == Area {
+		need = Backbone
+	}
+	score := func(a Addr) float64 {
+		nb := n.nb[a]
+		if nb == nil || nb.Role < need {
+			return -1
+		}
+		_, lk := n.bestLink(nb)
+		if lk == nil {
+			return -1
+		}
+		return lk.SNR * lk.Quality
+	}
+	best, bs := None, 0.0
+	for _, nb := range n.sortedNeighbors() {
+		if s := score(nb.Addr); s > bs {
+			best, bs = nb.Addr, s
+		}
+	}
+	if cur := score(n.home); cur > 0 && bs < cur+8 {
+		return // stay put unless another is clearly better
+	}
+	if best == n.home {
+		return
+	}
+	n.home = best
+	n.Store.State.HomeSeq = max(n.Store.State.HomeSeq+1, uint32(n.L.Now().Unix()))
+	n.Store.SaveState()
+	if best == None {
+		n.logf("No repeater in reach")
+		n.sendHelloIn(max(0, n.lastHello.Add(time.Minute).Sub(n.L.Now()))+n.jitter(5000, 20000), false)
+		return
+	}
+	n.logf("Now using %s as home repeater", best)
+	n.register()
+	n.reportAll()
+	n.kickAll()
+}
+
+func (n *Node) sortedNeighbors() []*Neighbor {
+	out := make([]*Neighbor, 0, len(n.nb))
+	for _, nb := range n.nb {
+		out = append(out, nb)
+	}
+	sort.Slice(out, func(i, j int) bool { return string(out[i].Addr[:]) < string(out[j].Addr[:]) })
+	return out
+}
+
+// bestLink returns the usable link with the least expected airtime, or nil.
+func (n *Node) bestLink(nb *Neighbor) (*port, *Link) {
+	now := n.L.Now()
+	var bp *port
+	var bl *Link
+	for i, p := range n.ports {
+		lk := nb.Links[i]
+		if lk == nil || now.Sub(lk.Heard) > neighborExpiry || now.Before(lk.DownUntil) {
+			continue
+		}
+		if bl == nil || lk.Quality > bl.Quality {
+			bp, bl = p, lk
+		}
+	}
+	return bp, bl
+}
+
+func (n *Node) up(a Addr) bool {
+	nb := n.nb[a]
+	if nb == nil {
+		return false
+	}
+	_, lk := n.bestLink(nb)
+	return lk != nil
+}
+
+func (n *Node) housekeep() {
+	now := n.L.Now()
+	n.after(time.Minute, n.housekeep)
+	for k, t := range n.seen {
+		if now.Sub(t) > seenExpiry {
+			delete(n.seen, k)
+		}
+	}
+	for a, nb := range n.nb {
+		gone := true
+		for _, lk := range nb.Links {
+			if now.Sub(lk.Heard) < neighborExpiry {
+				gone = false
+			}
+		}
+		if gone {
+			delete(n.nb, a)
+			n.logf("%s has gone quiet", a)
+			for _, m := range n.adv {
+				delete(m, a)
+			}
+			n.linkLost(a)
+		}
+	}
+	for a, t := range n.atch {
+		if now.Sub(t) > attachedExpiry {
+			delete(n.atch, a)
+		}
+	}
+	for a, l := range n.learn {
+		if now.Sub(l.at) > time.Hour {
+			delete(n.learn, a)
+		}
+	}
+	for a, r := range n.dir {
+		if now.Sub(r.At) > 30*24*time.Hour {
+			delete(n.dir, a)
+		}
+	}
+	for k, r := range n.rxs {
+		if now.Sub(r.at) > 30*time.Minute {
+			delete(n.rxs, k)
+		}
+	}
+	for _, p := range n.ports {
+		p.trimUse()
+	}
+	for d := range n.adv {
+		n.pick(d) // links that were down may be worth another try
+	}
+	n.chooseHome()
+	n.expireMail()
+}
+
+// ---- receiving and forwarding ----
+
+func (n *Node) receive(p *port, rx Rx) {
+	f, err := Decode(rx.Data)
+	if err != nil || f.Prev == n.Cfg.Call {
+		return
+	}
+	now := n.L.Now()
+	p.used(Airtime(len(rx.Data), rx.Wide))
+	p.sawMail(f)
+	if nb := n.nb[f.Prev]; nb != nil {
+		if lk := nb.Links[p.i]; lk != nil {
+			lk.Heard = now
+			lk.SNR += (rx.SNR - lk.SNR) * 0.3
+		}
+	}
+	if f.Type != THello && n.link(p, f.Prev) == nil && !(n.Cfg.Role == Client && f.Type == TAck) {
+		n.stranger(p, f.Prev)
+	}
+	p.overheard(f)
+	if f.Type == TAck {
+		return
+	}
+	if f.Next != Everyone && f.Next != n.Cfg.Call {
+		return
+	}
+	k := seenKey(f.Src, f.ID)
+	_, dup := n.seen[k]
+	n.seen[k] = now
+	if f.Next == n.Cfg.Call {
+		if dup {
+			p.ack(f) // our earlier acknowledgement was lost
+			return
+		}
+		if f.Dst != n.Cfg.Call {
+			n.forward(p, f)
+			return
+		}
+		p.ack(f)
+	} else if dup {
+		return
+	}
+	n.handle(p, f, rx.SNR)
+}
+
+func (n *Node) handle(p *port, f *Frame, snr float64) {
+	switch f.Type {
+	case THello:
+		n.onHello(p, f, snr)
+	case TRoute:
+		n.onRoutes(f)
+	case TSeqReq:
+		n.onSeqReq(f)
+	case TDir:
+		n.onDirectory(f)
+	case TFind:
+		n.onFind(f)
+	case TFound:
+		n.onFound(f)
+	case TData:
+		n.onData(f)
+	case TStatus:
+		n.onStatus(f)
+	case TUnreach:
+		n.onUnreach(f)
+	}
+}
+
+func (n *Node) forward(p *port, f *Frame) {
+	if !n.isRepeater() {
+		p.ack(f)
+		return
+	}
+	if f.Type == TFound || f.Type == TData {
+		n.learnFrom(f) // the answer can go back this way before directories catch up
+	}
+	g := *f
+	g.Hops--
+	if f.Hops <= 1 {
+		p.ack(f)
+		n.logf("Dropped %s from %s for %s: hop limit reached", f.Type, f.Src, f.Dst)
+		n.unreach(f, whyHops)
+		return
+	}
+	nh, out, ok := n.nextHop(f.Dst, f.Prev)
+	if !ok {
+		p.ack(f)
+		n.unreach(f, n.whyNot(f.Dst))
+		return
+	}
+	// The previous station will hear us pass this on, which saves an
+	// acknowledgement, unless we are about to send on another band or are busy.
+	quick := out == p && p.idle()
+	if !quick {
+		p.ack(f)
+	}
+	n.Relayed++
+	n.sendVia(&g, nh, out, quick, func(ok bool) {
+		if !ok {
+			n.reroute(f, &g, nh)
+		}
+	})
+}
+
+// reroute tries once more after a link failed, if there is another way.
+func (n *Node) reroute(orig, g *Frame, failed Addr) {
+	nh, out, ok := n.nextHop(g.Dst, orig.Prev)
+	if !ok || nh == failed {
+		n.unreach(orig, n.whyNot(g.Dst))
+		return
+	}
+	n.sendVia(g, nh, out, false, func(ok bool) {
+		if !ok {
+			n.unreach(orig, n.whyNot(g.Dst))
+		}
+	})
+}
+
+func (n *Node) sendVia(f *Frame, nh Addr, out *port, quick bool, done func(bool)) {
+	g := *f
+	g.Next = nh
+	out.enqueue(&txItem{f: &g, prio: prioFor(&g), quick: quick, done: done})
+}
+
+// route sends a frame of our own. It reports whether a way existed; done says
+// whether the first hop took it.
+func (n *Node) route(t Type, dst Addr, payload []byte, done func(bool)) bool {
+	nh, out, ok := n.nextHop(dst, None)
+	if !ok {
+		return false
+	}
+	f := &Frame{Type: t, Hops: byte(n.Cfg.HopLimit), Src: n.Cfg.Call, Dst: dst, ID: n.newID(), Payload: payload}
+	n.sendVia(f, nh, out, false, func(ok bool) {
+		if ok {
+			done(true)
+			return
+		}
+		nh2, out2, ok2 := n.nextHop(dst, None)
+		if !ok2 || nh2 == nh {
+			done(false)
+			return
+		}
+		n.sendVia(f, nh2, out2, false, done)
+	})
+	return true
+}
+
+const (
+	whyUnknown = 1 // nobody here knows that callsign
+	whyAsleep  = 2 // known, but not answering
+	whyHops    = 3
+	whyNoRoute = 4 // known, but no way to its repeater
+	whySilent  = 5 // sent, but no answer came back
+)
+
+func (n *Node) whyNot(dst Addr) byte {
+	if _, ok := n.atch[dst]; ok {
+		return whyAsleep
+	}
+	if _, ok := n.dir[dst]; ok {
+		return whyNoRoute
+	}
+	if n.nb[dst] != nil {
+		return whyAsleep
+	}
+	if n.Cfg.Role == Area && n.home == None {
+		return whyNoRoute // cut off from the backbone, so we cannot tell
+	}
+	return whyUnknown
+}
+
+func (n *Node) homeOf(dst Addr) Addr {
+	if _, ok := n.atch[dst]; ok {
+		return n.Cfg.Call
+	}
+	return n.dir[dst].Home
+}
+
+func (n *Node) unreach(f *Frame, why byte) {
+	if f.Type == TUnreach || f.Type == TFound || f.Src == n.Cfg.Call {
+		return
+	}
+	b := append([]byte{why}, f.Dst[:]...)
+	h := n.homeOf(f.Dst)
+	b = append(b, h[:]...)
+	n.route(TUnreach, f.Src, b, func(bool) {})
+}

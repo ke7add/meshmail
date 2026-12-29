@@ -1,0 +1,118 @@
+package core
+
+import (
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"time"
+)
+
+type Type byte
+
+const (
+	THello   Type = 1 + iota // who I am, one hop only
+	TAck                     // link acknowledgement
+	TRoute                   // backbone route table
+	TSeqReq                  // backbone asks a lost station for a fresh route
+	TDir                     // directory records: which repeater a callsign uses
+	TFind                    // search when no directory answers
+	TFound                   // answer to a search
+	TData                    // piece of a message
+	TStatus                  // receiver's answer about a message
+	TUnreach                 // could not be delivered, and why
+)
+
+var typeNames = map[Type]string{THello: "hello", TAck: "ack", TRoute: "routes", TSeqReq: "route request",
+	TDir: "directory", TFind: "search", TFound: "search answer", TData: "mail", TStatus: "mail answer", TUnreach: "not reachable"}
+
+func (t Type) String() string { return typeNames[t] }
+
+const HeaderSize = 41
+const version = 1
+
+// Frame is one radio transmission. Prev is always the station transmitting, so
+// every frame identifies its sender.
+type Frame struct {
+	Type    Type
+	Hops    byte // transmissions left, counting this one
+	Prev    Addr
+	Next    Addr
+	Src     Addr
+	Dst     Addr
+	ID      uint32
+	Payload []byte
+}
+
+func (f *Frame) Encode() []byte {
+	b := make([]byte, 0, HeaderSize+len(f.Payload))
+	b = append(b, version, byte(f.Type), f.Hops)
+	b = append(b, f.Prev[:]...)
+	b = append(b, f.Next[:]...)
+	b = append(b, f.Src[:]...)
+	b = append(b, f.Dst[:]...)
+	b = binary.BigEndian.AppendUint32(b, f.ID)
+	b = append(b, byte(len(f.Payload)>>8), byte(len(f.Payload)))
+	b = append(b, f.Payload...)
+	return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(b))
+}
+
+func Decode(b []byte) (*Frame, error) {
+	if len(b) < HeaderSize || b[0] != version {
+		return nil, errors.New("not a mesh frame")
+	}
+	n := int(b[35])<<8 | int(b[36])
+	if len(b) < HeaderSize+n {
+		return nil, errors.New("short frame")
+	}
+	b = b[:HeaderSize+n]
+	if crc32.ChecksumIEEE(b[:37+n]) != binary.BigEndian.Uint32(b[37+n:]) {
+		return nil, errors.New("damaged frame")
+	}
+	f := &Frame{Type: Type(b[1]), Hops: b[2], ID: binary.BigEndian.Uint32(b[31:])}
+	copy(f.Prev[:], b[3:])
+	copy(f.Next[:], b[10:])
+	copy(f.Src[:], b[17:])
+	copy(f.Dst[:], b[24:])
+	f.Payload = append([]byte(nil), b[37:37+n]...)
+	if !f.Prev.Valid() || !f.Src.Valid() {
+		return nil, errors.New("bad callsign")
+	}
+	return f, nil
+}
+
+// Rx is what a modem hands up for each frame it decodes.
+type Rx struct {
+	Data []byte
+	SNR  float64
+	Wide bool
+}
+
+// Modem is the slot a real modem plugs into. All calls happen on the Loop.
+type Modem interface {
+	Send(data []byte, wide bool, done func()) // done once the transmission has ended
+	Busy() bool                               // someone is on the channel
+	CanWide() bool
+	SetReceiver(func(Rx))
+}
+
+const (
+	ShortFrame = 256
+	LongFrame  = 1024
+)
+
+// Airtime is how long a frame holds the channel, key-up included. The figures
+// are modem73's published narrow short frames, and 5,500 / 10,500 bit/s for
+// long narrow / wide frames, as used in the routing design.
+func Airtime(n int, wide bool) time.Duration {
+	const key = 350 * time.Millisecond
+	switch {
+	case wide:
+		return key + 780*time.Millisecond
+	case n <= 128:
+		return key + 930*time.Millisecond
+	case n <= ShortFrame:
+		return key + 980*time.Millisecond
+	default:
+		return key + 1490*time.Millisecond
+	}
+}

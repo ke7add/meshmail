@@ -1,0 +1,97 @@
+package core
+
+import (
+	"sort"
+	"time"
+)
+
+// Snapshot is a copy of what a station knows, for the screens.
+type Snapshot struct {
+	Call      Addr            `json:"call"`
+	Role      string          `json:"role"`
+	Home      Addr            `json:"home"`
+	Neighbors []NeighborView  `json:"neighbors"`
+	Routes    []RouteView     `json:"routes"`
+	Directory []DirectoryView `json:"directory"`
+	Attached  []Addr          `json:"attached"`
+	Log       []LogView       `json:"log"`
+	Load      float64         `json:"load"`
+	Sent      int             `json:"sent"`
+	Relayed   int             `json:"relayed"`
+	Held      int             `json:"held"`
+}
+
+type NeighborView struct {
+	Call    Addr    `json:"call"`
+	Role    string  `json:"role"`
+	Band    string  `json:"band"`
+	SNR     float64 `json:"snr"`
+	Quality float64 `json:"quality"`
+	Ago     int     `json:"ago"`
+	Down    bool    `json:"down"`
+	Wide    bool    `json:"wide"`
+	Mailbox bool    `json:"mailbox"`
+	Home    Addr    `json:"home"`
+	Lat     float64 `json:"lat"`
+	Lon     float64 `json:"lon"`
+}
+
+type RouteView struct {
+	To   Addr    `json:"to"`
+	Via  Addr    `json:"via"`
+	Cost float64 `json:"cost"` // expected seconds of airtime
+	Lost bool    `json:"lost"`
+}
+
+type DirectoryView struct {
+	Call Addr `json:"call"`
+	Home Addr `json:"home"`
+	Ago  int  `json:"ago"`
+}
+
+type LogView struct {
+	Ago  int    `json:"ago"`
+	Text string `json:"text"`
+}
+
+func (n *Node) Home() Addr { return n.home }
+
+func (n *Node) Snapshot() Snapshot {
+	now := n.L.Now()
+	ago := func(t time.Time) int { return int(now.Sub(t).Seconds()) }
+	s := Snapshot{Call: n.Cfg.Call, Role: n.Cfg.Role.String(), Home: n.home, Sent: n.Sent, Relayed: n.Relayed,
+		Neighbors: []NeighborView{}, Routes: []RouteView{}, Directory: []DirectoryView{}, Attached: []Addr{}, Log: []LogView{}}
+	for _, nb := range n.sortedNeighbors() {
+		for i, p := range n.ports {
+			lk := nb.Links[i]
+			if lk == nil {
+				continue
+			}
+			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR,
+				Quality: lk.Quality, Ago: ago(lk.Heard), Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
+				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
+		}
+	}
+	for d, r := range n.routes {
+		s.Routes = append(s.Routes, RouteView{To: d, Via: r.Via, Cost: float64(r.Metric) / 100, Lost: r.Metric == unreachable})
+	}
+	sort.Slice(s.Routes, func(i, j int) bool { return s.Routes[i].To.String() < s.Routes[j].To.String() })
+	if n.Cfg.Role == Backbone {
+		for a, r := range n.dir {
+			s.Directory = append(s.Directory, DirectoryView{a, r.Home, ago(r.At)})
+		}
+		sort.Slice(s.Directory, func(i, j int) bool { return s.Directory[i].Call.String() < s.Directory[j].Call.String() })
+	}
+	for a := range n.atch {
+		s.Attached = append(s.Attached, a)
+	}
+	sort.Slice(s.Attached, func(i, j int) bool { return s.Attached[i].String() < s.Attached[j].String() })
+	for i := len(n.Log) - 1; i >= 0 && len(s.Log) < 60; i-- {
+		s.Log = append(s.Log, LogView{int(n.L.Stamp().Sub(n.Log[i].At).Seconds()), n.Log[i].Text})
+	}
+	for _, p := range n.ports {
+		s.Load = max(s.Load, p.load())
+	}
+	s.Held = len(n.Store.List(Held))
+	return s
+}

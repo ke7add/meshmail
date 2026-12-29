@@ -1,0 +1,804 @@
+package core
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Custody: a message always has one keeper that has it on disk. The keeper
+// lets go only when the next keeper, or the addressee, confirms a full copy.
+
+type Box string
+
+const (
+	Inbox Box = "inbox"
+	Sent  Box = "sent" // ours, waiting or delivered
+	Held  Box = "held" // someone else's, waiting here
+	Trash Box = "trash"
+)
+
+type Status string
+
+const (
+	Waiting   Status = "waiting"
+	Sending   Status = "sending"
+	AtMailbox Status = "held"
+	Delivered Status = "delivered"
+	Expired   Status = "expired"
+	Received  Status = "received"
+)
+
+type Step struct {
+	At   time.Time `json:"at"`
+	Text string    `json:"text"`
+}
+
+type Item struct {
+	Mail      *Mail     `json:"mail"`
+	Box       Box       `json:"box"`
+	Was       Box       `json:"was,omitempty"` // box it was deleted from
+	Status    Status    `json:"status"`
+	HeldAt    Addr      `json:"heldAt"`
+	Trail     []Addr    `json:"trail"` // mailboxes that have kept it
+	Since     time.Time `json:"since"`
+	Tries     int       `json:"tries"`
+	Steps     []Step    `json:"steps"`
+	Read      bool      `json:"read"`
+	KeyState  string    `json:"keyState,omitempty"` // first, same or changed
+	Receipted bool      `json:"receipted,omitempty"`
+	N         uint64    `json:"n,omitempty"` // order of arrival here, whatever any clock says
+	retry     *Timer
+	lastTry   time.Time
+}
+
+const (
+	mailLife     = 14 * 24 * time.Hour
+	maxMailboxes = 3
+	maxHeld      = 500
+	maxHeldFor   = 50
+	maxTransfers = 3
+)
+
+func (n *Node) step(it *Item, text string) {
+	if k := len(it.Steps); k > 0 && it.Steps[k-1].Text == text {
+		return
+	}
+	it.Steps = append(it.Steps, Step{n.L.Stamp(), text})
+	if len(it.Steps) > 40 {
+		it.Steps = append(it.Steps[:5:5], it.Steps[len(it.Steps)-30:]...)
+	}
+}
+
+// Compose signs and saves a message, then starts sending it.
+func (n *Node) Compose(to Addr, subject, body string) (*Item, error) {
+	subject = strings.TrimSpace(subject)
+	switch {
+	case !to.Valid():
+		return nil, errors.New("Enter a callsign to send to.")
+	case to == n.Cfg.Call:
+		return nil, errors.New("That is your own callsign.")
+	case !utf8.ValidString(subject) || !utf8.ValidString(body):
+		return nil, errors.New("The message has characters that cannot be sent.")
+	case len(subject) > 4*MaxSubject || utf8.RuneCountInString(subject) > MaxSubject:
+		return nil, errors.New("The subject is too long.")
+	case strings.TrimSpace(body) == "" && subject == "":
+		return nil, errors.New("Write a message first.")
+	case len(body) > MaxBody:
+		return nil, errors.New("The message is too long for the radio channel.")
+	}
+	return n.post(&Mail{Kind: KindMail, To: to, Subject: subject, Body: body})
+}
+
+func (n *Node) post(m *Mail) (*Item, error) {
+	if _, err := rand.Read(m.ID[:]); err != nil {
+		return nil, err
+	}
+	m.From = n.Cfg.Call
+	m.Time = n.L.Stamp().Unix()
+	m.Sign(n.Store.Key())
+	it := &Item{Mail: m, Box: Sent, Status: Waiting, Since: n.L.Stamp(), Read: true}
+	n.step(it, "Signed and saved on this computer")
+	if err := n.Store.Save(it); err != nil {
+		return nil, errors.New("The message could not be saved, so it was not sent: " + err.Error())
+	}
+	n.startIn(it, 0)
+	return it, nil
+}
+
+func (n *Node) resumeMail() {
+	for _, it := range n.Store.Items {
+		if it.pending() {
+			it.Status = Waiting
+			it.Tries = 0
+			n.startIn(it, n.jitter(8000, 20000))
+		}
+	}
+}
+
+func (it *Item) pending() bool {
+	return (it.Box == Sent || it.Box == Held) && (it.Status == Waiting || it.Status == Sending)
+}
+
+func (n *Node) startIn(it *Item, d time.Duration) {
+	it.retry.Stop()
+	it.retry = n.after(d, func() { n.start(it) })
+}
+
+// SetTx is the owner's transmit switch.
+func (n *Node) SetTx(on bool) {
+	n.Cfg.TxOff = !on
+	for _, p := range n.ports {
+		p.kick()
+	}
+	if on {
+		n.sendHelloIn(n.jitter(200, 1000), true)
+		n.kickAll()
+	}
+}
+
+func (n *Node) SetWide(on bool) { n.Cfg.Wide = on; n.sendHelloIn(n.jitter(200, 1000), false) }
+
+func (n *Node) SetHopLimit(h int) { n.Cfg.HopLimit = max(1, min(16, h)) }
+
+// kickAll retries waiting mail soon, because the network has changed.
+func (n *Node) kickAll() {
+	for _, it := range n.Store.Items {
+		if it.pending() && n.xfers[it.Mail.ID] == nil {
+			n.startIn(it, n.jitter(3000, 9000))
+		}
+	}
+}
+
+// stationHeard offers waiting mail to a station that has just shown up.
+func (n *Node) stationHeard(a Addr) {
+	var due []*Item
+	for _, it := range n.Store.Items {
+		if it.Mail.To == a && it.pending() && n.xfers[it.Mail.ID] == nil && n.L.Now().Sub(it.lastTry) > 20*time.Second {
+			due = append(due, it)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool { return due[i].N < due[j].N })
+	d := n.jitter(2000, 8000)
+	for _, it := range due {
+		n.startIn(it, d)
+		d += 2 * time.Second
+	}
+}
+
+// ---- sending ----
+
+type xfer struct {
+	n       *Node
+	it      *Item
+	target  Addr
+	frags   [][]byte
+	todo    []int
+	polls   int
+	timer   *Timer
+	places  []Addr // mailboxes to try if the addressee cannot be reached
+	started bool
+	over    bool
+}
+
+func (n *Node) start(it *Item) {
+	if !it.pending() || n.xfers[it.Mail.ID] != nil || n.Store.Items[it.Mail.ID] != it {
+		return
+	}
+	if d := n.Cfg.MailFrom.Sub(n.L.Now()); d > 0 {
+		n.startIn(it, d+n.jitter(1000, 10000))
+		return
+	}
+	if n.Cfg.TxOff {
+		n.step(it, "Waiting: transmit is switched off")
+		n.startIn(it, time.Minute)
+		return
+	}
+	load := 0.0
+	for _, p := range n.ports {
+		load = max(load, p.load())
+	}
+	if len(n.xfers) >= maxTransfers || load > 0.4 && it.Box == Held {
+		n.startIn(it, n.jitter(8000, 20000))
+		return
+	}
+	if n.Cfg.Role == Client && n.home == None && !n.up(it.Mail.To) && n.L.Now().Sub(n.started) < time.Minute {
+		// Just switched on. Finding a repeater starts this again at once.
+		n.step(it, "Waiting for a repeater to answer")
+		n.startIn(it, 15*time.Second)
+		return
+	}
+	it.Status = Sending
+	it.lastTry = n.L.Now()
+	x := &xfer{n: n, it: it, target: it.Mail.To}
+	n.xfers[it.Mail.ID] = x
+	if _, _, ok := n.nextHop(x.target, None); ok {
+		x.begin()
+		return
+	}
+	n.step(it, "Looking for "+x.target.String())
+	n.search(x.target, func(ok bool) {
+		if x.over {
+			return
+		}
+		if ok {
+			x.begin()
+			return
+		}
+		x.failed(whyUnknown, None)
+	})
+}
+
+const dataHeader = 8 + 2 // message number, piece, pieces
+
+func (x *xfer) begin() {
+	x.timer.Stop()
+	it := x.it
+	b := []byte{byte(len(it.Trail))}
+	for _, a := range it.Trail {
+		b = append(b, a[:]...)
+	}
+	b = append(b, it.Mail.Encode()...)
+	size := LongFrame - HeaderSize - dataHeader
+	if len(b) <= ShortFrame-HeaderSize-dataHeader {
+		size = len(b)
+	}
+	x.frags, x.todo, x.polls, x.started = nil, nil, 0, false
+	for len(b) > 0 {
+		k := min(size, len(b))
+		x.frags = append(x.frags, b[:k])
+		b = b[k:]
+	}
+	for i := range x.frags {
+		x.todo = append(x.todo, i)
+	}
+	if x.target == it.Mail.To {
+		x.n.step(it, "Sending to "+x.target.String())
+	} else {
+		x.n.step(it, "Passing to the mailbox at "+x.target.String())
+	}
+	x.next()
+}
+
+func (x *xfer) next() {
+	if x.over {
+		return
+	}
+	if len(x.todo) == 0 {
+		x.wait()
+		return
+	}
+	i := x.todo[0]
+	target := x.target
+	b := append([]byte(nil), x.it.Mail.ID[:]...)
+	b = append(b, byte(i), byte(len(x.frags)))
+	b = append(b, x.frags[i]...)
+	ok := x.n.route(TData, target, b, func(ok bool) {
+		if x.over || x.target != target {
+			return
+		}
+		if !ok {
+			x.failed(x.n.whyNot(target), x.n.homeOf(target))
+			return
+		}
+		if len(x.todo) > 0 && x.todo[0] == i {
+			x.todo = x.todo[1:]
+			x.next()
+		}
+	})
+	if !ok {
+		x.failed(x.n.whyNot(target), x.n.homeOf(target))
+	}
+}
+
+// wait gives the far end time to answer, then asks again.
+func (x *xfer) wait() {
+	x.timer.Stop()
+	d := 70*time.Second + time.Duration(len(x.frags)*4)*time.Second
+	x.timer = x.n.after(d, func() {
+		if x.over {
+			return
+		}
+		x.polls++
+		if x.polls >= 3 {
+			x.failed(whySilent, None)
+			return
+		}
+		x.todo = []int{len(x.frags) - 1} // a repeat makes the far end answer
+		x.next()
+	})
+}
+
+func (x *xfer) end() {
+	x.over = true
+	x.timer.Stop()
+	delete(x.n.xfers, x.it.Mail.ID)
+}
+
+// failed moves on: to a mailbox that can hold the message, or to a later try.
+func (x *xfer) failed(why byte, home Addr) {
+	if x.over {
+		return
+	}
+	n, it := x.n, x.it
+	if x.target == it.Mail.To {
+		switch why {
+		case whyHops:
+			n.step(it, "The path is longer than the hop limit")
+		case whyAsleep:
+			n.step(it, it.Mail.To.String()+" is not answering")
+		case whyUnknown:
+			n.step(it, "Nobody in reach knows "+it.Mail.To.String())
+		case whyNoRoute:
+			n.step(it, "There is no route to "+it.Mail.To.String()+" right now")
+		default:
+			n.step(it, "No answer came back from "+it.Mail.To.String())
+		}
+		known := None
+		if nb := n.nb[it.Mail.To]; nb != nil {
+			known = nb.Home
+		}
+		// The addressee's own repeater first, then ours.
+		for _, a := range []Addr{home, known, n.homeOf(it.Mail.To), n.home} {
+			ok := a != None && a != n.Cfg.Call && a != it.Mail.To && len(it.Trail) < maxMailboxes
+			for _, b := range append(append([]Addr(nil), it.Trail...), x.places...) {
+				ok = ok && a != b
+			}
+			if ok {
+				x.places = append(x.places, a)
+			}
+		}
+		// A mailbox that is already the right place just keeps it.
+		if it.Box == Held && (home == n.Cfg.Call || n.homeOf(it.Mail.To) == n.Cfg.Call || home == None) {
+			x.places = nil
+		}
+	}
+	for len(x.places) > 0 {
+		x.target = x.places[0]
+		x.places = x.places[1:]
+		if _, _, ok := n.nextHop(x.target, None); ok {
+			x.begin()
+			return
+		}
+	}
+	x.end()
+	it.Status = Waiting
+	waits := []int{2, 5, 15, 30, 60, 120, 240}
+	d := time.Duration(waits[min(it.Tries, len(waits)-1)]) * time.Minute
+	it.Tries++
+	if it.Box == Held {
+		n.step(it, "Kept here until "+it.Mail.To.String()+" is heard")
+	} else {
+		n.step(it, "Kept on this computer. It will be tried again by itself")
+	}
+	n.Store.Save(it)
+	n.startIn(it, d+n.jitter(0, 30000))
+}
+
+func (n *Node) onUnreach(f *Frame) {
+	r := reader{b: f.Payload}
+	why, dst, home := r.u8(), r.addr(), r.addr()
+	if r.bad {
+		return
+	}
+	delete(n.learn, dst)
+	for _, x := range n.sortedXfers() {
+		if x.target != dst || x.over {
+			continue
+		}
+		if x.polls++; why == whyNoRoute && x.polls < 3 {
+			// Often a crowded channel. Ask what arrived before giving up.
+			x.todo = nil
+			x.timer.Stop()
+			x.timer = n.after(n.jitter(10000, 25000), func() {
+				if !x.over {
+					x.todo = []int{len(x.frags) - 1}
+					x.next()
+				}
+			})
+			continue
+		}
+		x.failed(why, home)
+	}
+}
+
+func (n *Node) sortedXfers() []*xfer {
+	var out []*xfer
+	for _, x := range n.xfers {
+		out = append(out, x)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].it.Mail.ID.String() < out[j].it.Mail.ID.String() })
+	return out
+}
+
+// ---- answers ----
+
+const (
+	stPartial  = 0 // some pieces are missing; a bitmap follows
+	stAccepted = 1
+	stNoRoom   = 2
+	stNotHere  = 3 // not a mailbox
+	stDamaged  = 4
+	stRefused  = 5 // the operator removed this message
+)
+
+func receiptText(id MailID, by Addr) []byte {
+	b := append([]byte("delivered"), id[:]...)
+	return append(b, by[:]...)
+}
+
+func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
+	b := append(append([]byte(nil), id[:]...), code)
+	n.route(TStatus, to, append(b, rest...), func(bool) {})
+}
+
+func (n *Node) onStatus(f *Frame) {
+	r := reader{b: f.Payload}
+	var id MailID
+	copy(id[:], r.take(8))
+	code := r.u8()
+	x := n.xfers[id]
+	if r.bad || x == nil || f.Src != x.target {
+		return
+	}
+	it := x.it
+	switch code {
+	case stPartial:
+		m := r.take(8)
+		x.todo = nil
+		for i := range x.frags {
+			if m[i/8]&(1<<(i%8)) == 0 {
+				x.todo = append(x.todo, i)
+			}
+		}
+		x.timer.Stop()
+		if len(x.todo) == 0 || x.polls > 6 {
+			x.wait()
+			return
+		}
+		x.polls++
+		x.next()
+	case stAccepted:
+		if x.target != it.Mail.To {
+			x.end()
+			if it.Box == Held {
+				n.logf("Passed mail for %s to %s", it.Mail.To, x.target)
+				n.Store.Remove(id)
+				return
+			}
+			it.Status, it.HeldAt = AtMailbox, x.target
+			n.step(it, "Waiting in the mailbox at "+x.target.String()+", which keeps trying "+it.Mail.To.String())
+			n.Store.Save(it)
+			return
+		}
+		if it.Box == Held {
+			x.end()
+			n.logf("Delivered held mail to %s", it.Mail.To)
+			n.Store.Remove(id)
+			return
+		}
+		key, sig := r.take(32), r.take(64)
+		if r.bad || !ed25519.Verify(key, receiptText(id, it.Mail.To), sig) {
+			return
+		}
+		x.end()
+		n.delivered(it, n.checkKey(it.Mail.To, key))
+	case stRefused:
+		x.end()
+		if it.Box == Held {
+			n.Store.Remove(id)
+			return
+		}
+		it.Status = Expired
+		n.step(it, x.target.String()+" refused this message")
+		n.Store.Save(it)
+	default:
+		x.failed(whySilent, None)
+	}
+}
+
+func (n *Node) delivered(it *Item, keyState string) {
+	it.Status = Delivered
+	n.step(it, "Delivered. "+it.Mail.To.String()+" signed a receipt")
+	if keyState == "changed" {
+		n.step(it, "Warning: the receipt was signed with a different key than before")
+	}
+	if it.Mail.Kind != KindMail {
+		n.Store.Remove(it.Mail.ID)
+		return
+	}
+	n.Store.Save(it)
+}
+
+// checkKey remembers the first key a callsign uses and notices a change.
+func (n *Node) checkKey(a Addr, key []byte) string {
+	old, ok := n.Store.State.Contacts[a.String()]
+	if !ok {
+		n.Store.State.Contacts[a.String()] = append([]byte(nil), key...)
+		n.Store.SaveState()
+		return "first"
+	}
+	if string(old) == string(key) {
+		return "same"
+	}
+	return "changed"
+}
+
+// ---- receiving ----
+
+type rxKey struct {
+	from Addr
+	id   MailID
+}
+
+type rxMail struct {
+	parts [][]byte
+	at    time.Time
+	timer *Timer
+}
+
+func (n *Node) onData(f *Frame) {
+	r := reader{b: f.Payload}
+	var id MailID
+	copy(id[:], r.take(8))
+	i, total := int(r.u8()), int(r.u8())
+	if r.bad || total == 0 || total > 64 || i >= total {
+		return
+	}
+	if _, no := n.Store.State.Refused[id.String()]; no {
+		n.sendStatus(f.Src, id, stRefused, nil)
+		return
+	}
+	if n.Store.isDone(id) || n.Store.Items[id] != nil && n.Store.Items[id].Box != Sent {
+		n.accept(f.Src, id)
+		n.receipt(n.Store.Items[id], f.Src)
+		return
+	}
+	k := rxKey{f.Src, id}
+	m := n.rxs[k]
+	if m == nil || len(m.parts) != total {
+		if len(n.rxs) > 100 {
+			return
+		}
+		m = &rxMail{parts: make([][]byte, total)}
+		n.rxs[k] = m
+	}
+	m.at = n.L.Now()
+	repeat := m.parts[i] != nil
+	m.parts[i] = r.b
+	m.timer.Stop()
+	var blob []byte
+	missing := false
+	for _, p := range m.parts {
+		missing = missing || p == nil
+		blob = append(blob, p...)
+	}
+	if missing {
+		if d := 25 * time.Second; i == total-1 || repeat {
+			d = 3 * time.Second
+			m.timer = n.after(d, func() { n.askMissing(k, m) })
+		} else {
+			m.timer = n.after(d, func() { n.askMissing(k, m) })
+		}
+		return
+	}
+	delete(n.rxs, k)
+	n.complete(f.Src, id, blob)
+}
+
+func (n *Node) askMissing(k rxKey, m *rxMail) {
+	var bits [8]byte
+	for i, p := range m.parts {
+		if p != nil {
+			bits[i/8] |= 1 << (i % 8)
+		}
+	}
+	n.sendStatus(k.from, k.id, stPartial, bits[:])
+}
+
+func (n *Node) complete(from Addr, id MailID, blob []byte) {
+	r := reader{b: blob}
+	var trail []Addr
+	for k := int(r.u8()); k > 0 && !r.bad; k-- {
+		trail = append(trail, r.addr())
+	}
+	m, err := DecodeMail(r.b)
+	if r.bad || err != nil || m.ID != id {
+		n.logf("Refused mail from %s: %v", from, err)
+		n.sendStatus(from, id, stDamaged, nil)
+		return
+	}
+	now := n.L.Now()
+	if m.To != n.Cfg.Call {
+		if !n.Cfg.Mailbox {
+			n.sendStatus(from, id, stNotHere, nil)
+			return
+		}
+		held, same := 0, 0
+		for _, it := range n.Store.Items {
+			if it.Box == Held {
+				held++
+				if it.Mail.To == m.To {
+					same++
+				}
+			}
+		}
+		it := &Item{Mail: m, Box: Held, Status: Waiting, Trail: append(trail, n.Cfg.Call), Since: n.L.Stamp()}
+		n.step(it, "Accepted from "+from.String())
+		if held >= maxHeld || same >= maxHeldFor || len(trail) >= maxMailboxes || n.Store.Save(it) != nil {
+			n.sendStatus(from, id, stNoRoom, nil)
+			return
+		}
+		n.logf("Holding mail for %s", m.To)
+		n.accept(from, id)
+		n.startIn(it, n.jitter(30000, 60000))
+		return
+	}
+	switch m.Kind {
+	case KindMail:
+		it := &Item{Mail: m, Box: Inbox, Status: Received, Trail: trail, Since: n.L.Stamp(), KeyState: n.checkKey(m.From, m.Key)}
+		how := "Came straight from " + from.String()
+		if from != m.From {
+			how = "Waited in the mailbox at " + from.String()
+		}
+		n.step(it, how)
+		if n.Store.Save(it) != nil {
+			n.sendStatus(from, id, stNoRoom, nil)
+			return
+		}
+		n.Store.markDone(id, now)
+		n.accept(from, id)
+		n.receipt(it, from)
+		if n.OnMail != nil {
+			n.OnMail(it)
+		}
+	case KindReceipt, KindBounce:
+		n.Store.markDone(id, now)
+		n.accept(from, id)
+		it := n.Store.Items[m.Ref]
+		if it == nil || it.Box != Sent || it.Status == Delivered {
+			return
+		}
+		if x := n.xfers[m.Ref]; x != nil {
+			x.end()
+		}
+		if m.Kind == KindReceipt && m.From == it.Mail.To {
+			n.delivered(it, n.checkKey(m.From, m.Key))
+		} else if m.Kind == KindBounce && m.From == it.HeldAt {
+			it.Status = Expired
+			n.step(it, "Not delivered: "+m.From.String()+" kept it for 14 days without hearing "+it.Mail.To.String())
+			n.Store.Save(it)
+		}
+	default:
+		n.sendStatus(from, id, stDamaged, nil)
+	}
+}
+
+// receipt tells the author by separate message when a mailbox, not the author,
+// handed us the mail and so got our answer.
+func (n *Node) receipt(it *Item, from Addr) {
+	if it == nil || it.Mail.To != n.Cfg.Call || it.Mail.Kind != KindMail || it.Receipted || from == it.Mail.From {
+		return
+	}
+	it.Receipted = true
+	n.Store.Save(it)
+	n.post(&Mail{Kind: KindReceipt, To: it.Mail.From, Ref: it.Mail.ID})
+}
+
+// accept confirms a full copy, with a signed receipt when it is for us.
+func (n *Node) accept(to Addr, id MailID) {
+	if it := n.Store.Items[id]; it != nil && it.Box == Held {
+		n.sendStatus(to, id, stAccepted, nil)
+		return
+	}
+	k := n.Store.Key()
+	b := append([]byte(nil), k.Public().(ed25519.PublicKey)...)
+	n.sendStatus(to, id, stAccepted, append(b, ed25519.Sign(k, receiptText(id, n.Cfg.Call))...))
+}
+
+func (n *Node) expireMail() {
+	now := n.L.Stamp()
+	for id, it := range n.Store.Items {
+		old := now.Sub(it.Since) > mailLife
+		switch {
+		case !old:
+		case it.Box == Trash:
+			n.Store.Remove(id)
+		case it.Box == Held:
+			if x := n.xfers[id]; x != nil {
+				x.end()
+			}
+			n.Store.Remove(id)
+			n.logf("Mail for %s expired after 14 days", it.Mail.To)
+			if it.Mail.Kind == KindMail {
+				n.post(&Mail{Kind: KindBounce, To: it.Mail.From, Ref: id})
+			}
+		case it.Box == Sent && it.Status != Delivered && it.Status != Expired &&
+			(it.Status != AtMailbox || now.Sub(it.Since) > 2*mailLife):
+			if x := n.xfers[id]; x != nil {
+				x.end()
+			}
+			if it.Mail.Kind != KindMail {
+				n.Store.Remove(id)
+				continue
+			}
+			it.Status = Expired
+			n.step(it, "Not delivered: no receipt came back in time")
+			n.Store.Save(it)
+		}
+	}
+}
+
+// Delete moves a message to the trash, or drops held mail for good. A held
+// message that the operator removes is refused if it comes back.
+func (n *Node) Delete(id MailID) error {
+	it := n.Store.Items[id]
+	if it == nil {
+		return errors.New("That message is no longer here.")
+	}
+	if x := n.xfers[id]; x != nil {
+		x.end()
+	}
+	it.retry.Stop()
+	if it.Box == Held || it.Box == Trash {
+		if it.Box == Held {
+			n.logf("Operator removed held mail for %s", it.Mail.To)
+			n.Store.State.Refused[id.String()] = n.L.Now().Unix()
+			n.Store.SaveState()
+		}
+		n.Store.Remove(id)
+		return nil
+	}
+	if it.pending() {
+		it.Status = Expired
+		n.step(it, "Stopped by you before it was delivered")
+	}
+	it.Was, it.Box, it.Since = it.Box, Trash, n.L.Stamp()
+	return n.Store.Save(it)
+}
+
+func (n *Node) Restore(id MailID) error {
+	it := n.Store.Items[id]
+	if it == nil || it.Box != Trash {
+		return errors.New("That message is no longer here.")
+	}
+	it.Box = it.Was
+	return n.Store.Save(it)
+}
+
+func mailSize(subject, body string) int {
+	return 1 + 2 + 1 + 8 + 7 + 7 + 4 + 1 + len(subject) + 2 + len(body) + 32 + 64
+}
+
+// Cost estimates the airtime of one hop for a new message, answers included.
+func Cost(subject, body string) (frames int, air time.Duration) {
+	size := mailSize(subject, body)
+	if size <= ShortFrame-HeaderSize-dataHeader {
+		frames = 1
+		air = Airtime(ShortFrame, false)
+	} else {
+		per := LongFrame - HeaderSize - dataHeader
+		frames = (size + per - 1) / per
+		air = time.Duration(frames) * Airtime(LongFrame, false)
+	}
+	return frames, air + time.Duration(frames)*Airtime(HeaderSize, false)
+}
+
+// Sending reports whether a message is on its way right now.
+func (n *Node) Sending() bool { return len(n.xfers) > 0 }
+
+// CheckModem asks every modem for its state, without transmitting.
+func (n *Node) CheckModem() error {
+	if len(n.ports) == 0 {
+		return errors.New("no modem")
+	}
+	for _, p := range n.ports {
+		p.m.Busy()
+		p.m.CanWide()
+	}
+	return nil
+}
