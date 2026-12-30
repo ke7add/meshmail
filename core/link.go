@@ -132,7 +132,14 @@ func (p *port) idle() bool {
 	return !p.sending && p.waiting == nil && len(p.q) == 0 && !p.n.Cfg.TxOff
 }
 
+func (p *port) trace(step string, f *Frame, n int) {
+	if p.n.Cfg.Trace != nil {
+		p.n.Cfg.Trace(step, f, n)
+	}
+}
+
 func (p *port) enqueue(t *txItem) {
+	p.trace("queued", t.f, t.tries)
 	if len(p.q) >= 300 {
 		if t.done != nil {
 			t.done(false)
@@ -192,8 +199,17 @@ func (p *port) kick() {
 	case t.quick && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
-		// Leave room for someone else's acknowledgement, then take a random turn.
-		gap = 300*time.Millisecond + p.n.jitter(0, 1500<<min(t.tries, 3))
+		// Leave room for someone else's acknowledgement, then take a random
+		// turn. A frame that went unanswered most likely met another
+		// station's frame, and that station is about to try again too: the
+		// turns must be spread over much more than the second or so in which
+		// neither can yet tell that the other has started.
+		gap = 300 * time.Millisecond
+		if t.tries == 0 {
+			gap += p.n.jitter(0, 1500)
+		} else {
+			gap += p.n.jitter(0, 2500<<min(t.tries, 3))
+		}
 	}
 	if t.prio == prioBulk && !t.quick {
 		gap += max(0, p.hold.Sub(p.n.L.Now()))
@@ -208,7 +224,10 @@ func (p *port) attempt() {
 		return
 	}
 	if p.m.Busy() {
-		gap := p.n.jitter(300, 1500<<min(t.tries, 3))
+		// Everyone waiting for the channel sees it come free at the same
+		// moment. Looking again at well-spread times keeps them from all
+		// starting together.
+		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
 		if t.prio == prioAck {
 			gap = p.n.jitter(60, 200)
 		}
@@ -241,10 +260,12 @@ func (p *port) transmit(t *txItem) {
 	p.used(p.air(len(data), t.wide))
 	n.Sent++
 	n.seen[seenKey(t.f.Src, t.f.ID)] = n.L.Now()
+	p.trace("sending", t.f, len(data))
 	p.m.Send(data, t.wide, func() {
 		if n.stopped {
 			return
 		}
+		p.trace("sent", t.f, len(data))
 		p.sending = false
 		if unicast {
 			p.waiting = t
@@ -312,6 +333,7 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		p.waitTm = p.n.after(300*time.Millisecond, func() { p.noAnswer(t, checks+1) })
 		return
 	}
+	p.trace("unanswered", t.f, t.tries)
 	p.waiting = nil
 	if t.probe {
 		if t.done != nil {

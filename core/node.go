@@ -43,6 +43,10 @@ type Config struct {
 	TxOff    bool
 	HopLimit int
 	MailFrom time.Time // hold all mail until then; zero for no wait
+
+	// Trace, when set, is told each step a frame takes: queued, sending,
+	// sent, heard, unanswered. It is for timing exchanges in tests.
+	Trace func(step string, f *Frame, n int)
 }
 
 type Port struct {
@@ -72,6 +76,7 @@ type Link struct {
 	NoFast    time.Time // big, fast frames failed: sturdy pieces only until then
 	theirAvg  float64   // the same reading, evened out, for choosing a speed
 	fastFails int
+	unmet     bool // known only from a frame it sent us; its call has not been heard
 	wideFails int
 	fails     int
 	failed    time.Time
@@ -129,7 +134,8 @@ type Node struct {
 	helloTimer *Timer
 	helloAt    time.Time
 	lastHello  time.Time
-	lonely     int // hellos sent without finding a repeater
+	lonely     int                // hellos sent without finding a repeater
+	answered   map[Addr]time.Time // when each asking station was last greeted directly
 	routeTimer *Timer
 	lastRoute  time.Time
 	stopped    bool
@@ -141,8 +147,12 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 	if cfg.HopLimit < 1 || cfg.HopLimit > 16 {
 		cfg.HopLimit = 8
 	}
+	// Two stations started at the same moment must not draw the same waits.
+	for _, c := range cfg.Call.String() {
+		seed = seed*1099511628211 ^ int64(c)
+	}
 	n := &Node{L: l, Cfg: cfg, Store: st, rng: rand.New(rand.NewSource(seed)),
-		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{},
+		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{}, answered: map[Addr]time.Time{},
 		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
 		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{},
 		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}}
@@ -307,6 +317,29 @@ func (n *Node) helloTo(p *port, a Addr, ask bool) {
 	p.enqueue(&txItem{f: f, prio: prioControl})
 }
 
+// answer greets one station that asked, once: it is a courtesy, not worth
+// repeating if it goes unanswered, and not more than once a minute to the
+// same station however often it asks. It is left out when something else is
+// already waiting to go to that station, since any frame from us tells it
+// we are here.
+func (n *Node) answer(p *port, a Addr) {
+	now := n.L.Now()
+	if t, ok := n.answered[a]; ok && now.Sub(t) < time.Minute {
+		return
+	}
+	for _, t := range p.q {
+		if t.f.Next == a && t.f.Type != TAck {
+			return
+		}
+	}
+	if w := p.waiting; w != nil && w.f.Next == a {
+		return
+	}
+	n.answered[a] = now
+	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, false)}
+	p.enqueue(&txItem{f: f, prio: prioControl, probe: true})
+}
+
 // register tells our home repeater that we use it.
 func (n *Node) register() {
 	if p, lk := n.bestLinkTo(n.home); lk != nil {
@@ -322,10 +355,24 @@ func (n *Node) stranger(p *port, a Addr) {
 	}
 	n.met[a] = now
 	n.after(n.jitter(1000, 10000), func() {
-		if n.link(p, a) == nil {
+		if lk := n.link(p, a); lk == nil || lk.unmet {
 			n.helloTo(p, a, true)
 		}
 	})
+}
+
+// meet records a station known only from a frame it sent us, until its
+// call is heard.
+func (n *Node) meet(p *port, a Addr, snr float64) {
+	nb := n.nb[a]
+	if nb == nil {
+		nb = &Neighbor{Addr: a, Role: Client, Links: map[int]*Link{}}
+		n.nb[a] = nb
+	}
+	if nb.Links[p.i] == nil {
+		nb.Links[p.i] = &Link{SNR: snr, Quality: 0.5, Heard: n.L.Now(), unmet: true}
+		n.logf("%s sent us a frame on %s before we heard it call", a, p.name)
+	}
 }
 
 func (n *Node) onHello(p *port, f *Frame, snr float64) {
@@ -349,6 +396,10 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		nb.Links[p.i] = lk
 		fresh = true
 	}
+	if lk.unmet {
+		lk.unmet, fresh = false, true
+		lk.Quality = max(lk.Quality, 0.9)
+	}
 	wasDown := now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry
 	lk.Heard = now
 	lk.SNR += (snr - lk.SNR) * 0.3
@@ -369,17 +420,18 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	// Answer someone who has just started, so they need not wait ten minutes.
 	if f.Next == n.Cfg.Call {
 		if caps&capAsk != 0 {
-			n.helloTo(p, f.Prev, false)
+			n.answer(p, f.Prev)
 		}
 	} else if since := now.Sub(n.lastHello); caps&capAsk != 0 && since > 10*time.Second || fresh && since > time.Minute {
 		n.sendHelloIn(n.jitter(600, 8000), false)
-	} else if caps&capAsk != 0 && fresh {
-		// A new station is asking, and we called only moments ago. It may
-		// well have missed that: two stations switched on together call at
-		// the same time, and a station cannot hear while it sends. Answer
-		// it alone, so it need not wait for our next call.
+	} else if caps&capAsk != 0 {
+		// A station is asking, and we called only moments ago. It may well
+		// have missed that: two stations switched on together call at the
+		// same time, and a station cannot hear while it sends. Answer it
+		// alone, so it need not wait for our next call. This holds for a
+		// station we already know too: it may have been restarted.
 		to := f.Prev
-		n.after(n.jitter(400, 2500), func() { n.helloTo(p, to, false) })
+		n.after(n.jitter(400, 2500), func() { n.answer(p, to) })
 	}
 	if n.isRepeater() {
 		if home == n.Cfg.Call {
@@ -553,6 +605,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	}
 	now := n.L.Now()
 	p.rxSNR = rx.SNR
+	p.trace("heard", f, len(rx.Data))
 	p.used(p.air(len(rx.Data), rx.Wide))
 	p.sawMail(f)
 	if nb := n.nb[f.Prev]; nb != nil {
@@ -562,6 +615,13 @@ func (n *Node) receive(p *port, rx Rx) {
 		}
 	}
 	if f.Type != THello && n.link(p, f.Prev) == nil && !(n.Cfg.Role == Client && f.Type == TAck) {
+		if f.Next == n.Cfg.Call && f.Type != TAck {
+			// It sent this straight to us, so it hears us and we hear it:
+			// that is a link, and an answer can go straight back without
+			// waiting to hear its call. What kind of station it is comes
+			// with the call, which stranger still asks for.
+			n.meet(p, f.Prev, rx.SNR)
+		}
 		n.stranger(p, f.Prev)
 	}
 	p.overheard(f)

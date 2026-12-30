@@ -472,8 +472,8 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 	b = append(b, rest...)
 	// The answer may have no way back yet: mail can arrive from a station
 	// whose call was missed, and the two are only now getting to know each
-	// other. Try again for half a minute before leaving it to the sender to
-	// ask, which it does only after more than a minute.
+	// other. Try again for a minute before leaving it to the sender to ask,
+	// which it does only after more than a minute.
 	var try func(left int)
 	try = func(left int) {
 		n.route(TStatus, to, b, func(ok bool) {
@@ -482,7 +482,7 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 			}
 		})
 	}
-	try(6)
+	try(12)
 }
 
 func (n *Node) onStatus(f *Frame) {
