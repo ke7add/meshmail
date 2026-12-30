@@ -39,7 +39,7 @@ type Config struct {
 	TxDelay int    `json:"txDelay"` // ms between keying and data, 250 to 2500
 	VoxLead int    `json:"voxLead"` // VOX only: ms of tone before a frame, 50 to 2000; 0 means the usual 550
 	VoxTail int    `json:"voxTail"` // VOX only: ms of tone after a frame, 50 to 2000; 0 means the usual 500
-	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 24
+	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 20
 
 	Call  string `json:"-"` // the station's callsign, which modem73 puts in every frame's header
 	Audio string `json:"-"` // tests only: "tcp:host:port" in place of sound cards
@@ -94,7 +94,9 @@ func (c *Config) voxTail() time.Duration {
 
 func (c *Config) fastAt() float64 {
 	if c.FastAt == 0 {
-		return 24
+		// 64-QAM held at 19.5 dB between two TK-790H on 30 Dec 2026, with
+		// about one frame in eight sent twice. 20 leaves a little room.
+		return 20
 	}
 	return float64(c.FastAt)
 }
@@ -116,8 +118,8 @@ func (c *Config) Check() error {
 		return errors.New("The CM108 pin must be 1 to 8.")
 	case c.TxLevel < 5 || c.TxLevel > 100:
 		return errors.New("The transmit level must be 5 to 100.")
-	case c.TxDelay < 250 || c.TxDelay > 2500:
-		return errors.New("The key-up delay must be 250 to 2500 ms.")
+	case c.TxDelay < 50 || c.TxDelay > 2500:
+		return errors.New("The key-up delay must be 50 to 2500 ms.")
 	case c.VoxLead != 0 && (c.VoxLead < 50 || c.VoxLead > 2000) || c.VoxTail != 0 && (c.VoxTail < 50 || c.VoxTail > 2000):
 		return errors.New("The VOX lead and tail must be 50 to 2000 ms.")
 	case c.FastAt != 0 && (c.FastAt < 15 || c.FastAt > 40):
@@ -160,14 +162,25 @@ func pick(n int, fast bool) mode {
 		return modeSmall
 	case fast && n <= modeFastS.room:
 		return modeFastS
-	case n <= modeSure.room:
-		return modeSure
 	case fast && n <= modeFast.room:
 		return modeFast
 	case fast:
 		return modeFastN
+	case n <= modeSure.room:
+		return modeSure
 	}
 	return modeSureL
+}
+
+// Quick is the largest frame that goes in the short 16-QAM mode: 339 bytes
+// in the same second and a half on the air as the smallest sturdy frame,
+// where the sturdy mode needs twice as long. It needs less signal than the
+// fastest step, so the mesh uses it for small frames on a middling link too.
+func (k *Link) Quick() int {
+	if k.cfg.Kind != "builtin" {
+		return 0
+	}
+	return modeFastS.room
 }
 
 // Frame is the largest frame for a speed step: one piece of mail is cut to

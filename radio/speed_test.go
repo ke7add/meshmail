@@ -138,6 +138,21 @@ func TestSpeedSteps(t *testing.T) {
 			}
 			t.Logf("%d characters delivered with receipt in %v; far end hears us at %.0f dB; speed step now %d; modes used %v",
 				len(body), d.Round(100*time.Millisecond), their, rate, seen)
+			// A one-line message once the link is known: what most mail is.
+			if c.maxTx == 0 {
+				time.Sleep(3 * time.Second)
+				var sh *core.Item
+				a.loop.Do(func() { sh, err = a.node.Compose(b.node.Cfg.Call, "short", "A one-line message.") })
+				if err != nil {
+					t.Fatal(err)
+				}
+				ds := waitFor(t, "the short message", 3*time.Minute, func() bool {
+					ok := false
+					a.loop.Do(func() { ok = sh.Status == core.Delivered })
+					return ok
+				})
+				t.Logf("one-line message delivered with receipt in %v", ds.Round(100*time.Millisecond))
+			}
 			if rate != c.rate {
 				t.Errorf("speed step %d, want %d", rate, c.rate)
 			}
