@@ -146,8 +146,15 @@ type Node struct {
 	asked      map[Addr]time.Time // when each station was last asked to sign what it says
 	said       claims             // what our last signed call to everyone said
 	saidAny    bool
-	plainRun   int  // calls to everyone since the last signed one
-	introNext  bool // the next call to everyone answers a newcomer, so it is signed
+	plainRun   int    // calls to everyone since the last signed one
+	introNext  bool   // the next call to everyone answers a newcomer, so it is signed
+	fold       *Frame // the mail piece being handled, which a receipt may acknowledge
+	foldPort   *port
+	folded     bool
+	introSoft  bool      // the same, for a station already known that asked again
+	signedAt   time.Time // when a signed call last went to everyone
+	regHome    Addr      // the home repeater last told that we use it, and when
+	regAt      time.Time
 	routeTimer *Timer
 	lastRoute  time.Time
 	stopped    bool
@@ -309,9 +316,13 @@ func (n *Node) hello(ask bool) {
 	// The first calls of a station just switched on stay short, so that
 	// stations meet quickly. Its first call after it has heard someone is
 	// signed, and so is any call that says something new.
-	signed := n.introNext || !ask && !n.saidAny || n.saidAny && n.said != n.claims() || n.plainRun >= 5
+	// A station already known that asks again gets a signed call too, but
+	// not if one went out moments ago: it takes two and a half times as long.
+	again := n.introSoft && n.lastHello.Sub(n.signedAt) >= 30*time.Second
+	n.introSoft = false
+	signed := n.introNext || again || !ask && !n.saidAny || n.saidAny && n.said != n.claims() || n.plainRun >= 5
 	if signed {
-		n.said, n.saidAny, n.plainRun, n.introNext = n.claims(), true, 0, false
+		n.said, n.saidAny, n.plainRun, n.introNext, n.signedAt = n.claims(), true, 0, false, n.lastHello
 	} else {
 		n.plainRun++
 	}
@@ -414,7 +425,12 @@ func (n *Node) answer(p *port, a Addr, signed bool) {
 
 // register tells our home repeater that we use it.
 func (n *Node) register() {
+	now := n.L.Now()
+	if n.regHome == n.home && now.Sub(n.regAt) < 30*time.Second {
+		return // it has just been told
+	}
 	if p, lk := n.bestLinkTo(n.home); lk != nil {
+		n.regHome, n.regAt = n.home, now
 		n.helloTo(p, n.home, false)
 	}
 }
@@ -519,7 +535,7 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 			n.answer(p, f.Prev, true) // asked by name: it wants our signature
 		}
 	} else if since := now.Sub(n.lastHello); caps&capAsk != 0 && since > 10*time.Second || fresh && since > time.Minute {
-		n.introNext = true
+		n.introSoft = true
 		n.sendHelloIn(n.jitter(600, 8000), false)
 	} else if caps&capAsk != 0 {
 		// A station is asking, and we called only moments ago. It may well
@@ -531,7 +547,7 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		n.after(n.jitter(400, 2500), func() { n.answer(p, to, false) })
 		// That answer is short and unsigned, to be quick. The signed call
 		// follows when the channel is free of mail.
-		n.introNext = true
+		n.introSoft = true
 		n.sendHelloIn(n.jitter(7000, 14000), false)
 	}
 	if n.isRepeater() {
@@ -755,6 +771,18 @@ func (n *Node) receive(p *port, rx Rx) {
 			n.forward(p, f)
 			return
 		}
+		if f.Type == TData && f.Src == f.Prev {
+			// The piece that completes a message is answered with the
+			// receipt itself, which tells the sender all an
+			// acknowledgement would and saves a transmission each way.
+			n.fold, n.foldPort, n.folded = f, p, false
+			n.handle(p, f, rx.SNR)
+			n.fold = nil
+			if !n.folded {
+				p.ack(f)
+			}
+			return
+		}
 		p.ack(f)
 	} else if dup {
 		return
@@ -826,7 +854,7 @@ func (n *Node) forward(p *port, f *Frame) {
 		p.ack(f)
 	}
 	n.Relayed++
-	n.sendVia(&g, nh, out, quick, func(ok bool) {
+	n.relayVia(&g, nh, out, quick, func(ok bool) {
 		if !ok {
 			n.reroute(f, &g, nh)
 		}
@@ -845,6 +873,15 @@ func (n *Node) reroute(orig, g *Frame, failed Addr) {
 			n.unreach(orig, n.whyNot(g.Dst))
 		}
 	})
+}
+
+// relayVia passes on a frame for others. Four tries, not six: the sender is
+// waiting to hear whether it got through, and will send it again itself
+// long before six tries are over.
+func (n *Node) relayVia(f *Frame, nh Addr, out *port, quick bool, done func(bool)) {
+	g := *f
+	g.Next = nh
+	out.enqueue(&txItem{f: &g, prio: prioFor(&g), quick: quick, done: done, fewer: 0})
 }
 
 func (n *Node) sendVia(f *Frame, nh Addr, out *port, quick bool, done func(bool)) {

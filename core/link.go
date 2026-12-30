@@ -26,6 +26,7 @@ func prioFor(f *Frame) int {
 }
 
 type txItem struct {
+	fewer     int // tries to leave out: mail passed on for others is given up sooner, so its sender hears of it
 	f         *Frame
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
@@ -164,7 +165,10 @@ func (p *port) trace(step string, f *Frame, n int) {
 
 func (p *port) enqueue(t *txItem) {
 	p.trace("queued", t.f, t.tries)
-	if len(p.q) >= 300 {
+	// Nothing waits for the transmit switch. An acknowledgement or a call
+	// sent minutes late is of no use to anyone, and a pile of them would go
+	// out ahead of the first mail when the switch is turned on.
+	if len(p.q) >= 300 || p.n.Cfg.TxOff {
 		if t.done != nil {
 			t.done(false)
 		}
@@ -205,7 +209,9 @@ func (p *port) next() *txItem {
 	if len(p.q) == 0 || p.sending || p.n.Cfg.TxOff {
 		return nil
 	}
-	if p.waiting != nil && p.q[0].prio != prioAck {
+	// While an answer is awaited only acknowledgements go out. A receipt sent
+	// in place of one waits its turn, since it wants an answer itself.
+	if p.waiting != nil && (p.q[0].prio != prioAck || p.q[0].f.Type != TAck) {
 		return nil
 	}
 	return p.q[0]
@@ -330,14 +336,22 @@ func (p *port) overheard(f *Frame) {
 		if f.Next != p.n.Cfg.Call || f.Dst != t.f.Src {
 			return
 		}
+	} else if f.Type == TStatus && t.f.Type == TData && f.Src == t.f.Next && f.Next == p.n.Cfg.Call {
+		// The answer to the mail itself, sent in place of an acknowledgement.
 	} else if f.Src != t.f.Src || f.Type != t.f.Type {
 		return
 	}
 	p.waitTm.Stop()
 	p.waiting = nil
-	if lk := p.n.link(p, t.f.Next); lk != nil && f.Type == TAck && len(f.Payload) >= 5 && f.Payload[4] != 0 {
+	report := byte(0)
+	if f.Type == TAck && len(f.Payload) >= 5 {
+		report = f.Payload[4]
+	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+1 || k == 8+1+32+64+1) {
+		report = f.Payload[k-1]
+	}
+	if lk := p.n.link(p, t.f.Next); lk != nil && report != 0 {
 		now := p.n.L.Now()
-		said := byteSNR(f.Payload[4])
+		said := byteSNR(report)
 		lk.Their, lk.said = said, now
 		if !t.trial {
 			if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
@@ -415,7 +429,7 @@ func (p *port) noAnswer(t *txItem, checks int) {
 	} else {
 		t.tries++
 	}
-	if t.tries < maxTries {
+	if t.tries < max(1, min(maxTries, maxTries-t.fewer)) {
 		p.enqueue(t)
 		return
 	} else {

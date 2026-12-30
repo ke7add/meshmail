@@ -133,6 +133,16 @@ func (n *Node) startIn(it *Item, d time.Duration) {
 func (n *Node) SetTx(on bool) {
 	n.Cfg.TxOff = !on
 	for _, p := range n.ports {
+		if !on {
+			// Whatever was waiting to go is dropped, not kept for later.
+			q := p.q
+			p.q = nil
+			for _, t := range q {
+				if t.done != nil {
+					t.done(false)
+				}
+			}
+		}
 		p.kick()
 	}
 	if on {
@@ -489,6 +499,19 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 				n.after(n.jitter(4000, 6000), func() { try(left - 1) })
 			}
 		})
+	}
+	if f, p := n.fold, n.foldPort; f != nil && !n.folded && code == stAccepted && to == f.Prev {
+		// Sent in place of the acknowledgement, under the piece's own
+		// number so that the sender takes it as one.
+		// Like an acknowledgement it ends by saying how well the piece was heard.
+		n.folded = true
+		g := &Frame{Type: TStatus, Hops: byte(n.Cfg.HopLimit), Next: to, Src: n.Cfg.Call, Dst: to, ID: f.ID, Payload: append(append([]byte(nil), b...), snrByte(p.rxSNR))}
+		p.enqueue(&txItem{f: g, prio: prioAck, done: func(ok bool) {
+			if !ok && !n.stopped {
+				try(3)
+			}
+		}})
+		return
 	}
 	try(12)
 }
