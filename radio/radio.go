@@ -791,7 +791,7 @@ func (c *control) poll() {
 		select {
 		case <-c.dead:
 			return
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(60 * time.Millisecond):
 		}
 		if s, ok := c.state(); ok {
 			c.k.mu.Lock()

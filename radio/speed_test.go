@@ -80,6 +80,9 @@ func TestSpeedSteps(t *testing.T) {
 				})
 				return ok
 			})
+			// Let the first calls and answers finish, as they have long before
+			// anyone writes a message; TestMailAtOnce covers mail sent at once.
+			time.Sleep(25 * time.Second)
 			var it *core.Item
 			a.loop.Do(func() { it, err = a.node.Compose(b.node.Cfg.Call, "test", body) })
 			if err != nil {

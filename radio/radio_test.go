@@ -3,6 +3,7 @@ package radio
 import (
 	"bytes"
 	"math/rand"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -207,6 +208,9 @@ func TestMailOverModem73(t *testing.T) {
 	w := airtest.New(t, 150)
 	a := newStation(t, w, "QK1AAA", bin)
 	b := newStation(t, w, "QK2BBB-1", bin)
+	if dump := watch(a, b); os.Getenv("MAIL_LOG") != "" {
+		defer func() { t.Log("\n" + dump()) }()
+	}
 	var mu sync.Mutex
 	var got *core.Item
 	b.loop.Do(func() { b.node.OnMail = func(it *core.Item) { mu.Lock(); got = it; mu.Unlock() } })
