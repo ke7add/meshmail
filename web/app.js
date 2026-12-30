@@ -202,14 +202,14 @@ function map(points, links, label) {
 }
 const meAt = () => ({ call: S.settings.call, role: S.me.role, lat: S.lat, lon: S.lon, me: true });
 show.stations = {
-  key: () => [S.me.neighbors.map(n => [n.call, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), Math.floor(n.ago / 60), Math.round(n.quality * 10)]), S.me.home],
+  key: () => [S.me.neighbors.map(n => [n.call, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, Math.floor(n.ago / 60), Math.round(n.quality * 10)]), S.me.home],
   draw(root) {
     const ns = S.me.neighbors, by = {};
     ns.forEach(n => by[n.call] = by[n.call] || n);
     const pts = [meAt(), ...Object.values(by).filter(n => n.lat || n.lon).map(n => ({ ...n, off: n.down }))];
     root.replaceChildren(h("h1", {}, "Stations heard"), h("p", {}, ns.length ? "These stations reach you directly. Everyone else is reached through a repeater." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
       pts.length > 1 ? map(pts, ns.map(n => [S.settings.call, n.call, n.call === S.me.home]), "Map of stations heard directly") : "",
-      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home repeater" : ""), n.lat ? miles(meAt(), n).toFixed(0) + " mi" : "not given", Math.round(n.snr) + " dB on " + n.band + (n.down ? ", not answering" : ""), [n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : ""].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""));
+      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home repeater" : ""), n.lat ? miles(meAt(), n).toFixed(0) + " mi" : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : ""].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""));
   }
 };
 
@@ -271,7 +271,7 @@ function radioForm() {
   const builtin = d.kind === "builtin";
   if (builtin && !rdev) loadDevices();
   const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay });
-  const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save and restart the modem" : "Restart the modem");
+  const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save" : "Restart the modem");
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault(); rsaving = true; err.hidden = true;
     try { await call("/api/settings", { radio: d }); rdraft = null; problem = ""; } catch (x) { err.textContent = x.message; err.hidden = false; rsaving = false; return; }
@@ -292,8 +292,30 @@ function radioForm() {
       h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. Meshmail cannot tell when its channel is busy, and sends everything at one speed.")],
     err, h("div", { class: "row" }, save));
 }
+// The transmit level test: the stations work out the best level between them.
+let tuneWith = "", tuneWas = false;
+function tuneBox() {
+  const t = S.radio.tune || { steps: [] }, ns = ((S.me && S.me.neighbors) || []).filter(n => n.band === "radio" && !n.down);
+  if (tuneWas && !t.running) rdraft = null; // the form shows the level the test chose
+  tuneWas = !!t.running;
+  if (!ns.some(n => n.call === tuneWith)) tuneWith = ns.length ? ns[0].call : "";
+  const pick = h("select", { "data-k": "tunewith", disabled: t.running, onchange: e => { tuneWith = e.target.value; } }, ns.map(n => h("option", { value: n.call }, n.call + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : ""))));
+  pick.value = tuneWith;
+  const err = h("p", { class: "err", role: "alert", hidden: true });
+  const lop = ns.find(n => n.said && n.their < n.snr - 8);
+  return [h("h2", {}, "Transmit level test"),
+    h("p", { class: "note" }, "Too loud is as bad as too quiet: a radio that is overdriven distorts, and the other station hears you badly however strong your signal. This test sends about twenty short frames to a station in reach at a row of levels, reads how well that station says it heard each one, and keeps the best. It takes about two minutes. Nobody needs to be at the other station, but it needs Meshmail 0.3.4 or later."),
+    lop && !t.running ? h("p", { class: "err" }, lop.call + " hears you at " + Math.round(lop.their) + " dB, but you hear it at " + Math.round(lop.snr) + " dB. Your transmit level may be wrong. Run this test.") : null,
+    ns.length ? h("div", { class: "row" }, h("label", { class: "f" }, "Test with", pick), btn(t.running ? "Testing…" : "Start the level test", async () => { err.hidden = true; try { await call("/api/radio/tune", { with: tuneWith }); } catch (x) { err.textContent = x.message; err.hidden = false; return; } last = ""; await refresh(); }, { main: true, disabled: t.running || S.settings.txOff }))
+      : h("p", { class: "note" }, "No station is in reach on the radio yet. The test needs one."),
+    S.settings.txOff && ns.length ? h("p", { class: "note" }, "Transmit is off, so the test cannot run.") : null,
+    err,
+    t.with ? [h("p", {}, t.running ? "Testing with " + t.with + ". Transmit level before the test: " + t.before + "." : "Last test, with " + t.with + ":"),
+      table(["Level", "Frames answered", t.with + " heard you at"], (t.steps || []).map(x => [String(x.level) + (x.level === t.best ? " (chosen)" : ""), x.heard + " of " + x.sent, x.heard ? x.snr.toFixed(1) + " dB" : "not heard"]), "No level tried yet."),
+      t.note ? h("p", {}, h("strong", {}, t.note)) : null] : null];
+}
 show.radio = {
-  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, S.radio, rdev, rdevErr, rsaving],
+  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, S.radio, rdev, rdevErr, rsaving, S.me && S.me.neighbors.map(n => [n.call, n.band, n.down, n.said, Math.round(n.their), Math.round(n.snr)])],
   draw(root) {
     const c = S.settings, real = c.mode === "radio", r = S.radio;
     root.replaceChildren(h("h1", {}, "Radio and setup"), h("div", { class: "cols" },
@@ -301,10 +323,11 @@ show.radio = {
         real ? h("div", { class: "box stack" }, h("p", {}, h("strong", {}, c.txOff ? "Transmit is off. " : "Transmit is on. "), c.txOff ? "Meshmail is listening only and will not key the radio." : "Meshmail keys the radio by itself: a hello every ten minutes, answers to other stations, and your mail."),
           h("p", { class: "note" }, "Transmit goes back to off every time Meshmail starts. You are the control operator: stay with the station while it is on, and identify as your licence requires. Every frame carries your callsign.")) : null,
         check(real ? "Allow transmit on the real radio" : "Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"),
-        check(real ? "Use faster modes for long messages when the signal is strong" : "Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide"),
+        check(real ? "Use faster modes for long messages to stations that report hearing this one strongly" : "Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide"),
         check("Hold mail here for stations that are off the air", c.hold, v => change({ hold: v }), "hold"),
         real ? [h("h2", {}, "Modem"), h("p", { class: r.ok ? "" : "err" }, r.status, r.keyed ? " Transmitting now." : ""),
           radioForm(),
+          r.builtin && c.radio && c.radio.kind === "builtin" ? tuneBox() : null,
           h("details", {}, h("summary", {}, "What the modem last said"), h("pre", { class: "note log" }, (r.lines || []).join("\n") || "Nothing yet."))]
           : h("p", { class: "note" }, "The modem in use is a simulation. To use a real radio, choose “A real radio, through a modem” under Station setup."),
         c.mode === "practice" ? [h("h2", {}, "Other computers"), check("Let other computers on this network join this practice channel", c.share, v => change({ share: v }), "share"),
