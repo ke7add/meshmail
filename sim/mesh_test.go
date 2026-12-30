@@ -56,6 +56,11 @@ func (b *bench) on(call string)      { b.n[call] = b.cfg[call]() }
 func (b *bench) run(d time.Duration) { b.l.RunUntil(b.l.Now().Add(d)) }
 func (b *bench) dump(calls ...string) {
 	for _, c := range calls {
+		sn := b.n[c].Snapshot()
+		for _, nb := range sn.Neighbors {
+			b.t.Logf("%s knows %s as %s, signed %v, home %s, down %v", c, nb.Call, nb.Role, nb.Signed, nb.Home, nb.Down)
+		}
+		b.t.Logf("%s refused %d unsigned or badly signed frames", c, sn.Unproven)
 		for _, l := range b.n[c].Log {
 			b.t.Logf("%s %s: %s", c, l.At.Sub(t0).Round(time.Second), l.Text)
 		}
