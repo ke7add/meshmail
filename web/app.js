@@ -235,14 +235,15 @@ function map(points, links, label) {
 }
 const meAt = () => ({ call: S.settings.call, role: S.me.role, lat: S.lat, lon: S.lon, me: true });
 show.stations = {
-  key: () => [S.me.neighbors.map(n => [n.call, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, Math.floor(n.ago / 60), Math.round(n.quality * 10)]), S.me.home],
+  key: () => [S.me.neighbors.map(n => [n.call, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, n.signed, Math.floor(n.ago / 60), Math.round(n.quality * 10)]), S.me.home, S.me.keyChanged],
   draw(root) {
     const ns = S.me.neighbors, by = {};
     ns.forEach(n => by[n.call] = by[n.call] || n);
     const pts = [meAt(), ...Object.values(by).filter(n => n.lat || n.lon).map(n => ({ ...n, off: n.down }))];
     root.replaceChildren(h("h1", {}, "Stations heard"), h("p", {}, ns.length ? "These stations reach you directly. Everyone else is reached through a repeater." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
       pts.length > 1 ? map(pts, ns.map(n => [S.settings.call, n.call, n.call === S.me.home]), "Map of stations heard directly") : "",
-      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home repeater" : ""), n.lat ? miles(meAt(), n).toFixed(0) + " mi" : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : ""].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""));
+      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home repeater" : ""), n.lat ? miles(meAt(), n).toFixed(0) + " mi" : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : "", n.signed ? "" : "not yet signed"].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""),
+      (S.me.keyChanged || []).map(c => h("p", { class: "err" }, c + " is signing with a different key than the one this station has on file, so what it says about itself and about routes is being ignored. If you know that station was set up again, accept its new key. ", btn("Accept the new key for " + c, () => call("/api/key/accept", { call: c }).then(refresh)))));
   }
 };
 
