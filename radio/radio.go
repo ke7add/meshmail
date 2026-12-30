@@ -284,7 +284,9 @@ func (k *Link) Airtime(n int, wide bool) time.Duration {
 // voxExtra is modem73's VOX tone ahead of a frame (550 ms) and its tail (500 ms).
 const voxExtra = 1050 * time.Millisecond
 
-func (k *Link) Slack() time.Duration { return 2 * time.Second }
+// Slack is spare time allowed for an answer. It was two seconds while the
+// modem made every station wait a second after each frame it heard.
+func (k *Link) Slack() time.Duration { return time.Second }
 
 // Status says how the modem is, in words for the screen.
 func (k *Link) Status() (string, bool) {
