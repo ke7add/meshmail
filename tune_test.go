@@ -11,14 +11,21 @@ import (
 )
 
 func TestBestLevel(t *testing.T) {
-	// The readings of 29 December 2026, laptop to office.
+	// The readings of 29 December 2026, laptop to office, by hand: 5 and 8 are good.
 	air := []tuneStep{{5, 2, 2, 19.7}, {8, 2, 2, 19.6}, {15, 2, 2, 12.0}, {30, 2, 2, 7.7}, {60, 2, 2, 6.6}, {100, 2, 2, 6.0}}
 	if l, ok := bestLevel(air); !ok || l != 8 {
 		t.Errorf("chose %d, want 8", l)
 	}
-	// A level that got one frame through is never chosen, however good its reading.
-	if l, _ := bestLevel([]tuneStep{{5, 2, 2, 9}, {10, 4, 1, 30}, {20, 3, 2, 8.5}}); l != 20 {
-		t.Errorf("chose %d, want 20", l)
+	// The office station's own test that night: silent while too quiet to
+	// key its VOX, then 20, 28 and 40 good, then falling off.
+	office := []tuneStep{{5, 2, 0, 0}, {7, 2, 0, 0}, {10, 2, 0, 0}, {14, 2, 0, 0}, {20, 2, 2, 27.3}, {28, 2, 2, 27.8}, {40, 2, 2, 27.0}, {57, 2, 2, 21.0}, {80, 2, 2, 14.8}, {100, 2, 2, 12.0}}
+	if l, ok := bestLevel(office); !ok || l != 28 {
+		t.Errorf("chose %d, want 28, the middle of the good levels", l)
+	}
+	// A level that got one frame through is never chosen, however good its
+	// reading, and does not join the good levels on either side of it.
+	if l, _ := bestLevel([]tuneStep{{5, 2, 2, 9}, {10, 4, 1, 30}, {20, 3, 2, 8.5}}); l != 5 {
+		t.Errorf("chose %d, want 5", l)
 	}
 	if _, ok := bestLevel([]tuneStep{{5, 4, 0, 0}, {10, 4, 1, 12}}); ok {
 		t.Error("chose a level when none answered two frames")

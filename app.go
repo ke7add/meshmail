@@ -380,6 +380,7 @@ func (a *App) Change(b []byte) error {
 		r.TxLevel = old.Radio.TxLevel
 		if r == old.Radio && a.eng.link.SetLevel(next.Radio.TxLevel) {
 			radioSame = true
+			a.eng.loop.Do(a.eng.node.LevelChanged)
 		}
 	}
 	if a.eng == nil || next.Call != old.Call || next.Mode != old.Mode || next.Role != old.Role || next.Place != old.Place ||

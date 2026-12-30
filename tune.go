@@ -39,22 +39,33 @@ type tuneView struct {
 	Note    string     `json:"note"`
 }
 
-// bestLevel picks from finished steps: the loudest level that two test
-// frames got through at and that is within 1 dB of the best reading. Loud
-// enough matters on a weak path; louder than that only distorts.
+// bestLevel picks from finished steps. The good levels are the run of
+// neighbouring levels around the best reading that two test frames got
+// through at and that read within 1 dB of it. The middle of that run is
+// chosen, the louder one when there are two: at its loud edge the reading
+// is about to fall off as the radio starts to distort, and at its quiet edge
+// a VOX interface may stop keying.
 func bestLevel(steps []tuneStep) (level int, ok bool) {
-	top := -1000.0
-	for _, s := range steps {
+	top, at := -1000.0, -1
+	for i, s := range steps {
 		if s.Heard >= tuneNeed && s.SNR > top {
-			top = s.SNR
+			top, at = s.SNR, i
 		}
 	}
-	for _, s := range steps {
-		if s.Heard >= tuneNeed && s.SNR >= top-1 && s.Level > level {
-			level = s.Level
-		}
+	if at < 0 {
+		return 0, false
 	}
-	return level, level > 0
+	good := func(i int) bool {
+		return i >= 0 && i < len(steps) && steps[i].Heard >= tuneNeed && steps[i].SNR >= top-1
+	}
+	lo, hi := at, at
+	for good(lo - 1) {
+		lo--
+	}
+	for good(hi + 1) {
+		hi++
+	}
+	return steps[lo+(hi-lo+1)/2].Level, true
 }
 
 // LevelTest starts the test with one neighbour. It returns at once; the
@@ -95,6 +106,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 	before := e.link.Level()
 	finish := func(level int, note string) {
 		e.link.SetLevel(level)
+		e.loop.Do(e.node.LevelChanged)
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.tune.Running, a.tune.Note = false, note
@@ -113,7 +125,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 		ok, said bool
 		snr      float64
 	}
-	silent := 0
+	silent, anyHeard := 0, false
 	for _, level := range tuneLevels {
 		if !e.link.SetLevel(level) {
 			finish(before, "The modem did not take the new level, so the test stopped and the level is as before.")
@@ -122,10 +134,17 @@ func (a *App) runTune(e *engine, to core.Addr) {
 		time.Sleep(300 * time.Millisecond)
 		step := tuneStep{Level: level}
 		sum := 0.0
-		for i := 0; i < tuneTries && step.Heard < tuneNeed; i++ {
+		// Until some level has been answered, two silent tries are enough to
+		// move on: an interface that keys from the audio stays silent at the
+		// quietest levels, and each try costs several seconds.
+		tries := tuneTries
+		if !anyHeard {
+			tries = tuneNeed
+		}
+		for i := 0; i < tries && step.Heard < tuneNeed; i++ {
 			ch := make(chan result, 1)
 			if !e.loop.Do(func() {
-				e.node.Probe(to, 110, func(ok, said bool, snr float64) { ch <- result{ok, said, snr} })
+				e.node.Measure(to, 110, func(ok, said bool, snr float64) { ch <- result{ok, said, snr} })
 			}) {
 				finish(before, "Meshmail was stopped during the test. The level is as before.")
 				return
@@ -147,7 +166,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 		}
 		if step.Heard > 0 {
 			step.SNR = sum / float64(step.Heard)
-			silent = 0
+			silent, anyHeard = 0, true
 		} else {
 			silent++
 		}
