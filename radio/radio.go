@@ -37,6 +37,9 @@ type Config struct {
 	Gpio    int    `json:"gpio"`    // CM108 pin, 3 on nearly every interface
 	TxLevel int    `json:"txLevel"` // transmit audio, 5 to 100 percent
 	TxDelay int    `json:"txDelay"` // ms between keying and data, 250 to 2500
+	VoxLead int    `json:"voxLead"` // VOX only: ms of tone before a frame, 50 to 2000; 0 means the usual 550
+	VoxTail int    `json:"voxTail"` // VOX only: ms of tone after a frame, 50 to 2000; 0 means the usual 500
+	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 24
 
 	Call  string `json:"-"` // the station's callsign, which modem73 puts in every frame's header
 	Audio string `json:"-"` // tests only: "tcp:host:port" in place of sound cards
@@ -70,6 +73,32 @@ func (c *Config) Defaults() {
 	}
 }
 
+// The VOX tone ahead of a frame is there to key the transmitter before the
+// data starts, and the tone after it to keep it keyed to the end. modem73's
+// own figures are generous. Both can be set, so that they can be shortened
+// for an interface that keys quickly: every transmission is that much
+// shorter, and other stations are deaf to it for less time at its start.
+func (c *Config) voxLead() time.Duration {
+	if c.VoxLead == 0 {
+		return 550 * time.Millisecond
+	}
+	return time.Duration(c.VoxLead) * time.Millisecond
+}
+
+func (c *Config) voxTail() time.Duration {
+	if c.VoxTail == 0 {
+		return 500 * time.Millisecond
+	}
+	return time.Duration(c.VoxTail) * time.Millisecond
+}
+
+func (c *Config) fastAt() float64 {
+	if c.FastAt == 0 {
+		return 24
+	}
+	return float64(c.FastAt)
+}
+
 // Check says what is wrong with a configuration, in words for the screen.
 func (c *Config) Check() error {
 	switch {
@@ -89,6 +118,10 @@ func (c *Config) Check() error {
 		return errors.New("The transmit level must be 5 to 100.")
 	case c.TxDelay < 250 || c.TxDelay > 2500:
 		return errors.New("The key-up delay must be 250 to 2500 ms.")
+	case c.VoxLead != 0 && (c.VoxLead < 50 || c.VoxLead > 2000) || c.VoxTail != 0 && (c.VoxTail < 50 || c.VoxTail > 2000):
+		return errors.New("The VOX lead and tail must be 50 to 2000 ms.")
+	case c.FastAt != 0 && (c.FastAt < 15 || c.FastAt > 40):
+		return errors.New("The signal needed for the fastest step must be 15 to 40 dB.")
 	}
 	for _, s := range []string{c.In, c.Out, c.ComPort, c.Addr} {
 		if strings.ContainsAny(s, "\r\n\x00") || len(s) > 200 {
@@ -156,7 +189,8 @@ func (k *Link) Frame(step int) int {
 // then its own release time; one keyed directly lets go at once.
 func (k *Link) Hang() time.Duration {
 	if k.cfg.PTT == "vox" {
-		return 700 * time.Millisecond
+		// The tail tone, then the interface's own release time.
+		return k.cfg.voxTail() + 200*time.Millisecond
 	}
 	return 60 * time.Millisecond
 }
@@ -179,7 +213,7 @@ func (k *Link) Rate(snr float64) int {
 	switch {
 	case k.cfg.Kind != "builtin" || snr < 14:
 		return 0
-	case snr < 24:
+	case snr < k.cfg.fastAt():
 		return 1
 	}
 	return 2
@@ -276,13 +310,10 @@ func (k *Link) Airtime(n int, wide bool) time.Duration {
 	}
 	d := pick(n, wide).airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
 	if k.cfg.PTT == "vox" {
-		d += voxExtra // modem73 sends a tone first and holds on after
+		d += k.cfg.voxLead() + k.cfg.voxTail() // modem73 sends a tone first and holds on after
 	}
 	return d
 }
-
-// voxExtra is modem73's VOX tone ahead of a frame (550 ms) and its tail (500 ms).
-const voxExtra = 1050 * time.Millisecond
 
 // Slack is spare time allowed for an answer. It was two seconds while the
 // modem made every station wait a second after each frame it heard.
@@ -583,7 +614,7 @@ func (k *Link) args(kissPort, ctlPort int) []string {
 	case "com":
 		a = append(a, "--ptt", "com", "--com-port", c.ComPort, "--com-line", c.ComLine)
 	case "vox":
-		a = append(a, "--ptt", "vox")
+		a = append(a, "--ptt", "vox", "--vox-lead", strconv.Itoa(int(c.voxLead()/time.Millisecond)), "--vox-tail", strconv.Itoa(int(c.voxTail()/time.Millisecond)))
 	default:
 		a = append(a, "--ptt", "none")
 	}

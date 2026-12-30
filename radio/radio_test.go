@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -72,7 +73,16 @@ type station struct {
 
 func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station {
 	s := &station{loop: core.NewLoop(time.Now())}
-	s.link = New(s.loop, Config{Call: call, Audio: w.Addr(), TxDelay: 250}, bin)
+	rc := Config{Call: call, Audio: w.Addr(), TxDelay: 250}
+	// TEST_VOX=lead,tail makes the station whose call ends in -1 a VOX
+	// station with that tone before and after each frame, like an interface
+	// that keys from the audio. FAST_AT sets the fastest step's threshold.
+	if v := os.Getenv("TEST_VOX"); v != "" && strings.HasSuffix(call, "-1") {
+		rc.PTT = "vox"
+		fmt.Sscanf(v, "%d,%d", &rc.VoxLead, &rc.VoxTail)
+	}
+	rc.FastAt, _ = strconv.Atoi(os.Getenv("FAST_AT"))
+	s.link = New(s.loop, rc, bin)
 	st, err := core.OpenStore("")
 	if err != nil {
 		t.Fatal(err)
