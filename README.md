@@ -1,4 +1,4 @@
-# Meshmail 0.3.7
+# Meshmail 0.3.8
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.7_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.7_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.8_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.8_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -66,11 +66,18 @@ modem73 puts every mode in 2.4 kHz of audio, so it fits a narrow FM voice
 channel. Meshmail sends in a sturdy mode (QPSK, rate 1/2) and cuts a
 long message into pieces of about 450 bytes, each acknowledged by itself.
 Straight to a station in reach it can go faster. Before a long message it
-sends one short test frame; the answer says how well that station hears
-yours. At 14 dB or more the pieces are about 970 bytes in 8PSK, and at 24 dB
-or more in 64-QAM. If fast pieces are not acknowledged twice, the link steps
-down for ten minutes and the message is cut again, smaller. These steps are
-first guesses and have not yet been tried on the air. Untick "Use faster
+asks, if it has not heard lately, how well that station hears yours. At
+14 dB or more a piece is up to 1,363 bytes in 8PSK, and at 24 dB or more up
+to 2,728 bytes in 64-QAM, so most messages go in a single piece. If fast
+pieces are not acknowledged twice, the link steps down for ten minutes and
+the message is cut again, smaller. 8PSK and 64-QAM have both worked between
+two stations on the air at about 20 and 27 dB; the thresholds are still
+first guesses.
+
+Every station says in its call how long its transmitter hangs on after a
+frame: about 0.7 s for an interface that keys from the audio (VOX), hardly
+anything for one keyed directly. Other stations wait that long before
+answering it, and no longer. Untick "Use faster
 modes" on the "Radio and setup" screen to stay in the sturdy mode.
 
 Set the transmit audio level with the level test on the "Radio and setup"
