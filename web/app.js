@@ -66,6 +66,7 @@ function draw(force) {
   if ($("banner").textContent !== b) $("banner").textContent = b;
   const need = !S.settings.call;
   const unread = S.ready ? S.mail.inbox.filter(m => !m.read).length : 0;
+  incoming(unread);
   const top = JSON.stringify([need, page, unread, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100)]);
   if (top !== draw.top) {
     draw.top = top;
@@ -87,6 +88,37 @@ function draw(force) {
   show[body].draw($("page"));
   if (focus) { const e = document.querySelector(`[data-k="${CSS.escape(focus)}"]`); if (e) e.focus(); }
 }
+// New mail shows three ways: a count in the browser tab's title, a bar across
+// the top of every screen, and a short sound. The bar stays until the
+// message is opened or the bar is closed. The sound can be switched off; the
+// choice is kept in this browser.
+let seenMail = null, hushed = "";
+const pref = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+const soundOn = () => pref.get("meshmail.sound") !== "off";
+function chime() {
+  try {
+    const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+    const c = chime.c || (chime.c = new A()), t = c.currentTime;
+    [[660, 0], [880, 0.16]].forEach(([f, at]) => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.0001, t + at); g.gain.exponentialRampToValueAtTime(0.2, t + at + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.3); o.connect(g); g.connect(c.destination); o.start(t + at); o.stop(t + at + 0.32); });
+  } catch (e) {}
+}
+function incoming(unread) {
+  const title = (unread ? "(" + unread + ") " : "") + "Meshmail";
+  if (document.title !== title) document.title = title;
+  const bar = $("newmail");
+  if (!S.ready) { bar.hidden = true; return; }
+  const fresh = S.mail.inbox.filter(m => !m.read), ids = S.mail.inbox.map(m => m.id);
+  if (seenMail && fresh.some(m => !seenMail.has(m.id)) && soundOn()) chime(); // not for what was there when the page opened
+  seenMail = new Set(ids);
+  const m = fresh[0], key = m ? m.id + "/" + fresh.length : "";
+  if (!m || hushed === m.id) { if (!bar.hidden) { bar.hidden = true; bar.dataset.k = ""; } return; }
+  if (bar.dataset.k === key && !bar.hidden) return;
+  bar.dataset.k = key;
+  bar.replaceChildren(h("span", {}, fresh.length > 1 ? fresh.length + " new messages. The newest is from " : "New message from ", h("strong", {}, m.from), m.subject ? ": " + m.subject : ""),
+    h("button", { type: "button", class: "go", onclick: () => { folder = "inbox"; page = "mail"; pick(m); window.scrollTo(0, 0); } }, "Read it"),
+    h("button", { type: "button", onclick: () => { hushed = m.id; bar.hidden = true; } }, "Close"));
+  bar.hidden = false;
+}
 function go(p) { page = p; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
 
 const show = {};
@@ -105,6 +137,7 @@ show.mail = {
     const list = S.mail[folder], cur = list.find(m => m.id === open);
     const left = h("div", { class: "stack" },
       h("p", { class: "note" }, notes[folder]),
+      folder === "inbox" ? check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound") : null,
       list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(m.id === open), onclick: () => pick(m) },
         h("span", { class: "top" }, mono(folder === "sent" ? m.to : m.from), h("span", {}, when(m.time))),
         h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, "Nothing here yet."));
