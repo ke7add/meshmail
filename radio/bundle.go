@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"meshmail/exe"
 )
 
 // bin holds modem73 for the computer this build is for, put there by
@@ -109,11 +111,15 @@ func ListDevices(bin string) (Devices, error) {
 }
 
 func runQuiet(bin string, arg ...string) (string, error) {
-	cmd := exec.Command(bin, arg...)
-	hide(cmd)
 	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	if err := cmd.Start(); err != nil {
+	cmd, err := exe.Start(bin, func(p string) *exec.Cmd {
+		buf.Reset()
+		cmd := exec.Command(p, arg...)
+		hide(cmd)
+		cmd.Stdout = &buf
+		return cmd
+	})
+	if err != nil {
 		return "", err
 	}
 	done := make(chan error, 1)

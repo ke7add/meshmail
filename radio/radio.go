@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"meshmail/core"
+	"meshmail/exe"
 )
 
 // Config is what the owner chooses on the Radio screen.
@@ -339,11 +340,15 @@ func (k *Link) once(onUp func()) error {
 		if err != nil {
 			return err
 		}
-		cmd := exec.Command(k.bin, k.args(kp, cp)...)
-		hide(cmd)
-		out, _ := cmd.StdoutPipe()
-		cmd.Stderr = cmd.Stdout
-		if err := cmd.Start(); err != nil {
+		var out io.ReadCloser
+		cmd, err := exe.Start(k.bin, func(p string) *exec.Cmd {
+			cmd := exec.Command(p, k.args(kp, cp)...)
+			hide(cmd)
+			out, _ = cmd.StdoutPipe()
+			cmd.Stderr = cmd.Stdout
+			return cmd
+		})
+		if err != nil {
 			return errors.New("The built-in modem could not be started: " + err.Error())
 		}
 		tie(cmd)
