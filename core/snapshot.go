@@ -26,6 +26,9 @@ type NeighborView struct {
 	Role    string  `json:"role"`
 	Band    string  `json:"band"`
 	SNR     float64 `json:"snr"`
+	Their   float64 `json:"their"` // how well it hears us
+	Said    bool    `json:"said"`  // it has told us
+	Rate    int     `json:"rate"`  // speed step for mail to it now: 0 sturdy, 1, 2
 	Quality float64 `json:"quality"`
 	Ago     int     `json:"ago"`
 	Down    bool    `json:"down"`
@@ -67,7 +70,7 @@ func (n *Node) Snapshot() Snapshot {
 			if lk == nil {
 				continue
 			}
-			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR,
+			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Said: !lk.TheirAt.IsZero(), Rate: n.rung(p, nb.Addr),
 				Quality: lk.Quality, Ago: ago(lk.Heard), Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
 				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
 		}

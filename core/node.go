@@ -66,6 +66,11 @@ type Link struct {
 	Quality   float64 // share of tries that were acknowledged
 	DownUntil time.Time
 	NoWide    time.Time
+	Their     float64   // how well the far station hears us, from its last acknowledgement
+	TheirAt   time.Time // when it said so; zero if it never has
+	NoFast    time.Time // big, fast frames failed: sturdy pieces only until then
+	theirAvg  float64   // the same reading, evened out, for choosing a speed
+	fastFails int
 	wideFails int
 	fails     int
 	failed    time.Time
@@ -505,6 +510,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		return
 	}
 	now := n.L.Now()
+	p.rxSNR = rx.SNR
 	p.used(p.air(len(rx.Data), rx.Wide))
 	p.sawMail(f)
 	if nb := n.nb[f.Prev]; nb != nil {

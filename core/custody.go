@@ -183,6 +183,8 @@ type xfer struct {
 	places  []Addr // mailboxes to try if the addressee cannot be reached
 	started bool
 	over    bool
+	big     bool // cut into full-size pieces for a fast link
+	probed  bool // the link was measured before cutting
 }
 
 func (n *Node) start(it *Item) {
@@ -243,7 +245,30 @@ func (x *xfer) begin() {
 		b = append(b, a[:]...)
 	}
 	b = append(b, it.Mail.Encode()...)
-	size := x.n.long() - HeaderSize - dataHeader
+	n := x.n
+	size := n.long() - HeaderSize - dataHeader
+	x.big = false
+	if nh, p, ok := n.nextHop(x.target, None); ok && nh == x.target && len(b) > size {
+		// Straight to a neighbour, and more than one sturdy piece. If that
+		// station has not said lately how well it hears us, ask first: one
+		// short frame, and its answer says how fast the pieces may go.
+		if _, rated := p.m.(Rated); rated && n.Cfg.Wide {
+			lk := n.link(p, nh)
+			if !x.probed && lk != nil && n.L.Now().After(lk.NoFast) && (lk.TheirAt.IsZero() || n.L.Now().Sub(lk.TheirAt) > reportAge) {
+				x.probed = true
+				n.Probe(nh, HeaderSize+60, func(bool, bool, float64) {
+					if !x.over {
+						x.begin()
+					}
+				})
+				return
+			}
+			if n.rung(p, nh) >= 1 {
+				x.big = true
+				size = LongFrame - HeaderSize - dataHeader
+			}
+		}
+	}
 	if len(b) <= ShortFrame-HeaderSize-dataHeader {
 		size = len(b)
 	}
@@ -282,6 +307,11 @@ func (x *xfer) next() {
 			return
 		}
 		if !ok {
+			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.rung(p, nh) == 0 {
+				// The fast pieces did not get through. Cut it again, smaller.
+				x.begin()
+				return
+			}
 			x.failed(x.n.whyNot(target), x.n.homeOf(target))
 			return
 		}

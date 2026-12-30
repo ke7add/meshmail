@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/binary"
+	"math"
 	"time"
 )
 
@@ -29,6 +30,9 @@ type txItem struct {
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
 	tries     int
+	probe     bool // a link test: sent once, and no blame if it is not answered
+	big       bool // a full-size piece on a modem with speed steps
+	bigTries  int
 	wideTries int
 	wide      bool
 	done      func(bool)
@@ -53,6 +57,7 @@ type port struct {
 	hold     time.Time // no long frames before this
 	use      []airUse
 	lastMail time.Time // mail or an answer to it was last on this channel
+	rxSNR    float64   // signal of the frame now being handled
 }
 
 // Timed is an extra a real modem offers: how long its own frames take, and
@@ -60,6 +65,32 @@ type port struct {
 type Timed interface {
 	Airtime(n int, wide bool) time.Duration
 	Slack() time.Duration
+}
+
+// Rated is an extra a real modem offers: how fast it may send to a station
+// that reports hearing this one at snr dB. 0 is the sturdy way, with mail in
+// pieces no bigger than Largest. 1 and 2 are faster ways for full-size
+// pieces: the mesh sends 2 as a "wide" frame and 1 as an ordinary one.
+type Rated interface {
+	Rate(snr float64) int
+}
+
+// reportAge is how long a station's word on how it hears us is trusted.
+const reportAge = 15 * time.Minute
+
+// rung is the speed step to use toward a neighbour over this port now.
+func (n *Node) rung(p *port, to Addr) int {
+	r, ok := p.m.(Rated)
+	lk := n.link(p, to)
+	now := n.L.Now()
+	if !ok || lk == nil || !n.Cfg.Wide || lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge || now.Before(lk.NoFast) {
+		return 0
+	}
+	k := r.Rate(lk.theirAvg)
+	if now.Before(lk.NoWide) {
+		k = min(k, 1)
+	}
+	return k
 }
 
 // Sized is an extra a real modem offers: the largest frame it carries well.
@@ -121,8 +152,19 @@ func (p *port) enqueue(t *txItem) {
 	p.kick()
 }
 
+// An acknowledgement ends with one byte saying how well the frame was
+// heard, so each station knows how it is received and not only how it
+// receives. Half decibels above -20 dB; 0 means not said. Older versions
+// send four bytes and ignore a fifth.
+func snrByte(snr float64) byte {
+	return byte(max(1, min(255, math.Round((snr+20)*2)+1)))
+}
+
+func byteSNR(b byte) float64 { return float64(b-1)/2 - 20 }
+
 func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
+	b = append(b, snrByte(p.rxSNR))
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
 }
@@ -182,7 +224,12 @@ func (p *port) transmit(t *txItem) {
 	data := t.f.Encode()
 	unicast := t.f.Next != Everyone && t.f.Type != TAck
 	t.wide = false
-	if unicast && len(data) > ShortFrame && n.Cfg.Wide && p.m.CanWide() {
+	if _, rated := p.m.(Rated); rated {
+		// Only full-size pieces go faster, and the fastest way only while
+		// the far station reports a signal strong enough for it.
+		t.big = unicast && len(data) > n.long()
+		t.wide = t.big && t.wideTries < 2 && n.rung(p, t.f.Next) >= 2
+	} else if unicast && len(data) > ShortFrame && n.Cfg.Wide && p.m.CanWide() {
 		if nb := n.nb[t.f.Next]; nb != nil && nb.Caps&capWide != 0 {
 			lk := nb.Links[p.i]
 			t.wide = lk != nil && lk.SNR > 16 && n.L.Now().After(lk.NoWide)
@@ -228,6 +275,19 @@ func (p *port) overheard(f *Frame) {
 	}
 	p.waitTm.Stop()
 	p.waiting = nil
+	if lk := p.n.link(p, t.f.Next); lk != nil && f.Type == TAck && len(f.Payload) >= 5 && f.Payload[4] != 0 {
+		now := p.n.L.Now()
+		said := byteSNR(f.Payload[4])
+		if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
+			lk.theirAvg = said
+		} else {
+			lk.theirAvg += (said - lk.theirAvg) * 0.5
+		}
+		lk.Their, lk.TheirAt = said, now
+	}
+	if lk := p.n.link(p, t.f.Next); lk != nil && t.big {
+		lk.fastFails = 0
+	}
 	p.n.linkResult(p, t.f.Next, true, t.wide)
 	if t.prio == prioBulk && t.f.Next != t.f.Dst {
 		// Let this piece get two hops ahead before sending another, because
@@ -249,6 +309,42 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		return
 	}
 	p.waiting = nil
+	if t.probe {
+		if t.done != nil {
+			t.done(false)
+		}
+		p.kick()
+		return
+	}
+	if t.big && t.wide {
+		// A full-size piece at the fastest step went unanswered. Twice, and
+		// the link steps down one; this piece goes again at the middle step.
+		if t.wideTries++; t.wideTries >= 2 {
+			if lk := p.n.link(p, t.f.Next); lk != nil {
+				lk.NoWide = p.n.L.Now().Add(10 * time.Minute)
+				p.n.logf("The fastest mode to %s is failing, stepping down for 10 minutes", t.f.Next)
+			}
+		}
+		p.enqueue(t)
+		return
+	}
+	if t.big {
+		// A full-size piece in the middle speed went unanswered. Twice, and
+		// the link goes back to sturdy pieces; the sender cuts the message again.
+		if t.bigTries++; t.bigTries >= 2 {
+			if lk := p.n.link(p, t.f.Next); lk != nil {
+				lk.NoFast = p.n.L.Now().Add(10 * time.Minute)
+				p.n.logf("Fast data to %s is failing, using the sturdy mode for 10 minutes", t.f.Next)
+			}
+			if t.done != nil {
+				t.done(false)
+			}
+			p.kick()
+			return
+		}
+		p.enqueue(t)
+		return
+	}
 	p.n.linkResult(p, t.f.Next, false, t.wide)
 	if t.wide && t.wideTries < 2 {
 		t.wideTries++
@@ -359,4 +455,35 @@ func (p *port) load() float64 {
 		}
 	}
 	return min(1, sum.Seconds()/600)
+}
+
+// Probe sends one test frame of about size bytes to a neighbour and reports
+// whether it was acknowledged and how well the neighbour says it heard it.
+// said is false when the neighbour answered without a signal report, as
+// versions before 0.3.4 do.
+func (n *Node) Probe(to Addr, size int, done func(ok, said bool, snr float64)) {
+	var p *port
+	if nb := n.nb[to]; nb != nil {
+		for i, lk := range nb.Links {
+			if lk != nil && p == nil {
+				p = n.ports[i]
+			}
+		}
+	}
+	if p == nil || n.Cfg.TxOff || n.stopped {
+		done(false, false, 0)
+		return
+	}
+	pad := make([]byte, max(0, size-HeaderSize))
+	f := &Frame{Type: TProbe, Hops: 1, Next: to, Src: n.Cfg.Call, Dst: to, ID: n.newID(), Payload: pad}
+	asked := n.L.Now()
+	p.enqueue(&txItem{f: f, prio: prioShort, probe: true, done: func(ok bool) {
+		lk := n.link(p, to)
+		said := ok && lk != nil && !lk.TheirAt.Before(asked)
+		snr := 0.0
+		if said {
+			snr = lk.Their
+		}
+		done(ok, said, snr)
+	}})
 }
