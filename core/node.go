@@ -55,14 +55,17 @@ type Port struct {
 }
 
 type Neighbor struct {
-	Addr     Addr
-	Role     Role
-	Caps     byte
-	Home     Addr
-	HomeSeq  uint32
-	Lat, Lon float64
-	Hang     time.Duration // how long its transmitter hangs on after a frame; 0 if it has not said
-	Links    map[int]*Link
+	Addr       Addr
+	Role       Role
+	Caps       byte
+	Home       Addr
+	HomeSeq    uint32
+	Lat, Lon   float64
+	Hang       time.Duration // how long its transmitter hangs on after a frame; 0 if it has not said
+	proved     *claims       // what it last said of itself under its signature
+	doubt      bool          // it has said something since that it has not signed
+	introduced bool          // it has acknowledged a hello of ours that carried our key
+	Links      map[int]*Link
 }
 
 type Link struct {
@@ -137,11 +140,21 @@ type Node struct {
 	lastHello  time.Time
 	lonely     int                // hellos sent without finding a repeater
 	answered   map[Addr]time.Time // when each asking station was last greeted directly
+	lastStamp  uint32
+	savedStamp map[string]uint32
+	distrusted map[Addr]time.Time
+	asked      map[Addr]time.Time // when each station was last asked to sign what it says
+	said       claims             // what our last signed call to everyone said
+	saidAny    bool
+	plainRun   int  // calls to everyone since the last signed one
+	introNext  bool // the next call to everyone answers a newcomer, so it is signed
 	routeTimer *Timer
 	lastRoute  time.Time
 	stopped    bool
 
 	Sent, Relayed int
+	Unproven      int                // routing frames refused for want of a good signature
+	KeyChanged    map[Addr]time.Time // stations heard signing with a different key than the one on file
 }
 
 func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
@@ -158,6 +171,8 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{},
 		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}}
 	n.nextID = n.rng.Uint32()
+	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
+	n.lastStamp = st.State.Stamp
 	for i, p := range ports {
 		pt := &port{n: n, i: i, name: p.Name, m: p.Modem}
 		n.ports = append(n.ports, pt)
@@ -235,7 +250,7 @@ func (n *Node) sendHelloIn(d time.Duration, ask bool) {
 	n.helloTimer = n.after(d, func() { n.hello(ask) })
 }
 
-func (n *Node) helloBytes(p *port, ask bool) []byte {
+func (n *Node) helloBytes(p *port, ask, signed bool) []byte {
 	caps := byte(0)
 	if n.Cfg.Mailbox {
 		caps |= capMailbox
@@ -258,10 +273,26 @@ func (n *Node) helloBytes(p *port, ask bool) []byte {
 	b = binary.BigEndian.AppendUint32(b, n.dirHash())
 	// Last, how long this station's transmitter hangs on after a frame, in
 	// 20 ms steps; 0 is not said. Versions before 0.3.8 stop reading before it.
+	hang := byte(0)
 	if k, ok := p.m.(Keyed); ok {
-		b = append(b, byte(max(1, min(255, int(k.Hang()/(20*time.Millisecond))))))
+		hang = byte(max(1, min(255, int(k.Hang()/(20*time.Millisecond)))))
+	}
+	b = append(b, hang)
+	// A signed hello is 100 bytes longer and takes a longer frame, so calls
+	// to everyone are signed only when they say something new, answer a
+	// newcomer, or now and then. A hello to one station is always signed.
+	if signed {
+		b = n.intro(b)
 	}
 	return b
+}
+
+func (n *Node) claims() claims {
+	caps := byte(0)
+	if n.Cfg.Mailbox {
+		caps = capMailbox
+	}
+	return claims{n.Cfg.Role, caps, n.home, n.Store.State.HomeSeq}
 }
 
 func (n *Node) hello(ask bool) {
@@ -275,8 +306,17 @@ func (n *Node) hello(ask bool) {
 		}
 	}
 	n.lastHello = n.L.Now()
+	// The first calls of a station just switched on stay short, so that
+	// stations meet quickly. Its first call after it has heard someone is
+	// signed, and so is any call that says something new.
+	signed := n.introNext || !ask && !n.saidAny || n.saidAny && n.said != n.claims() || n.plainRun >= 5
+	if signed {
+		n.said, n.saidAny, n.plainRun, n.introNext = n.claims(), true, 0, false
+	} else {
+		n.plainRun++
+	}
 	for _, p := range n.ports {
-		f := &Frame{Type: THello, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: n.helloBytes(p, ask)}
+		f := &Frame{Type: THello, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: n.helloBytes(p, ask, signed)}
 		p.enqueue(&txItem{f: f, prio: prioControl})
 	}
 	if n.home == None && n.Cfg.Role != Backbone {
@@ -320,8 +360,33 @@ func (n *Node) inReach() bool {
 }
 
 func (n *Node) helloTo(p *port, a Addr, ask bool) {
-	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, ask)}
-	p.enqueue(&txItem{f: f, prio: prioControl})
+	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, ask, true)}
+	p.enqueue(&txItem{f: f, prio: prioControl, done: func(ok bool) { n.gotOurs(a, ok) }})
+}
+
+// gotOurs notes that a station acknowledged a signed hello of ours, and so
+// has our key.
+func (n *Node) gotOurs(a Addr, ok bool) {
+	if nb := n.nb[a]; ok && nb != nil {
+		nb.introduced = true
+	}
+}
+
+// askIntro asks a station that said something unsigned to sign it, a little
+// later and unless it has by then.
+func (n *Node) askIntro(p *port, a Addr) {
+	now := n.L.Now()
+	if t, ok := n.asked[a]; ok && now.Sub(t) < 3*time.Minute {
+		return
+	}
+	n.asked[a] = now
+	// Its own signed call normally follows within seconds of hearing us.
+	// Ask by name only if that has not come after a good while.
+	n.after(n.jitter(60000, 90000), func() {
+		if nb := n.nb[a]; nb != nil && nb.doubt && nb.Links[p.i] != nil && n.up(a) {
+			n.helloTo(p, a, true)
+		}
+	})
 }
 
 // answer greets one station that asked, once: it is a courtesy, not worth
@@ -329,7 +394,7 @@ func (n *Node) helloTo(p *port, a Addr, ask bool) {
 // same station however often it asks. It is left out when something else is
 // already waiting to go to that station, since any frame from us tells it
 // we are here.
-func (n *Node) answer(p *port, a Addr) {
+func (n *Node) answer(p *port, a Addr, signed bool) {
 	now := n.L.Now()
 	if t, ok := n.answered[a]; ok && now.Sub(t) < time.Minute {
 		return
@@ -343,8 +408,8 @@ func (n *Node) answer(p *port, a Addr) {
 		return
 	}
 	n.answered[a] = now
-	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, false)}
-	p.enqueue(&txItem{f: f, prio: prioControl, probe: true})
+	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, false, signed)}
+	p.enqueue(&txItem{f: f, prio: prioControl, probe: true, done: func(ok bool) { n.gotOurs(a, ok && signed) }})
 }
 
 // register tells our home repeater that we use it.
@@ -392,7 +457,11 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	}
 	hang := time.Duration(0)
 	if len(r.b) > 0 {
-		hang = time.Duration(r.b[0]) * 20 * time.Millisecond
+		hang = time.Duration(r.u8()) * 20 * time.Millisecond
+	}
+	proven, drop := n.checkIntro(f.Prev, f.Payload[:len(f.Payload)-len(r.b)], r.b)
+	if drop {
+		return
 	}
 	now := n.L.Now()
 	nb := n.nb[f.Prev]
@@ -411,6 +480,20 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		lk.unmet, fresh = false, true
 		lk.Quality = max(lk.Quality, 0.9)
 	}
+	// What a station says of itself counts only under its signature. An
+	// unsigned hello shows that the station is there, and nothing more: it
+	// cannot make itself a repeater or a mailbox, or move its home.
+	if said := (claims{role, caps &^ (capAsk | capWide), home, seq}); proven {
+		nb.proved, nb.doubt = &said, false
+	} else if nb.proved == nil || *nb.proved != said {
+		if nb.proved != nil {
+			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&(capAsk|capWide)
+		} else {
+			role, home, seq, caps = Client, None, 0, caps&(capAsk|capWide)
+		}
+		nb.doubt = true
+		n.askIntro(p, f.Prev)
+	}
 	wasDown := now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry
 	lk.Heard = now
 	lk.SNR += (snr - lk.SNR) * 0.3
@@ -428,13 +511,15 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	}
 	if fresh {
 		n.logf("Heard %s (%s) on %s", f.Prev, role, p.name)
+		n.introNext = true // it does not have our signature yet
 	}
 	// Answer someone who has just started, so they need not wait ten minutes.
 	if f.Next == n.Cfg.Call {
 		if caps&capAsk != 0 {
-			n.answer(p, f.Prev)
+			n.answer(p, f.Prev, true) // asked by name: it wants our signature
 		}
 	} else if since := now.Sub(n.lastHello); caps&capAsk != 0 && since > 10*time.Second || fresh && since > time.Minute {
+		n.introNext = true
 		n.sendHelloIn(n.jitter(600, 8000), false)
 	} else if caps&capAsk != 0 {
 		// A station is asking, and we called only moments ago. It may well
@@ -443,7 +528,11 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		// alone, so it need not wait for our next call. This holds for a
 		// station we already know too: it may have been restarted.
 		to := f.Prev
-		n.after(n.jitter(400, 2500), func() { n.answer(p, to) })
+		n.after(n.jitter(400, 2500), func() { n.answer(p, to, false) })
+		// That answer is short and unsigned, to be quick. The signed call
+		// follows when the channel is free of mail.
+		n.introNext = true
+		n.sendHelloIn(n.jitter(7000, 14000), false)
 	}
 	if n.isRepeater() {
 		if home == n.Cfg.Call {
@@ -674,6 +763,9 @@ func (n *Node) receive(p *port, rx Rx) {
 }
 
 func (n *Node) handle(p *port, f *Frame, snr float64) {
+	if !n.proven(f) {
+		return
+	}
 	switch f.Type {
 	case THello:
 		n.onHello(p, f, snr)
@@ -701,7 +793,16 @@ func (n *Node) forward(p *port, f *Frame) {
 		p.ack(f)
 		return
 	}
-	if f.Type == TFound || f.Type == TData {
+	if f.Type == TFound {
+		// Passed on as it is, but not believed without its signature.
+		c := *f
+		if n.unseal(&c) != "" {
+			p.ack(f)
+			return
+		}
+		n.learnFrom(&c)
+	}
+	if f.Type == TData {
 		n.learnFrom(f) // the answer can go back this way before directories catch up
 	}
 	g := *f
@@ -760,6 +861,7 @@ func (n *Node) route(t Type, dst Addr, payload []byte, done func(bool)) bool {
 		return false
 	}
 	f := &Frame{Type: t, Hops: byte(n.Cfg.HopLimit), Src: n.Cfg.Call, Dst: dst, ID: n.newID(), Payload: payload}
+	n.seal(f)
 	n.sendVia(f, nh, out, false, func(ok bool) {
 		if ok {
 			done(true)

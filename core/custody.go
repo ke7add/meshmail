@@ -428,7 +428,13 @@ func (n *Node) onUnreach(f *Frame) {
 		if x.target != dst || x.over {
 			continue
 		}
-		if x.polls++; why == whyNoRoute && x.polls < 3 {
+		// When the notice is from our own mailbox there is nothing to wait
+		// for: the mail goes there next, and the mailbox keeps trying.
+		atHome := false
+		if nb := n.nb[n.home]; f.Src == n.home && nb != nil && nb.Caps&capMailbox != 0 && x.target == x.it.Mail.To {
+			atHome = true
+		}
+		if x.polls++; why == whyNoRoute && x.polls < 3 && !atHome {
 			// Often a crowded channel. Ask what arrived before giving up.
 			x.todo = nil
 			x.timer.Stop()

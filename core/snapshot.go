@@ -7,18 +7,20 @@ import (
 
 // Snapshot is a copy of what a station knows, for the screens.
 type Snapshot struct {
-	Call      Addr            `json:"call"`
-	Role      string          `json:"role"`
-	Home      Addr            `json:"home"`
-	Neighbors []NeighborView  `json:"neighbors"`
-	Routes    []RouteView     `json:"routes"`
-	Directory []DirectoryView `json:"directory"`
-	Attached  []Addr          `json:"attached"`
-	Log       []LogView       `json:"log"`
-	Load      float64         `json:"load"`
-	Sent      int             `json:"sent"`
-	Relayed   int             `json:"relayed"`
-	Held      int             `json:"held"`
+	Call       Addr            `json:"call"`
+	Role       string          `json:"role"`
+	Home       Addr            `json:"home"`
+	Neighbors  []NeighborView  `json:"neighbors"`
+	Routes     []RouteView     `json:"routes"`
+	Directory  []DirectoryView `json:"directory"`
+	Attached   []Addr          `json:"attached"`
+	Log        []LogView       `json:"log"`
+	Load       float64         `json:"load"`
+	Sent       int             `json:"sent"`
+	Relayed    int             `json:"relayed"`
+	Held       int             `json:"held"`
+	Unproven   int             `json:"unproven"`   // routing frames refused for want of a good signature
+	KeyChanged []Addr          `json:"keyChanged"` // stations signing with a different key than the one on file
 }
 
 type NeighborView struct {
@@ -34,6 +36,7 @@ type NeighborView struct {
 	Down    bool    `json:"down"`
 	Wide    bool    `json:"wide"`
 	Mailbox bool    `json:"mailbox"`
+	Signed  bool    `json:"signed"` // what it says of itself is under its signature
 	Home    Addr    `json:"home"`
 	Lat     float64 `json:"lat"`
 	Lon     float64 `json:"lon"`
@@ -72,7 +75,7 @@ func (n *Node) Snapshot() Snapshot {
 			}
 			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
 				Quality: lk.Quality, Ago: ago(lk.Heard), Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
-				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
+				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Signed: nb.proved != nil && !nb.doubt, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
 		}
 	}
 	for d, r := range n.routes {
@@ -96,5 +99,10 @@ func (n *Node) Snapshot() Snapshot {
 		s.Load = max(s.Load, p.load())
 	}
 	s.Held = len(n.Store.List(Held))
+	s.Unproven, s.KeyChanged = n.Unproven, []Addr{}
+	for a := range n.KeyChanged {
+		s.KeyChanged = append(s.KeyChanged, a)
+	}
+	sort.Slice(s.KeyChanged, func(i, j int) bool { return s.KeyChanged[i].String() < s.KeyChanged[j].String() })
 	return s
 }

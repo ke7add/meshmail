@@ -17,9 +17,12 @@ type State struct {
 	Key      []byte            `json:"key"` // private signing key seed
 	HomeSeq  uint32            `json:"homeSeq"`
 	RouteSeq uint32            `json:"routeSeq"`
-	Contacts map[string][]byte `json:"contacts"` // callsign to the first signing key seen
-	Done     map[string]int64  `json:"done"`     // messages already accepted, so copies are dropped
-	Refused  map[string]int64  `json:"refused"`  // messages the operator removed
+	Contacts map[string][]byte `json:"contacts"`          // callsign to the first signing key seen
+	Signers  map[string]bool   `json:"signers,omitempty"` // stations that have signed their routing frames
+	Stamps   map[string]uint32 `json:"stamps,omitempty"`  // newest signed stamp seen from each, to refuse replays
+	Stamp    uint32            `json:"stamp,omitempty"`   // our own last stamp, roughly
+	Done     map[string]int64  `json:"done"`              // messages already accepted, so copies are dropped
+	Refused  map[string]int64  `json:"refused"`           // messages the operator removed
 }
 
 // Store keeps messages and state in a folder, or only in memory if dir is "".
@@ -64,6 +67,12 @@ func OpenStore(dir string) (*Store, error) {
 			s.Items[it.Mail.ID] = it
 		}
 		s.number()
+	}
+	if s.State.Signers == nil {
+		s.State.Signers = map[string]bool{}
+	}
+	if s.State.Stamps == nil {
+		s.State.Stamps = map[string]uint32{}
 	}
 	if s.State.Contacts == nil {
 		s.State.Contacts = map[string][]byte{}

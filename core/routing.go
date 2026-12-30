@@ -111,7 +111,7 @@ func (n *Node) sendRoutes() {
 		}
 	}
 	sort.Slice(recs, func(i, j int) bool { return string(recs[i].d[:]) < string(recs[j].d[:]) })
-	const per = (ShortFrame - HeaderSize) / 13
+	const per = (ShortFrame - HeaderSize - sigWithKey) / 13
 	for len(recs) > 0 {
 		k := min(per, len(recs))
 		var b []byte
@@ -127,6 +127,7 @@ func (n *Node) sendRoutes() {
 
 func (n *Node) broadcast(t Type, hops byte, b []byte) {
 	f := &Frame{Type: t, Hops: hops, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b}
+	n.seal(f)
 	n.flood(f)
 }
 
@@ -393,9 +394,9 @@ func (n *Node) share(except Addr, who ...Addr) {
 }
 
 func (n *Node) sendRecords(to Addr, which []Addr, done func(bool, []Addr)) {
-	per := (ShortFrame - HeaderSize) / 18
+	per := (ShortFrame - HeaderSize - sigWithKey) / 18
 	if len(which) > per {
-		per = (n.long() - HeaderSize) / 18
+		per = (n.long() - HeaderSize - sigWithKey) / 18
 	}
 	for len(which) > 0 {
 		k := min(per, len(which))
@@ -411,6 +412,7 @@ func (n *Node) sendRecords(to Addr, which []Addr, done func(bool, []Addr)) {
 			continue
 		}
 		f := &Frame{Type: TDir, Hops: 1, Next: to, Src: n.Cfg.Call, Dst: to, ID: n.newID(), Payload: b}
+		n.seal(f)
 		p.enqueue(&txItem{f: f, prio: prioControl, done: func(ok bool) { done(ok, part) }})
 	}
 }
@@ -510,7 +512,9 @@ func (n *Node) search(dst Addr, done func(bool)) {
 			f.done = append(f.done, done)
 			return
 		}
-		if n.L.Now().Sub(f.at) < 30*time.Minute {
+		// One lost frame is enough for a search to fail, so it may be
+		// tried again after a few minutes, not half an hour.
+		if n.L.Now().Sub(f.at) < 3*time.Minute {
 			done(false)
 			return
 		}

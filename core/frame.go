@@ -42,11 +42,20 @@ type Frame struct {
 	Dst     Addr
 	ID      uint32
 	Payload []byte
+	Signed  bool // the payload ends in a time stamp and the sender's signature
 }
+
+// signedBit in the type byte marks a signed frame. Versions before 0.3.9 do
+// not know the type and leave such a frame alone, apart from passing it on.
+const signedBit = 0x80
 
 func (f *Frame) Encode() []byte {
 	b := make([]byte, 0, HeaderSize+len(f.Payload))
-	b = append(b, version, byte(f.Type), f.Hops)
+	t := byte(f.Type)
+	if f.Signed {
+		t |= signedBit
+	}
+	b = append(b, version, t, f.Hops)
 	b = append(b, f.Prev[:]...)
 	b = append(b, f.Next[:]...)
 	b = append(b, f.Src[:]...)
@@ -69,7 +78,7 @@ func Decode(b []byte) (*Frame, error) {
 	if crc32.ChecksumIEEE(b[:37+n]) != binary.BigEndian.Uint32(b[37+n:]) {
 		return nil, errors.New("damaged frame")
 	}
-	f := &Frame{Type: Type(b[1]), Hops: b[2], ID: binary.BigEndian.Uint32(b[31:])}
+	f := &Frame{Type: Type(b[1] &^ signedBit), Signed: b[1]&signedBit != 0, Hops: b[2], ID: binary.BigEndian.Uint32(b[31:])}
 	copy(f.Prev[:], b[3:])
 	copy(f.Next[:], b[10:])
 	copy(f.Src[:], b[17:])
