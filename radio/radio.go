@@ -118,6 +118,7 @@ var (
 	modeSureL = mode{"8PSK 2/3", 2<<4 | 1<<1 | 1, 1363, 22}
 	modeFastS = mode{"QAM16 2/3 short", 3<<4 | 1<<1, 339, 4}
 	modeFast  = mode{"QAM64 2/3 short", 4<<4 | 1<<1, 1363, 11}
+	modeFastN = mode{"QAM64 2/3", 4<<4 | 1<<1 | 1, 2728, 22}
 )
 
 func pick(n int, fast bool) mode {
@@ -128,11 +129,41 @@ func pick(n int, fast bool) mode {
 		return modeFastS
 	case n <= modeSure.room:
 		return modeSure
-	case fast:
+	case fast && n <= modeFast.room:
 		return modeFast
+	case fast:
+		return modeFastN
 	}
 	return modeSureL
 }
+
+// Frame is the largest frame for a speed step: one piece of mail is cut to
+// fill it. Fewer, larger pieces matter more than the mode's own speed,
+// because every piece costs an acknowledgement and two changes of direction.
+func (k *Link) Frame(step int) int {
+	switch {
+	case k.cfg.Kind != "builtin" || step <= 0:
+		return k.Largest()
+	case step == 1:
+		return modeSureL.room
+	}
+	return modeFastN.room
+}
+
+// Hang is how long this station's transmitter stays on the air after the
+// end of a frame, which other stations must let pass before they answer. An
+// interface that keys from the audio holds on for modem73's 500 ms tail and
+// then its own release time; one keyed directly lets go at once.
+func (k *Link) Hang() time.Duration {
+	if k.cfg.PTT == "vox" {
+		return 700 * time.Millisecond
+	}
+	return 60 * time.Millisecond
+}
+
+// Lag is how long after the end of a frame the modem hands it over, which
+// is time a waiting station has already spent.
+func (k *Link) Lag() time.Duration { return 400 * time.Millisecond }
 
 // Rate says how fast mail may go to a station that reports hearing this
 // one at snr dB. The steps are first guesses, set with room to spare, and

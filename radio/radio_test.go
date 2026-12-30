@@ -31,7 +31,7 @@ func TestPick(t *testing.T) {
 		fast bool
 		want mode
 	}{{45, false, modeSmall}, {126, true, modeSmall}, {127, false, modeSure}, {256, false, modeSure}, {510, false, modeSure},
-		{511, false, modeSureL}, {1024, false, modeSureL}, {256, true, modeFastS}, {339, true, modeFastS}, {340, true, modeSure}, {510, true, modeSure}, {511, true, modeFast}, {1024, true, modeFast}} {
+		{511, false, modeSureL}, {1024, false, modeSureL}, {256, true, modeFastS}, {339, true, modeFastS}, {340, true, modeSure}, {510, true, modeSure}, {511, true, modeFast}, {1363, true, modeFast}, {1364, true, modeFastN}, {2728, true, modeFastN}, {1363, false, modeSureL}} {
 		if got := pick(c.n, c.fast); got != c.want {
 			t.Errorf("pick(%d, %v) = %s, want %s", c.n, c.fast, got.name, c.want.name)
 		}

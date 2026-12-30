@@ -111,8 +111,8 @@ func TestSpeedSteps(t *testing.T) {
 			var sent []string
 			for i, l := range all {
 				if strings.HasPrefix(l, "TX:") && strings.Contains(l, "mode override") && i+1 < len(all) {
-					// The next line gives the length on the air, which tells the modes
-					// apart for a full-size piece: about 2 s is 64-QAM, 3.5 s is 8PSK.
+					// The size and the next line's length on the air tell the modes
+					// apart: up to 1,363 bytes in about 2 s is 64-QAM and in 3.5 s 8PSK.
 					f := strings.Fields(all[i+1])
 					if len(f) < 5 || f[0] != "TX:" {
 						continue
@@ -120,9 +120,11 @@ func TestSpeedSteps(t *testing.T) {
 					secs, _ := strconv.ParseFloat(f[3], 64)
 					size := strings.Fields(l)[1]
 					m := "QPSK"
-					if size == "1024" && secs < 2.6 {
+					if n, _ := strconv.Atoi(size); n > modeSureL.room {
+						m = "QAM64" // only the fastest step has frames this big
+					} else if n > modeSure.room && secs < 2.6 {
 						m = "QAM64"
-					} else if size == "1024" {
+					} else if n > modeSure.room {
 						m = "8PSK"
 					}
 					seen[m] = true
