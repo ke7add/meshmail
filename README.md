@@ -1,4 +1,4 @@
-# Meshmail 0.3.8
+# Meshmail 0.3.9
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.8_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.8_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.9_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.9_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -73,6 +73,15 @@ pieces are not acknowledged twice, the link steps down for ten minutes and
 the message is cut again, smaller. 8PSK and 64-QAM have both worked between
 two stations on the air at about 20 and 27 dB; the thresholds are still
 first guesses.
+
+Routing traffic is signed, never encrypted. Mail was always signed. From
+0.3.9 so is what a station says of itself (repeater, mailbox, home repeater),
+route tables, directory records, answers to a search and "cannot be
+delivered" notices. A station's key is learned the first time it introduces
+itself; a different key later is refused until the operator accepts it on the
+Stations page. An unsigned call only shows that a station is there. Versions
+before 0.3.9 do not sign, so they can exchange mail directly with 0.3.9 but
+are not believed as repeaters or mailboxes: update every station together.
 
 Every station says in its call how long its transmitter hangs on after a
 frame: about 0.7 s for an interface that keys from the audio (VOX), hardly

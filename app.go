@@ -62,13 +62,14 @@ type engine struct {
 }
 
 type App struct {
-	dir  string
-	mu   sync.Mutex
-	set  Settings
-	eng  *engine
-	err  string
-	up   *Updater
-	tune tuneView // the last transmit level test
+	dir   string
+	trace frameTrace
+	mu    sync.Mutex
+	set   Settings
+	eng   *engine
+	err   string
+	up    *Updater
+	tune  tuneView // the last transmit level test
 }
 
 func OpenApp(dir string) (*App, error) {
@@ -124,6 +125,9 @@ func (a *App) start() error {
 	role := core.Role(s.Role)
 	place := sim.Places[s.Place]
 	cfg := core.Config{Call: call, Role: role, Wide: !s.Narrow, TxOff: s.TxOff, HopLimit: s.HopLimit, Mailbox: s.Hold}
+	if s.Mode == "radio" {
+		cfg.Trace = a.trace.add
+	}
 	cfg.Lat, cfg.Lon = latlon(place.X, place.Y)
 	var ports []core.Port
 	if s.Mode == "radio" {
@@ -311,6 +315,47 @@ func (a *App) do(f func(e *engine) error) error {
 		return errNotSetUp
 	}
 	return err
+}
+
+// AcceptKey lets a station that was set up again introduce itself with its new key.
+func (a *App) AcceptKey(call string) error {
+	c, err := core.ParseAddr(call)
+	if err != nil {
+		return fmt.Errorf("Check the callsign: %w.", err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.do(func(e *engine) error { e.node.AcceptKey(c); return nil })
+}
+
+// trace keeps the last few hundred frames sent and heard, with times, so
+// that an odd delay on the air can be looked into afterwards.
+type frameTrace struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (t *frameTrace) add(step string, f *core.Frame, n int) {
+	if step == "queued" {
+		return
+	}
+	s := fmt.Sprintf("%s %-10s %-13s %s>%s", time.Now().Format("15:04:05.000"), step, f.Type, f.Prev, f.Next)
+	if f.Src != f.Prev || f.Dst != f.Next {
+		s += fmt.Sprintf(" (%s>%s)", f.Src, f.Dst)
+	}
+	s += fmt.Sprintf(" id %08x n %d", f.ID, n)
+	t.mu.Lock()
+	if t.lines = append(t.lines, s); len(t.lines) > 600 {
+		t.lines = append([]string(nil), t.lines[len(t.lines)-400:]...)
+	}
+	t.mu.Unlock()
+}
+
+// Trace returns the frame trace, oldest first.
+func (a *App) Trace() []string {
+	a.trace.mu.Lock()
+	defer a.trace.mu.Unlock()
+	return append([]string{}, a.trace.lines...)
 }
 
 // Change applies new settings, restarting the station if it has to.
