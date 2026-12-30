@@ -202,8 +202,16 @@ func (k *Link) Airtime(n int, wide bool) time.Duration {
 	if k.cfg.Kind != "builtin" {
 		return 500*time.Millisecond + time.Duration(n+20)*8*time.Second/1200 // 1200 baud packet
 	}
-	return pick(n, wide).airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
+	d := pick(n, wide).airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
+	if k.cfg.PTT == "vox" {
+		d += voxExtra // modem73 sends a tone first and holds on after
+	}
+	return d
 }
+
+// voxExtra is modem73's VOX tone ahead of a frame (550 ms) and its tail (500 ms).
+const voxExtra = 1050 * time.Millisecond
+
 func (k *Link) Slack() time.Duration { return 2 * time.Second }
 
 // Status says how the modem is, in words for the screen.
@@ -470,14 +478,17 @@ func (k *Link) args(kissPort, ctlPort int) []string {
 	return a
 }
 
-// modemCall fits a callsign to what modem73 accepts: up to nine letters,
-// digits, "-" and "/".
+// modemCall fits a callsign to what modem73 accepts on every kind of
+// computer: up to nine letters, digits and "/". The Windows modem73 refuses
+// a dash, so a suffix is written with a stroke: KE7ADD-4 goes in modem73's
+// header as KE7ADD/4. Meshmail's own frames still carry KE7ADD-4.
 func modemCall(s string) string {
+	s = strings.ReplaceAll(s, "-", "/")
 	if len(s) == 0 || len(s) > 9 {
 		return ""
 	}
 	for _, c := range s {
-		if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c == '-' || c == '/') {
+		if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c == '/') {
 			return ""
 		}
 	}

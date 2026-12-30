@@ -48,8 +48,17 @@ func TestParse(t *testing.T) {
 	if len(got) != 1 || got[0] != "CM119A [USB PnP Sound Device]" {
 		t.Fatalf("%v", got)
 	}
-	if modemCall("KE7ADD-1") != "KE7ADD-1" || modemCall("KE7ADD-15") != "KE7ADD-15" || modemCall("TOOLONGCALL") != "" {
-		t.Fatal("callsign")
+	// The Windows modem73 refuses a dash, so none may ever be passed to it.
+	for in, want := range map[string]string{"KE7ADD": "KE7ADD", "KE7ADD-4": "KE7ADD/4", "KE7ADD-15": "KE7ADD/15", "TOOLONGCALL": "", "": ""} {
+		if got := modemCall(in); got != want {
+			t.Errorf("modemCall(%q) = %q, want %q", in, got, want)
+		}
+	}
+	k := New(nil, Config{Call: "KE7ADD-4", PTT: "cm108"}, "x")
+	for _, a := range k.args(1, 2) {
+		if strings.Contains(a, "KE7ADD-") {
+			t.Errorf("a dash reached the modem: %q", a)
+		}
 	}
 }
 
