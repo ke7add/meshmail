@@ -395,7 +395,7 @@ func (n *Node) share(except Addr, who ...Addr) {
 func (n *Node) sendRecords(to Addr, which []Addr, done func(bool, []Addr)) {
 	per := (ShortFrame - HeaderSize) / 18
 	if len(which) > per {
-		per = (LongFrame - HeaderSize) / 18
+		per = (n.long() - HeaderSize) / 18
 	}
 	for len(which) > 0 {
 		k := min(per, len(which))

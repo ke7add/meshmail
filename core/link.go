@@ -62,6 +62,26 @@ type Timed interface {
 	Slack() time.Duration
 }
 
+// Sized is an extra a real modem offers: the largest frame it carries well.
+// Mail is cut into pieces that fit, each acknowledged by itself.
+type Sized interface {
+	Largest() int
+}
+
+// long is the largest frame this station makes. It is the smallest that any
+// of its radios wants, so a piece fits whichever way it leaves.
+func (n *Node) long() int {
+	size := LongFrame
+	for _, p := range n.ports {
+		if s, ok := p.m.(Sized); ok {
+			if k := s.Largest(); k > ShortFrame && k < size {
+				size = k
+			}
+		}
+	}
+	return size
+}
+
 func (p *port) air(n int, wide bool) time.Duration {
 	if t, ok := p.m.(Timed); ok {
 		return t.Airtime(n, wide)
@@ -212,7 +232,7 @@ func (p *port) overheard(f *Frame) {
 	if t.prio == prioBulk && t.f.Next != t.f.Dst {
 		// Let this piece get two hops ahead before sending another, because
 		// the station after next cannot be heard from here.
-		p.hold = p.n.L.Now().Add(2*p.air(LongFrame, false) + time.Second + 2*p.slack())
+		p.hold = p.n.L.Now().Add(2*p.air(p.n.long(), false) + time.Second + 2*p.slack())
 	}
 	if t.done != nil {
 		t.done(true)

@@ -243,7 +243,7 @@ func (x *xfer) begin() {
 		b = append(b, a[:]...)
 	}
 	b = append(b, it.Mail.Encode()...)
-	size := LongFrame - HeaderSize - dataHeader
+	size := x.n.long() - HeaderSize - dataHeader
 	if len(b) <= ShortFrame-HeaderSize-dataHeader {
 		size = len(b)
 	}
