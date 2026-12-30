@@ -1,4 +1,4 @@
-# Meshmail 0.3.2
+# Meshmail 0.3.3
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.2_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.2_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.3_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.3_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -63,9 +63,10 @@ operator. Every frame carries your callsign, in the modem's header and in
 Meshmail's own. Messages are signed, never encrypted.
 
 modem73 puts every mode in 2.4 kHz of audio, so it fits a narrow FM voice
-channel. Meshmail chooses the mode for each frame: a sturdy one (QPSK) for
-short frames and weak signals, and faster ones (16-QAM, 64-QAM) for long
-messages to stations it hears strongly. On Windows 11, turn off "Audio
+channel. Meshmail sends in a sturdy mode (QPSK, rate 1/2) and cuts a
+long message into pieces of about 450 bytes, each acknowledged by itself.
+The faster modes (8PSK, 64-QAM) did not get through on the first test on the
+air, so they are not used for mail until they are proven. On Windows 11, turn off "Audio
 enhancements" for the interface's input, or modem73 hears nothing.
 
 "Another modem you start yourself" connects to any modem with KISS over TCP,
