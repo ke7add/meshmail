@@ -59,6 +59,7 @@ type port struct {
 	use      []airUse
 	lastMail time.Time // mail or an answer to it was last on this channel
 	rxSNR    float64   // signal of the frame now being handled
+	quiet    time.Time // the station just heard is still letting go of its transmitter until then
 }
 
 // Timed is an extra a real modem offers: how long its own frames take, and
@@ -74,6 +75,29 @@ type Timed interface {
 // pieces: the mesh sends 2 as a "wide" frame and 1 as an ordinary one.
 type Rated interface {
 	Rate(snr float64) int
+	Frame(step int) int // the largest frame for a speed step
+}
+
+// Keyed is an extra a real modem offers: how long its transmitter hangs on
+// after a frame, and how long after a frame's end the modem delivers it.
+// Each station says its own hang time in its hello, and the others wait that
+// long, and no longer, before answering it.
+type Keyed interface {
+	Hang() time.Duration
+	Lag() time.Duration
+}
+
+// unknownHang is assumed for a station that has not said: a VOX interface.
+const unknownHang = 700 * time.Millisecond
+
+// frameFor is the size of frame to cut mail into for a neighbour now.
+func (n *Node) frameFor(p *port, to Addr) int {
+	if r, ok := p.m.(Rated); ok {
+		if step := n.rung(p, to); step > 0 {
+			return r.Frame(step)
+		}
+	}
+	return n.long()
 }
 
 // reportAge is how long a station's word on how it hears us is trusted.
@@ -223,6 +247,10 @@ func (p *port) attempt() {
 	if t == nil {
 		return
 	}
+	if now := p.n.L.Now(); now.Before(p.quiet) {
+		p.tryTm = p.n.after(p.quiet.Sub(now)+p.n.jitter(10, 40), p.attempt)
+		return
+	}
 	if p.m.Busy() {
 		// Everyone waiting for the channel sees it come free at the same
 		// moment. Looking again at well-spread times keeps them from all
@@ -247,8 +275,18 @@ func (p *port) transmit(t *txItem) {
 	if _, rated := p.m.(Rated); rated {
 		// Only full-size pieces go faster, and the fastest way only while
 		// the far station reports a signal strong enough for it.
+		r := p.m.(Rated)
 		t.big = unicast && len(data) > n.long()
 		t.wide = t.big && t.wideTries < 2 && n.rung(p, t.f.Next) >= 2
+		if t.big && !t.wide && len(data) > r.Frame(1) {
+			// Cut for the fastest step, which is not to be used any more.
+			// It does not fit a slower one: the sender must cut it again.
+			if t.done != nil {
+				n.after(0, func() { t.done(false) })
+			}
+			p.kick()
+			return
+		}
 	} else if unicast && len(data) > ShortFrame && n.Cfg.Wide && p.m.CanWide() {
 		if nb := n.nb[t.f.Next]; nb != nil && nb.Caps&capWide != 0 {
 			lk := nb.Links[p.i]

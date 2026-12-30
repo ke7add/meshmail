@@ -185,6 +185,7 @@ type xfer struct {
 	over    bool
 	big     bool // cut into full-size pieces for a fast link
 	probes  int  // times the link was measured before cutting
+	cut     int  // the frame size it was cut for, when big
 }
 
 func (n *Node) start(it *Item) {
@@ -269,9 +270,9 @@ func (x *xfer) begin() {
 				})
 				return
 			}
-			if n.rung(p, nh) >= 1 {
-				x.big = true
-				size = LongFrame - HeaderSize - dataHeader
+			if f := n.frameFor(p, nh); f > n.long() {
+				x.big, x.cut = true, f
+				size = f - HeaderSize - dataHeader
 			}
 		}
 	}
@@ -313,8 +314,9 @@ func (x *xfer) next() {
 			return
 		}
 		if !ok {
-			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.rung(p, nh) == 0 {
-				// The fast pieces did not get through. Cut it again, smaller.
+			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.frameFor(p, nh) < x.cut {
+				// The fast pieces did not get through, and the link has
+				// stepped down. Cut it again, smaller.
 				x.begin()
 				return
 			}

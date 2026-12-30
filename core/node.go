@@ -61,6 +61,7 @@ type Neighbor struct {
 	Home     Addr
 	HomeSeq  uint32
 	Lat, Lon float64
+	Hang     time.Duration // how long its transmitter hangs on after a frame; 0 if it has not said
 	Links    map[int]*Link
 }
 
@@ -254,7 +255,13 @@ func (n *Node) helloBytes(p *port, ask bool) []byte {
 	}
 	b = binary.BigEndian.AppendUint32(b, uint32(lat))
 	b = binary.BigEndian.AppendUint32(b, uint32(lon))
-	return binary.BigEndian.AppendUint32(b, n.dirHash())
+	b = binary.BigEndian.AppendUint32(b, n.dirHash())
+	// Last, how long this station's transmitter hangs on after a frame, in
+	// 20 ms steps; 0 is not said. Versions before 0.3.8 stop reading before it.
+	if k, ok := p.m.(Keyed); ok {
+		b = append(b, byte(max(1, min(255, int(k.Hang()/(20*time.Millisecond))))))
+	}
+	return b
 }
 
 func (n *Node) hello(ask bool) {
@@ -383,6 +390,10 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	if r.bad || role > Backbone {
 		return
 	}
+	hang := time.Duration(0)
+	if len(r.b) > 0 {
+		hang = time.Duration(r.b[0]) * 20 * time.Millisecond
+	}
 	now := n.L.Now()
 	nb := n.nb[f.Prev]
 	fresh := nb == nil
@@ -411,6 +422,7 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	}
 	nb.Role, nb.Home, nb.HomeSeq = role, home, seq
 	nb.Caps = caps
+	nb.Hang = hang
 	if lat != math.MaxInt32 {
 		nb.Lat, nb.Lon = float64(lat)/1e5, float64(lon)/1e5
 	}
@@ -606,6 +618,17 @@ func (n *Node) receive(p *port, rx Rx) {
 	now := n.L.Now()
 	p.rxSNR = rx.SNR
 	p.trace("heard", f, len(rx.Data))
+	if k, ok := p.m.(Keyed); ok {
+		// The sender is still letting go of its transmitter. Nothing sent
+		// before it has would be heard by it.
+		hang := unknownHang
+		if nb := n.nb[f.Prev]; nb != nil && nb.Hang > 0 {
+			hang = nb.Hang
+		}
+		if q := now.Add(hang - k.Lag()); q.After(p.quiet) {
+			p.quiet = q
+		}
+	}
 	p.used(p.air(len(rx.Data), rx.Wide))
 	p.sawMail(f)
 	if nb := n.nb[f.Prev]; nb != nil {
