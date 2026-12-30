@@ -1,0 +1,145 @@
+package radio
+
+import (
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"meshmail/core"
+	"meshmail/radio/airtest"
+)
+
+// TestSpeedSteps sends the same long message over links of different
+// quality. The far station's signal report chooses the speed, and when the
+// faster pieces do not get through the message is cut again, smaller.
+func TestSpeedSteps(t *testing.T) {
+	if !HasBuiltin() {
+		t.Skip("no modem73 for this computer in this build; run modem/build.sh")
+	}
+	if testing.Short() {
+		t.Skip("takes several minutes")
+	}
+	bin, err := Unpack(t.TempDir())
+	if err != nil || bin == "" {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("The quick brown fox jumps over the lazy dog. 0123456789\n", 36)
+	for _, c := range []struct {
+		name   string
+		noise  float64
+		maxTx  time.Duration
+		rate   int    // the step the sender should settle on
+		modem  string // a mode the sender's modem must have used
+		logged string // and a line in the sender's log, if any
+	}{
+		{"strong link", 150, 0, 2, "QAM64", ""},
+		{"middling link", 2100, 0, 1, "8PSK", ""},
+		{"middling link where long transmissions fail", 2100, 2600 * time.Millisecond, 0, "8PSK", "Fast data to"},
+		{"weak link", 8400, 0, 0, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := airtest.New(t, c.noise)
+			w.MaxTx = c.maxTx
+			a := newStation(t, w, "QK1AAA", bin)
+			b := newStation(t, w, "QK2BBB-1", bin)
+			seen := map[string]bool{}
+			stop := make(chan struct{})
+			defer close(stop)
+			var all []string // every line the sender's modem said: it keeps only its last few itself
+			var allMu sync.Mutex
+			go func() {
+				var prev []string
+				for {
+					select {
+					case <-stop:
+						return
+					case <-time.After(200 * time.Millisecond):
+					}
+					lines, _, _ := a.link.Detail()
+					k := 0
+					for o := min(len(prev), len(lines)); o > 0; o-- {
+						if strings.Join(prev[len(prev)-o:], "\n") == strings.Join(lines[:o], "\n") {
+							k = o
+							break
+						}
+					}
+					allMu.Lock()
+					all = append(all, lines[k:]...)
+					allMu.Unlock()
+					prev = lines
+				}
+			}()
+			waitFor(t, "hearing each other", 5*time.Minute, func() bool {
+				ok := false
+				a.loop.Do(func() {
+					for _, n := range a.node.Snapshot().Neighbors {
+						ok = ok || n.Call.String() == "QK2BBB-1"
+					}
+				})
+				return ok
+			})
+			var it *core.Item
+			a.loop.Do(func() { it, err = a.node.Compose(b.node.Cfg.Call, "test", body) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := waitFor(t, "the message", 8*time.Minute, func() bool {
+				ok := false
+				a.loop.Do(func() { ok = it.Status == core.Delivered })
+				return ok
+			})
+			var rate int
+			var their float64
+			var logs []string
+			a.loop.Do(func() {
+				s := a.node.Snapshot()
+				for _, n := range s.Neighbors {
+					rate, their = n.Rate, n.Their
+				}
+				for _, l := range s.Log {
+					logs = append(logs, l.Text)
+				}
+			})
+			allMu.Lock()
+			var sent []string
+			for i, l := range all {
+				if strings.HasPrefix(l, "TX:") && strings.Contains(l, "mode override") && i+1 < len(all) {
+					// The next line gives the length on the air, which tells the modes
+					// apart for a full-size piece: about 2 s is 64-QAM, 3.5 s is 8PSK.
+					f := strings.Fields(all[i+1])
+					if len(f) < 5 || f[0] != "TX:" {
+						continue
+					}
+					secs, _ := strconv.ParseFloat(f[3], 64)
+					size := strings.Fields(l)[1]
+					m := "QPSK"
+					if size == "1024" && secs < 2.6 {
+						m = "QAM64"
+					} else if size == "1024" {
+						m = "8PSK"
+					}
+					seen[m] = true
+					sent = append(sent, size+" "+m)
+				}
+			}
+			allMu.Unlock()
+			t.Log("frames sent: ", strings.Join(sent, ", "))
+			t.Logf("%d characters delivered with receipt in %v; far end hears us at %.0f dB; speed step now %d; modes used %v",
+				len(body), d.Round(100*time.Millisecond), their, rate, seen)
+			if rate != c.rate {
+				t.Errorf("speed step %d, want %d", rate, c.rate)
+			}
+			if c.modem != "" && !seen[c.modem] {
+				t.Errorf("%s was never used", c.modem)
+			}
+			if c.rate == 0 && c.maxTx == 0 && (seen["QAM64"] || seen["8PSK"]) {
+				t.Errorf("a fast mode was used on a weak link: %v", seen)
+			}
+			if c.logged != "" && !strings.Contains(strings.Join(logs, "\n"), c.logged) {
+				t.Errorf("the log does not say %q: %v", c.logged, logs)
+			}
+		})
+	}
+}

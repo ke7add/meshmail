@@ -134,6 +134,26 @@ func pick(n int, fast bool) mode {
 	return modeSureL
 }
 
+// Rate says how fast mail may go to a station that reports hearing this
+// one at snr dB. The steps are first guesses, set with room to spare, and
+// are to be tuned from what stations report on the air:
+//
+//	0  under 14 dB   QPSK 1/2, pieces of 510 bytes
+//	1  14 dB and up  8PSK 2/3, pieces of 1,024 bytes
+//	2  24 dB and up  64-QAM 2/3, pieces of 1,024 bytes
+//
+// In software 8PSK 2/3 decodes at 7 dB and 64-QAM 2/3 does not; real radios
+// are harsher. A step that fails is given up for a while by the mesh.
+func (k *Link) Rate(snr float64) int {
+	switch {
+	case k.cfg.Kind != "builtin" || snr < 14:
+		return 0
+	case snr < 24:
+		return 1
+	}
+	return 2
+}
+
 // Largest is the biggest frame the mesh should make for this modem. On the
 // first test on the air (two TK-790H, 20 dB, 29 Dec 2026) frames in QPSK 1/2
 // arrived at once, and 1,024-byte frames in 8PSK 2/3 and 64-QAM 2/3 never
@@ -175,6 +195,8 @@ type Link struct {
 	ctl     *control
 	lines   []string // the modem's own last words
 	heard   rxInfo
+	heardN  int // signal reports received from the modem
+	usedN   int // and how many of them a frame has taken
 	chBusy  bool
 	ptt     bool
 	level   float64
@@ -263,6 +285,25 @@ func (k *Link) note(s string) {
 		k.lines = k.lines[len(k.lines)-40:]
 	}
 	k.mu.Unlock()
+}
+
+// SetLevel changes the transmit audio level, 5 to 100, without restarting the
+// modem. It may be called from any goroutine. A modem that restarts later
+// starts at this level too.
+func (k *Link) SetLevel(pct int) bool {
+	pct = max(5, min(100, pct))
+	k.mu.Lock()
+	ctl := k.ctl
+	k.cfg.TxLevel = pct
+	k.mu.Unlock()
+	return ctl != nil && ctl.drive(pct)
+}
+
+// Level is the transmit audio level now in use.
+func (k *Link) Level() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.cfg.TxLevel
 }
 
 // Send hands one frame to the modem. done runs on the loop when the
@@ -424,12 +465,27 @@ func (k *Link) once(onUp func()) error {
 	}
 	k.l.Post(onUp)
 	err = readKISS(kiss, func(b []byte) {
-		k.mu.Lock()
-		h := k.heard
-		k.mu.Unlock()
+		// The modem reports a frame's signal on its control port and the
+		// frame itself on this one, so either may arrive first. Each frame
+		// takes its own report, and waits a moment for it if need be.
 		rx := core.Rx{Data: b, SNR: 20}
-		if ctl != nil && time.Since(h.at) < 2*time.Second {
-			rx.SNR, rx.Wide = h.snr, h.ofdm && fastMode(h.oper)
+		for end := time.Now().Add(250 * time.Millisecond); ctl != nil; time.Sleep(5 * time.Millisecond) {
+			k.mu.Lock()
+			h, fresh := k.heard, k.heardN != k.usedN
+			if fresh {
+				k.usedN = k.heardN
+			}
+			k.mu.Unlock()
+			if fresh {
+				rx.SNR, rx.Wide = h.snr, h.ofdm && fastMode(h.oper)
+				break
+			}
+			if time.Now().After(end) {
+				if time.Since(h.at) < 5*time.Minute {
+					rx.SNR = h.snr // no report came: the last reading is nearer the truth than a guess
+				}
+				break
+			}
 		}
 		k.l.Post(func() {
 			if k.rx != nil {
@@ -659,6 +715,7 @@ func (c *control) read() {
 				lv, _ := m["level_db"].(float64)
 				c.k.mu.Lock()
 				c.k.heard, c.k.level = h, lv
+				c.k.heardN++
 				c.k.mu.Unlock()
 			}
 			continue
@@ -693,6 +750,13 @@ func (c *control) ask(q map[string]any) map[string]any {
 
 func (c *control) tx(data []byte, oper int) bool {
 	m := c.ask(map[string]any{"cmd": "tx", "data": base64.StdEncoding.EncodeToString(data), "oper_mode": oper})
+	ok, _ := m["ok"].(bool)
+	return ok
+}
+
+// drive sets the transmit audio level while the modem runs.
+func (c *control) drive(pct int) bool {
+	m := c.ask(map[string]any{"cmd": "set_config", "tx_drive": float64(pct) / 100})
 	ok, _ := m["ok"].(bool)
 	return ok
 }

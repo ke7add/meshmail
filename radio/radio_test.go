@@ -2,17 +2,14 @@ package radio
 
 import (
 	"bytes"
-	"math"
 	"math/rand"
-	"net"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"meshmail/core"
+	"meshmail/radio/airtest"
 )
 
 func TestKISS(t *testing.T) {
@@ -65,139 +62,15 @@ func TestParse(t *testing.T) {
 	}
 }
 
-// wire stands in for two radios and the air between them. Each modem
-// connects with "-d tcp:" and must get a steady 48 kHz stream, so every 10 ms
-// each side is sent what the other transmitted, or silence, plus a little hiss.
-type wire struct {
-	ln    net.Listener
-	mu    sync.Mutex
-	side  [2]net.Conn
-	buf   [2][]byte // audio waiting to be heard by side i
-	noise float64
-	drift float64 // parts per million by which the two sound cards' clocks differ
-	cut   bool    // nothing gets through, as when a radio is off
-	stop  chan struct{}
-}
-
-func newWire(t *testing.T, noise float64) *wire {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v, err := strconv.ParseFloat(os.Getenv("MESHMAIL_TEST_NOISE"), 64); err == nil {
-		noise = v // try the same tests on a weak link
-	}
-	w := &wire{ln: ln, noise: noise, stop: make(chan struct{})}
-	go func() {
-		for i := 0; ; i = (i + 1) % 2 {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			w.mu.Lock()
-			slot := i
-			for j := range w.side {
-				if w.side[j] == nil {
-					slot = j
-				}
-			}
-			w.side[slot] = c
-			w.mu.Unlock()
-			go func() {
-				b := make([]byte, 4096)
-				var odd []byte   // half a sample left over from the last read
-				var prev float64 // the last sample, to slide between
-				pos := 0.0       // where the next output sample falls, in input samples
-				for {
-					n, err := c.Read(b)
-					if err != nil {
-						w.mu.Lock()
-						if w.side[slot] == c {
-							w.side[slot] = nil
-						}
-						w.mu.Unlock()
-						return
-					}
-					in := append(odd, b[:n]...)
-					odd = append([]byte(nil), in[len(in)&^1:]...)
-					in = in[:len(in)&^1]
-					out := in
-					if w.drift != 0 {
-						// The listener's clock runs fast or slow against the sender's.
-						step := 1 + w.drift*1e-6
-						if slot == 1 {
-							step = 1 / step
-						}
-						out = make([]byte, 0, len(in)+8)
-						for i := 0; i < len(in); i += 2 {
-							cur := float64(int16(uint16(in[i]) | uint16(in[i+1])<<8))
-							for pos < 1 {
-								v := int(math.Round(prev + (cur-prev)*pos))
-								out = append(out, byte(v), byte(v>>8))
-								pos += step
-							}
-							pos--
-							prev = cur
-						}
-					}
-					w.mu.Lock()
-					if !w.cut && len(w.buf[1-slot]) < 1<<20 {
-						w.buf[1-slot] = append(w.buf[1-slot], out...)
-					}
-					w.mu.Unlock()
-				}
-			}()
-		}
-	}()
-	go func() {
-		rng := rand.New(rand.NewSource(1))
-		tick := time.NewTicker(10 * time.Millisecond)
-		defer tick.Stop()
-		next := time.Now()
-		for {
-			select {
-			case <-w.stop:
-				return
-			case <-tick.C:
-			}
-			for time.Now().After(next) {
-				next = next.Add(10 * time.Millisecond)
-				w.mu.Lock()
-				for i, c := range w.side {
-					out := make([]byte, 960)
-					n := copy(out, w.buf[i])
-					n -= n % 2
-					w.buf[i] = w.buf[i][n:]
-					for j := 0; j < 960; j += 2 {
-						v := int(int16(uint16(out[j]) | uint16(out[j+1])<<8))
-						v += int(rng.NormFloat64() * w.noise)
-						v = max(-32768, min(32767, v))
-						out[j], out[j+1] = byte(v), byte(v>>8)
-					}
-					if c != nil {
-						c.SetWriteDeadline(time.Now().Add(time.Second))
-						c.Write(out)
-					}
-				}
-				w.mu.Unlock()
-			}
-		}
-	}()
-	t.Cleanup(func() { close(w.stop); ln.Close() })
-	return w
-}
-
-func (w *wire) addr() string { return "tcp:" + w.ln.Addr().String() }
-
 type station struct {
 	loop *core.Loop
 	link *Link
 	node *core.Node
 }
 
-func newStation(t *testing.T, w *wire, call string, bin string) *station {
+func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station {
 	s := &station{loop: core.NewLoop(time.Now())}
-	s.link = New(s.loop, Config{Call: call, Audio: w.addr(), TxDelay: 250}, bin)
+	s.link = New(s.loop, Config{Call: call, Audio: w.Addr(), TxDelay: 250}, bin)
 	st, err := core.OpenStore("")
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +133,7 @@ func TestOverModem73(t *testing.T) {
 	if d, err := ListDevices(bin); err != nil || len(d.In) == 0 {
 		t.Fatalf("devices: %v %v", d, err)
 	}
-	w := newWire(t, 150)
+	w := airtest.New(t, 150)
 	a := newStation(t, w, "QK1AAA", bin)
 	b := newStation(t, w, "QK2BBB-1", bin)
 	for _, s := range []*station{a, b} {
@@ -331,7 +204,7 @@ func TestMailOverModem73(t *testing.T) {
 	if err != nil || bin == "" {
 		t.Fatal(err)
 	}
-	w := newWire(t, 150)
+	w := airtest.New(t, 150)
 	a := newStation(t, w, "QK1AAA", bin)
 	b := newStation(t, w, "QK2BBB-1", bin)
 	var mu sync.Mutex
@@ -377,17 +250,13 @@ func TestMailOverModem73(t *testing.T) {
 	t.Logf("2,240 character message delivered with receipt in %v: %s", d.Round(100*time.Millisecond), txt)
 
 	// A radio goes quiet for a while: the message waits and gets there after.
-	w.mu.Lock()
-	w.cut = true
-	w.mu.Unlock()
+	w.SetCut(true)
 	late := send(a, b, "Sent while you could not hear me.")
 	time.Sleep(25 * time.Second)
 	if st, txt := status(a, late); st == core.Delivered {
 		t.Errorf("delivered through a dead link: %s", txt)
 	}
-	w.mu.Lock()
-	w.cut = false
-	w.mu.Unlock()
+	w.SetCut(false)
 	d = waitFor(t, "message after the outage", 10*time.Minute, func() bool { st, _ := status(a, late); return st == core.Delivered })
 	_, txt = status(a, late)
 	t.Logf("message sent into a 25 s outage delivered %v after the link came back: %s", d.Round(time.Second), txt)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"meshmail/core"
+	"meshmail/radio/airtest"
 )
 
 // TestDrift sends each mode over a link whose two sound cards disagree about
@@ -21,8 +22,8 @@ func TestDrift(t *testing.T) {
 	ppm, _ := strconv.ParseFloat(parts[0], 64)
 	noise, _ := strconv.ParseFloat(parts[1], 64)
 	bin, _ := Unpack(t.TempDir())
-	w := newWire(t, noise)
-	w.drift = ppm
+	w := airtest.New(t, noise)
+	w.Drift = ppm
 	a := newStation(t, w, "QK1AAA", bin)
 	b := newStation(t, w, "QK2BBB-1", bin)
 	for _, s := range []*station{a, b} {
