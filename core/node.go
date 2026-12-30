@@ -249,6 +249,14 @@ func (n *Node) helloBytes(p *port, ask bool) []byte {
 
 func (n *Node) hello(ask bool) {
 	n.helloTimer = nil
+	for _, p := range n.ports {
+		// Do not call into the middle of a message: wait until the channel
+		// has carried no mail for a little while.
+		if !p.lastMail.IsZero() && n.L.Now().Sub(p.lastMail) < 8*time.Second {
+			n.sendHelloIn(n.jitter(8000, 15000), ask)
+			return
+		}
+	}
 	n.lastHello = n.L.Now()
 	for _, p := range n.ports {
 		f := &Frame{Type: THello, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: n.helloBytes(p, ask)}
@@ -257,8 +265,21 @@ func (n *Node) hello(ask bool) {
 	if n.home == None && n.Cfg.Role != Backbone {
 		// Nobody has answered yet. Ask again soon, then less and less often.
 		n.lonely = min(n.lonely+1, 6)
-		if d := 10 * time.Second << n.lonely; d < helloEvery {
-			n.sendHelloIn(d+n.jitter(0, 5000), true)
+		if n.lonely < 3 && n.inReach() {
+			// Some station is in reach, so only a repeater is still to be
+			// found. That can wait: asking often would get in the way of mail.
+			n.lonely = 3
+		}
+		base := 10 * time.Second
+		if !n.inReach() {
+			base = 5 * time.Second // nobody at all yet, and so no mail to get in the way of
+		}
+		if d := base << n.lonely; d < helloEvery {
+			// Spread widely: two stations switched on together would
+			// otherwise keep calling at the same moments, when neither
+			// can hear the other.
+			ms := int(d / time.Millisecond)
+			n.sendHelloIn(n.jitter(ms*6/10, ms*14/10), true)
 			return
 		}
 	} else {
@@ -268,6 +289,19 @@ func (n *Node) hello(ask bool) {
 }
 
 // helloTo greets one station and gets an acknowledgement for it.
+// inReach reports whether any station has been heard and still answers.
+func (n *Node) inReach() bool {
+	now := n.L.Now()
+	for _, nb := range n.nb {
+		for _, lk := range nb.Links {
+			if lk != nil && now.After(lk.DownUntil) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (n *Node) helloTo(p *port, a Addr, ask bool) {
 	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, ask)}
 	p.enqueue(&txItem{f: f, prio: prioControl})
@@ -339,6 +373,13 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		}
 	} else if since := now.Sub(n.lastHello); caps&capAsk != 0 && since > 10*time.Second || fresh && since > time.Minute {
 		n.sendHelloIn(n.jitter(600, 8000), false)
+	} else if caps&capAsk != 0 && fresh {
+		// A new station is asking, and we called only moments ago. It may
+		// well have missed that: two stations switched on together call at
+		// the same time, and a station cannot hear while it sends. Answer
+		// it alone, so it need not wait for our next call.
+		to := f.Prev
+		n.after(n.jitter(400, 2500), func() { n.helloTo(p, to, false) })
 	}
 	if n.isRepeater() {
 		if home == n.Cfg.Call {

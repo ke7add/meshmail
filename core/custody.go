@@ -184,7 +184,7 @@ type xfer struct {
 	started bool
 	over    bool
 	big     bool // cut into full-size pieces for a fast link
-	probed  bool // the link was measured before cutting
+	probes  int  // times the link was measured before cutting
 }
 
 func (n *Node) start(it *Item) {
@@ -254,9 +254,15 @@ func (x *xfer) begin() {
 		// short frame, and its answer says how fast the pieces may go.
 		if _, rated := p.m.(Rated); rated && n.Cfg.Wide {
 			lk := n.link(p, nh)
-			if !x.probed && lk != nil && n.L.Now().After(lk.NoFast) && (lk.TheirAt.IsZero() || n.L.Now().Sub(lk.TheirAt) > reportAge) {
-				x.probed = true
-				n.Probe(nh, HeaderSize+60, func(bool, bool, float64) {
+			if x.probes < 2 && lk != nil && n.L.Now().After(lk.NoFast) && (lk.TheirAt.IsZero() || n.L.Now().Sub(lk.TheirAt) > reportAge) {
+				// Asked twice at most: one test frame can be lost to another
+				// station calling at the same moment, and going the slow way
+				// for a whole long message costs more than asking again.
+				x.probes++
+				n.Probe(nh, HeaderSize+60, func(ok, said bool, _ float64) {
+					if ok && !said {
+						x.probes = 2 // it answers, but is too old a version to say
+					}
 					if !x.over {
 						x.begin()
 					}
@@ -463,7 +469,20 @@ func receiptText(id MailID, by Addr) []byte {
 
 func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 	b := append(append([]byte(nil), id[:]...), code)
-	n.route(TStatus, to, append(b, rest...), func(bool) {})
+	b = append(b, rest...)
+	// The answer may have no way back yet: mail can arrive from a station
+	// whose call was missed, and the two are only now getting to know each
+	// other. Try again for half a minute before leaving it to the sender to
+	// ask, which it does only after more than a minute.
+	var try func(left int)
+	try = func(left int) {
+		n.route(TStatus, to, b, func(ok bool) {
+			if !ok && left > 0 && !n.stopped {
+				n.after(n.jitter(4000, 6000), func() { try(left - 1) })
+			}
+		})
+	}
+	try(6)
 }
 
 func (n *Node) onStatus(f *Frame) {

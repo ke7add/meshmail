@@ -435,7 +435,7 @@ func (p *port) used(d time.Duration) {
 }
 
 func (p *port) sawMail(f *Frame) {
-	if f.Type == TData || f.Type == TStatus {
+	if f.Type == TData || f.Type == TStatus || f.Type == TProbe {
 		p.lastMail = p.n.L.Now()
 	}
 }
