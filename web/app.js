@@ -297,14 +297,14 @@ async function loadDevices() {
 }
 function radioForm() {
   const c = S.settings.radio || {};
-  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300 };
+  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20 };
   const d = rdraft, err = h("p", { class: "err", role: "alert", hidden: true });
   const sel = (k, opts) => { const e = h("select", { "data-k": "r" + k, onchange: () => { d[k] = e.value; last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
   const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
   const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
   const builtin = d.kind === "builtin";
   if (builtin && !rdev) loadDevices();
-  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay });
+  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20 });
   const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save" : "Restart the modem");
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault(); rsaving = true; err.hidden = true;
@@ -321,7 +321,10 @@ function radioForm() {
       d.ptt === "cm108" ? [h("p", { class: "note" }, rdev && (rdev.cm108 || []).length ? "Found: " + rdev.cm108.join(", ") + "." : "No CM108 keying interface is connected right now."), h("label", { class: "f" }, "Pin on the chip (3 on nearly every interface)", txt("gpio", "3", true))] : null,
       d.ptt === "com" ? [h("label", { class: "f" }, "Serial port", txt("comPort", "COM4 or /dev/ttyUSB0")), h("label", { class: "f" }, "Line", sel("comLine", [["rts", "RTS"], ["dtr", "DTR"], ["both", "Both"], ["-rts", "RTS, inverted"], ["-dtr", "DTR, inverted"]]))] : null,
       h("label", { class: "f" }, "Transmit audio level, 5 to 100 percent", txt("txLevel", "60", true)),
-      h("label", { class: "f" }, "Wait after keying before data, 250 to 2500 ms", txt("txDelay", "300", true)),
+      h("label", { class: "f" }, "Wait after keying before data, 50 to 2500 ms", txt("txDelay", "300", true)),
+      d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone before each frame, 50 to 2000 ms. Shorter is faster; too short and the start of each frame is lost", txt("voxLead", "550", true)) : null,
+      d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone after each frame, 50 to 2000 ms", txt("voxTail", "500", true)) : null,
+      h("label", { class: "f" }, "Signal the other station must report before the fastest mode is used, 15 to 40 dB. Lower is faster on middling links, but frames are lost more often", txt("fastAt", "20", true)),
     ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
       h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. Meshmail cannot tell when its channel is busy, and sends everything at one speed.")],
     err, h("div", { class: "row" }, save));
