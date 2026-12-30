@@ -33,7 +33,8 @@ func TestMailAtOnce(t *testing.T) {
 			w := airtest.New(t, 150)
 			a := newStation(t, w, "QK1AAA", bin)
 			b := newStation(t, w, "QK2BBB-1", bin)
-			dump := watch(a, b)
+			traceReset()
+			dump := traceDump
 			met := waitFor(t, "the sender knowing the other station", 6*time.Minute, func() bool {
 				ok := false
 				a.loop.Do(func() { ok = len(a.node.Snapshot().Neighbors) > 0 })

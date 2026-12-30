@@ -1,6 +1,7 @@
 package radio
 
 import (
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,6 +84,7 @@ func TestSpeedSteps(t *testing.T) {
 			// Let the first calls and answers finish, as they have long before
 			// anyone writes a message; TestMailAtOnce covers mail sent at once.
 			time.Sleep(25 * time.Second)
+			traceReset()
 			var it *core.Item
 			a.loop.Do(func() { it, err = a.node.Compose(b.node.Cfg.Call, "test", body) })
 			if err != nil {
@@ -129,6 +131,9 @@ func TestSpeedSteps(t *testing.T) {
 			}
 			allMu.Unlock()
 			t.Log("frames sent: ", strings.Join(sent, ", "))
+			if os.Getenv("SPEED_LOG") != "" {
+				t.Log("\n" + traceDump())
+			}
 			t.Logf("%d characters delivered with receipt in %v; far end hears us at %.0f dB; speed step now %d; modes used %v",
 				len(body), d.Round(100*time.Millisecond), their, rate, seen)
 			if rate != c.rate {

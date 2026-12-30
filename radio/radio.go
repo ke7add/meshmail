@@ -199,6 +199,7 @@ type Link struct {
 	usedN   int // and how many of them a frame has taken
 	chBusy  bool
 	ptt     bool
+	carrier time.Time // a frame is arriving until then
 	level   float64
 
 	// touched only on the loop
@@ -233,7 +234,7 @@ func (k *Link) SetReceiver(f func(core.Rx)) { k.rx = f }
 func (k *Link) Busy() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.sending || k.chBusy || k.ptt
+	return k.sending || k.chBusy || k.ptt || time.Now().Before(k.carrier)
 }
 
 // Airtime and Slack let the mesh time a real radio, which is slower to turn
@@ -716,6 +717,9 @@ func (c *control) read() {
 				c.k.mu.Lock()
 				c.k.heard, c.k.level = h, lv
 				c.k.heardN++
+				if c.k.carrier.After(h.at.Add(frameOver)) {
+					c.k.carrier = h.at.Add(frameOver) // the frame that was arriving is in
+				}
 				c.k.mu.Unlock()
 			}
 			continue
@@ -761,11 +765,21 @@ func (c *control) drive(pct int) bool {
 	return ok
 }
 
+// longestFrame is how long after its sync the longest frame in use is still
+// arriving: 8PSK 2/3 normal, 22 symbols. frameOver is the pause left after a
+// frame ends before the channel counts as free.
+const (
+	longestFrame = 3600 * time.Millisecond
+	frameOver    = 80 * time.Millisecond
+)
+
 type chState struct {
 	state string
 	ptt   bool
 	queue int
 	audio bool
+	syncs int // frames whose start the modem has locked on to
+	errs  int // and how many of those then failed
 }
 
 func (c *control) state() (chState, bool) {
@@ -778,6 +792,9 @@ func (c *control) state() (chState, bool) {
 	s.ptt, _ = m["ptt_on"].(bool)
 	q, _ := m["tx_queue"].(float64)
 	s.queue = int(q)
+	n, _ := m["sync_count"].(float64)
+	e, _ := m["rx_error_count"].(float64)
+	s.syncs, s.errs = int(n), int(e)
 	s.audio = true
 	if a, ok := m["audio_connected"].(bool); ok {
 		s.audio = a
@@ -786,7 +803,14 @@ func (c *control) state() (chState, bool) {
 }
 
 // poll keeps the channel state fresh for Busy.
+//
+// modem73's "rx" state is no sign that a frame is arriving: it is a
+// one-second pause after a frame has been decoded. What does show a frame
+// arriving is the count of syncs going up, about a second before the frame
+// is complete. So the channel is taken as carrying a frame from a sync until
+// that frame is decoded or fails, or a frame's longest time has passed.
 func (c *control) poll() {
+	syncs, errs, first := 0, 0, true
 	for {
 		select {
 		case <-c.dead:
@@ -796,6 +820,14 @@ func (c *control) poll() {
 		if s, ok := c.state(); ok {
 			c.k.mu.Lock()
 			c.k.chBusy, c.k.ptt = s.state != "idle" || s.queue > 0, s.ptt || s.state == "tx"
+			now := time.Now()
+			if !first && s.syncs > syncs && !c.k.ptt {
+				c.k.carrier = now.Add(longestFrame)
+			}
+			if !first && s.errs > errs && c.k.carrier.After(now.Add(frameOver)) {
+				c.k.carrier = now.Add(frameOver)
+			}
+			syncs, errs, first = s.syncs, s.errs, false
 			if c.k.ctl == c && !c.k.stopped {
 				if s.audio {
 					c.k.status, c.k.ok = "The built-in modem (modem73) is running", true

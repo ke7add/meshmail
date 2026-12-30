@@ -2,6 +2,7 @@ package radio
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
 	"os"
 	"strings"
@@ -77,6 +78,7 @@ func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station
 		t.Fatal(err)
 	}
 	cfg := core.Config{Call: core.MustAddr(call), Role: core.Client, Wide: true, HopLimit: 8}
+	cfg.Trace = func(step string, f *core.Frame, n int) { traced(call, step, f, n) }
 	s.node = core.NewNode(s.loop, cfg, st, []core.Port{{Name: "radio", Modem: s.link}}, time.Now().UnixNano())
 	up := false
 	go s.link.Run(func() {
@@ -264,4 +266,47 @@ func TestMailOverModem73(t *testing.T) {
 	d = waitFor(t, "message after the outage", 10*time.Minute, func() bool { st, _ := status(a, late); return st == core.Delivered })
 	_, txt = status(a, late)
 	t.Logf("message sent into a 25 s outage delivered %v after the link came back: %s", d.Round(time.Second), txt)
+}
+
+// The steps every frame took at every test station, with times, for tests
+// that want to see where an exchange spends its time.
+var (
+	traceMu    sync.Mutex
+	traceStart time.Time
+	traceLines []string
+)
+
+func traceReset() {
+	traceMu.Lock()
+	traceStart, traceLines = time.Now(), nil
+	traceMu.Unlock()
+}
+
+func traceDump() string {
+	traceMu.Lock()
+	defer traceMu.Unlock()
+	return strings.Join(traceLines, "\n")
+}
+
+func traced(call, step string, f *core.Frame, n int) {
+	traceMu.Lock()
+	defer traceMu.Unlock()
+	if traceStart.IsZero() {
+		traceStart = time.Now()
+	}
+	what := f.Type.String()
+	if f.Type == core.THello && len(f.Payload) > 1 && f.Payload[1]&4 != 0 {
+		what += " asking"
+	}
+	to := "all"
+	if f.Next != core.Everyone {
+		to = f.Next.String()
+	}
+	from := ""
+	if step == "heard" {
+		from, to = " from "+f.Prev.String(), "for "+to
+	} else {
+		to = "to " + to
+	}
+	traceLines = append(traceLines, fmt.Sprintf("%6.2fs %-9s %-10s %s%s %s (%d)", time.Since(traceStart).Seconds(), call, step, what, from, to, n))
 }
