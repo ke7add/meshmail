@@ -126,12 +126,23 @@ func pick(n int, fast bool) mode {
 		return modeSmall
 	case fast && n <= modeFastS.room:
 		return modeFastS
-	case fast:
-		return modeFast
 	case n <= modeSure.room:
 		return modeSure
+	case fast:
+		return modeFast
 	}
 	return modeSureL
+}
+
+// Largest is the biggest frame the mesh should make for this modem. On the
+// first test on the air (two TK-790H, 20 dB, 29 Dec 2026) frames in QPSK 1/2
+// arrived at once, and 1,024-byte frames in 8PSK 2/3 and 64-QAM 2/3 never
+// did, so mail is cut to fit QPSK 1/2 until faster modes are proven on air.
+func (k *Link) Largest() int {
+	if k.cfg.Kind != "builtin" {
+		return core.LongFrame
+	}
+	return modeSure.room
 }
 
 // An OFDM symbol with its guard, and the sync and header ahead of the data.
@@ -187,7 +198,13 @@ func New(l *core.Loop, cfg Config, bin string) *Link {
 	return &Link{l: l, cfg: cfg, bin: bin, status: "Starting the modem"}
 }
 
-func (k *Link) CanWide() bool               { return k.cfg.Kind == "builtin" }
+// CanWide is false for now. The mesh turns the fast modes on when it hears
+// the other station strongly, but a link can be strong one way and weak the
+// other: on the first test on the air one end read 20 dB and the other 6 dB,
+// and every fast frame was lost. Until the far end's own reading is used,
+// everything goes in the sturdy modes.
+func (k *Link) CanWide() bool { return false }
+
 func (k *Link) SetReceiver(f func(core.Rx)) { k.rx = f }
 
 // Busy is true while anyone, this station included, is on the channel.

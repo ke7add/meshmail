@@ -2,8 +2,11 @@ package radio
 
 import (
 	"bytes"
+	"math"
 	"math/rand"
 	"net"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,7 +32,7 @@ func TestPick(t *testing.T) {
 		fast bool
 		want mode
 	}{{45, false, modeSmall}, {126, true, modeSmall}, {127, false, modeSure}, {256, false, modeSure}, {510, false, modeSure},
-		{511, false, modeSureL}, {1024, false, modeSureL}, {256, true, modeFastS}, {340, true, modeFast}, {1024, true, modeFast}} {
+		{511, false, modeSureL}, {1024, false, modeSureL}, {256, true, modeFastS}, {339, true, modeFastS}, {340, true, modeSure}, {510, true, modeSure}, {511, true, modeFast}, {1024, true, modeFast}} {
 		if got := pick(c.n, c.fast); got != c.want {
 			t.Errorf("pick(%d, %v) = %s, want %s", c.n, c.fast, got.name, c.want.name)
 		}
@@ -71,7 +74,8 @@ type wire struct {
 	side  [2]net.Conn
 	buf   [2][]byte // audio waiting to be heard by side i
 	noise float64
-	cut   bool // nothing gets through, as when a radio is off
+	drift float64 // parts per million by which the two sound cards' clocks differ
+	cut   bool    // nothing gets through, as when a radio is off
 	stop  chan struct{}
 }
 
@@ -79,6 +83,9 @@ func newWire(t *testing.T, noise float64) *wire {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if v, err := strconv.ParseFloat(os.Getenv("MESHMAIL_TEST_NOISE"), 64); err == nil {
+		noise = v // try the same tests on a weak link
 	}
 	w := &wire{ln: ln, noise: noise, stop: make(chan struct{})}
 	go func() {
@@ -98,6 +105,9 @@ func newWire(t *testing.T, noise float64) *wire {
 			w.mu.Unlock()
 			go func() {
 				b := make([]byte, 4096)
+				var odd []byte   // half a sample left over from the last read
+				var prev float64 // the last sample, to slide between
+				pos := 0.0       // where the next output sample falls, in input samples
 				for {
 					n, err := c.Read(b)
 					if err != nil {
@@ -108,9 +118,31 @@ func newWire(t *testing.T, noise float64) *wire {
 						w.mu.Unlock()
 						return
 					}
+					in := append(odd, b[:n]...)
+					odd = append([]byte(nil), in[len(in)&^1:]...)
+					in = in[:len(in)&^1]
+					out := in
+					if w.drift != 0 {
+						// The listener's clock runs fast or slow against the sender's.
+						step := 1 + w.drift*1e-6
+						if slot == 1 {
+							step = 1 / step
+						}
+						out = make([]byte, 0, len(in)+8)
+						for i := 0; i < len(in); i += 2 {
+							cur := float64(int16(uint16(in[i]) | uint16(in[i+1])<<8))
+							for pos < 1 {
+								v := int(math.Round(prev + (cur-prev)*pos))
+								out = append(out, byte(v), byte(v>>8))
+								pos += step
+							}
+							pos--
+							prev = cur
+						}
+					}
 					w.mu.Lock()
 					if !w.cut && len(w.buf[1-slot]) < 1<<20 {
-						w.buf[1-slot] = append(w.buf[1-slot], b[:n]...)
+						w.buf[1-slot] = append(w.buf[1-slot], out...)
 					}
 					w.mu.Unlock()
 				}
