@@ -1,4 +1,4 @@
-# Meshmail 0.3.5
+# Meshmail 0.3.6
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.5_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.5_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.6_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.6_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
