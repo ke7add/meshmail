@@ -67,7 +67,8 @@ type Link struct {
 	DownUntil time.Time
 	NoWide    time.Time
 	Their     float64   // how well the far station hears us, from its last acknowledgement
-	TheirAt   time.Time // when it said so; zero if it never has
+	TheirAt   time.Time // when it said so about ordinary traffic; zero if it never has
+	said      time.Time // when it last said anything, test frames included
 	NoFast    time.Time // big, fast frames failed: sturdy pieces only until then
 	theirAvg  float64   // the same reading, evened out, for choosing a speed
 	fastFails int

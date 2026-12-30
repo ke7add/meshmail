@@ -31,6 +31,7 @@ type txItem struct {
 	quick     bool // relaying at once, so go ahead of other stations
 	tries     int
 	probe     bool // a link test: sent once, and no blame if it is not answered
+	trial     bool // a link test whose reading is not how the link is
 	big       bool // a full-size piece on a modem with speed steps
 	bigTries  int
 	wideTries int
@@ -278,12 +279,15 @@ func (p *port) overheard(f *Frame) {
 	if lk := p.n.link(p, t.f.Next); lk != nil && f.Type == TAck && len(f.Payload) >= 5 && f.Payload[4] != 0 {
 		now := p.n.L.Now()
 		said := byteSNR(f.Payload[4])
-		if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
-			lk.theirAvg = said
-		} else {
-			lk.theirAvg += (said - lk.theirAvg) * 0.5
+		lk.Their, lk.said = said, now
+		if !t.trial {
+			if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
+				lk.theirAvg = said
+			} else {
+				lk.theirAvg += (said - lk.theirAvg) * 0.5
+			}
+			lk.TheirAt = now
 		}
-		lk.Their, lk.TheirAt = said, now
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && t.big {
 		lk.fastFails = 0
@@ -462,6 +466,16 @@ func (p *port) load() float64 {
 // said is false when the neighbour answered without a signal report, as
 // versions before 0.3.4 do.
 func (n *Node) Probe(to Addr, size int, done func(ok, said bool, snr float64)) {
+	n.probe(to, size, true, done)
+}
+
+// Measure is Probe for trying out a setting, such as a transmit level: the
+// reading is reported but is not taken as how the link is.
+func (n *Node) Measure(to Addr, size int, done func(ok, said bool, snr float64)) {
+	n.probe(to, size, false, done)
+}
+
+func (n *Node) probe(to Addr, size int, counts bool, done func(ok, said bool, snr float64)) {
 	var p *port
 	if nb := n.nb[to]; nb != nil {
 		for i, lk := range nb.Links {
@@ -477,13 +491,26 @@ func (n *Node) Probe(to Addr, size int, done func(ok, said bool, snr float64)) {
 	pad := make([]byte, max(0, size-HeaderSize))
 	f := &Frame{Type: TProbe, Hops: 1, Next: to, Src: n.Cfg.Call, Dst: to, ID: n.newID(), Payload: pad}
 	asked := n.L.Now()
-	p.enqueue(&txItem{f: f, prio: prioShort, probe: true, done: func(ok bool) {
+	p.enqueue(&txItem{f: f, prio: prioShort, probe: true, trial: !counts, done: func(ok bool) {
 		lk := n.link(p, to)
-		said := ok && lk != nil && !lk.TheirAt.Before(asked)
+		said := ok && lk != nil && !lk.said.IsZero() && !lk.said.Before(asked)
 		snr := 0.0
 		if said {
 			snr = lk.Their
 		}
 		done(ok, said, snr)
 	}})
+}
+
+// LevelChanged tells the mesh that this station's transmit audio changed, so
+// what neighbours said about hearing it no longer holds. The next long
+// message asks again before choosing a speed.
+func (n *Node) LevelChanged() {
+	for _, nb := range n.nb {
+		for _, lk := range nb.Links {
+			if lk != nil {
+				lk.TheirAt = time.Time{}
+			}
+		}
+	}
 }

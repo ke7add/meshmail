@@ -70,7 +70,7 @@ func (n *Node) Snapshot() Snapshot {
 			if lk == nil {
 				continue
 			}
-			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Said: !lk.TheirAt.IsZero(), Rate: n.rung(p, nb.Addr),
+			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
 				Quality: lk.Quality, Ago: ago(lk.Heard), Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
 				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
 		}
