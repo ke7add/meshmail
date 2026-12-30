@@ -91,12 +91,20 @@ func TestRadioMode(t *testing.T) {
 	}
 	wait(t, "a hello is sent", 30*time.Second, func() bool { return a.State("").Me.Sent > 0 })
 	// A changed radio setting restarts the modem, and only one runs.
-	if err := a.Change([]byte(`{"radio":{"txLevel":40}}`)); err != nil {
+	if err := a.Change([]byte(`{"radio":{"txDelay":400}}`)); err != nil {
 		t.Fatal(err)
 	}
 	wait(t, "modem running again", 30*time.Second, func() bool { return a.State("").Radio.OK })
 	if n := modems(); n != before+1 {
 		t.Errorf("after a change %d modems running, want %d", n, before+1)
+	}
+	// The transmit level alone changes while the modem runs, and is kept.
+	sent := a.State("").Me.Sent
+	if err := a.Change([]byte(`{"radio":{"txLevel":40}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if s := a.State(""); !s.Radio.OK || s.Settings.Radio.TxLevel != 40 || s.Settings.TxOff || s.Me.Sent < sent {
+		t.Errorf("a level change restarted the station: %+v", s.Radio)
 	}
 	// Meshmail stops and starts: transmit is off again, though it was on.
 	a.mu.Lock()

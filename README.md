@@ -1,4 +1,4 @@
-# Meshmail 0.3.3
+# Meshmail 0.3.4
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.3_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.3_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.4_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.4_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -65,8 +65,22 @@ Meshmail's own. Messages are signed, never encrypted.
 modem73 puts every mode in 2.4 kHz of audio, so it fits a narrow FM voice
 channel. Meshmail sends in a sturdy mode (QPSK, rate 1/2) and cuts a
 long message into pieces of about 450 bytes, each acknowledged by itself.
-The faster modes (8PSK, 64-QAM) did not get through on the first test on the
-air, so they are not used for mail until they are proven. On Windows 11, turn off "Audio
+Straight to a station in reach it can go faster. Before a long message it
+sends one short test frame; the answer says how well that station hears
+yours. At 14 dB or more the pieces are about 970 bytes in 8PSK, and at 24 dB
+or more in 64-QAM. If fast pieces are not acknowledged twice, the link steps
+down for ten minutes and the message is cut again, smaller. These steps are
+first guesses and have not yet been tried on the air. Untick "Use faster
+modes" on the "Radio and setup" screen to stay in the sturdy mode.
+
+Set the transmit audio level with the level test on the "Radio and setup"
+screen, not by ear. Too loud is as bad as too quiet: on the first night on
+the air a station at the default level was heard at 6 dB, and at a seventh
+of that level at 20 dB, because the radio was being overdriven. The test
+sends short frames to a station in reach at a row of levels, reads how well
+that station says it heard each, and keeps the best. Every acknowledgement
+carries that reading, so the Stations screen shows how well each station
+hears you as well as how well you hear it. On Windows 11, turn off "Audio
 enhancements" for the interface's input, or modem73 hears nothing.
 
 "Another modem you start yourself" connects to any modem with KISS over TCP,

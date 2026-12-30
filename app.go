@@ -62,12 +62,13 @@ type engine struct {
 }
 
 type App struct {
-	dir string
-	mu  sync.Mutex
-	set Settings
-	eng *engine
-	err string
-	up  *Updater
+	dir  string
+	mu   sync.Mutex
+	set  Settings
+	eng  *engine
+	err  string
+	up   *Updater
+	tune tuneView // the last transmit level test
 }
 
 func OpenApp(dir string) (*App, error) {
@@ -348,6 +349,9 @@ func (a *App) Change(b []byte) error {
 		}
 	}
 	old := a.set
+	if a.tune.Running && (next.Radio != old.Radio || next.Mode != old.Mode || next.Call != old.Call) {
+		return errors.New("A transmit level test is running. Wait for it to finish, about two minutes.")
+	}
 	if next.Mode == "radio" {
 		next.Radio.Defaults()
 		if err := next.Radio.Check(); err != nil {
@@ -369,8 +373,17 @@ func (a *App) Change(b []byte) error {
 		a.set = old
 		return fmt.Errorf("The settings could not be saved: %w", err)
 	}
+	// The transmit level alone changes while the modem runs.
+	radioSame := next.Radio == old.Radio
+	if a.eng != nil && a.eng.link != nil && !radioSame && next.Radio.Kind == "builtin" {
+		r := next.Radio
+		r.TxLevel = old.Radio.TxLevel
+		if r == old.Radio && a.eng.link.SetLevel(next.Radio.TxLevel) {
+			radioSame = true
+		}
+	}
 	if a.eng == nil || next.Call != old.Call || next.Mode != old.Mode || next.Role != old.Role || next.Place != old.Place ||
-		next.Join != old.Join || next.Share != old.Share || next.Hold != old.Hold || next.Mode == "radio" && next.Radio != old.Radio {
+		next.Join != old.Join || next.Share != old.Share || next.Hold != old.Hold || next.Mode == "radio" && !radioSame {
 		a.stop()
 		if err := a.start(); err != nil {
 			a.err = err.Error()
@@ -526,6 +539,7 @@ type radioView struct {
 	Keyed   bool     `json:"keyed"` // the radio is transmitting right now
 	Level   float64  `json:"level"` // receive audio of the last frame heard, dBFS
 	Lines   []string `json:"lines"` // the modem's own last words
+	Tune    tuneView `json:"tune"`  // the last transmit level test
 }
 
 // State gathers everything the screens show. view names a practice station
@@ -538,6 +552,8 @@ func (a *App) State(view string) *State {
 		s.Update = a.up.View()
 	}
 	s.Radio.Builtin, s.Radio.Modem73 = radio.HasBuiltin(), radio.Modem73
+	s.Radio.Tune = a.tune
+	s.Radio.Tune.Steps = append([]tuneStep{}, a.tune.Steps...)
 	a.do(func(e *engine) error {
 		s.Ready = true
 		s.Now = e.loop.Stamp().Unix()
