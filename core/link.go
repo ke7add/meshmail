@@ -26,7 +26,8 @@ func prioFor(f *Frame) int {
 }
 
 type txItem struct {
-	fewer     int // tries to leave out: mail passed on for others is given up sooner, so its sender hears of it
+	fastSmall bool // a small frame sent in a quick mode on this try
+	fewer     int  // tries to leave out: mail passed on for others is given up sooner, so its sender hears of it
 	f         *Frame
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
@@ -61,6 +62,7 @@ type port struct {
 	lastMail time.Time // mail or an answer to it was last on this channel
 	rxSNR    float64   // signal of the frame now being handled
 	quiet    time.Time // the station just heard is still letting go of its transmitter until then
+	lastAir  time.Time // when a frame was last heard or sent
 }
 
 // Timed is an extra a real modem offers: how long its own frames take, and
@@ -77,6 +79,7 @@ type Timed interface {
 type Rated interface {
 	Rate(snr float64) int
 	Frame(step int) int // the largest frame for a speed step
+	Quick() int         // the largest small frame that has a quick mode of its own
 }
 
 // Keyed is an extra a real modem offers: how long its transmitter hangs on
@@ -235,7 +238,11 @@ func (p *port) kick() {
 		// turns must be spread over much more than the second or so in which
 		// neither can yet tell that the other has started.
 		gap = 300 * time.Millisecond
-		if t.tries == 0 {
+		if t.tries == 0 && p.n.L.Now().Sub(p.lastAir) > 3*time.Second {
+			// Nothing has been on the channel for a while, so there is no
+			// acknowledgement to leave room for and no one to take turns with.
+			gap = p.n.jitter(50, 300)
+		} else if t.tries == 0 {
 			gap += p.n.jitter(0, 1500)
 		} else {
 			gap += p.n.jitter(0, 2500<<min(t.tries, 3))
@@ -251,6 +258,18 @@ func (p *port) attempt() {
 	p.tryTm = nil
 	t := p.next()
 	if t == nil {
+		return
+	}
+	if now := p.n.L.Now(); t.f.Type == THello && t.f.Next == Everyone && !p.lastMail.IsZero() && now.Sub(p.lastMail) < 8*time.Second {
+		// A call that has waited in the queue must not go out into the middle
+		// of an exchange of mail: the other station's next frame is about to
+		// start, and neither can hear the other in its first second. Put it off.
+		p.q = p.q[1:]
+		if len(t.f.Payload) > 60 {
+			p.n.introNext = true // it was a signed one
+		}
+		p.n.sendHelloIn(p.n.jitter(8000, 15000), len(t.f.Payload) > 1 && t.f.Payload[1]&capAsk != 0)
+		p.kick()
 		return
 	}
 	if now := p.n.L.Now(); now.Before(p.quiet) {
@@ -293,6 +312,15 @@ func (p *port) transmit(t *txItem) {
 			p.kick()
 			return
 		}
+		// Small frames go in a quick mode too when the link is good enough:
+		// a short message and its receipt then take half the time on the
+		// air. First try only; a repeat goes the sturdy way.
+		t.fastSmall = false
+		if lk := n.link(p, t.f.Next); unicast && !t.big && !t.probe && t.tries == 0 && t.f.Type != THello && t.f.Type != TAck && lk != nil && n.L.Now().After(lk.NoQuick) {
+			if step := n.rung(p, t.f.Next); step >= 2 || step >= 1 && len(data) <= r.Quick() {
+				t.wide, t.fastSmall = true, true
+			}
+		}
 	} else if unicast && len(data) > ShortFrame && n.Cfg.Wide && p.m.CanWide() {
 		if nb := n.nb[t.f.Next]; nb != nil && nb.Caps&capWide != 0 {
 			lk := nb.Links[p.i]
@@ -311,6 +339,7 @@ func (p *port) transmit(t *txItem) {
 		}
 		p.trace("sent", t.f, len(data))
 		p.sending = false
+		p.lastAir = n.L.Now()
 		if unicast {
 			p.waiting = t
 			d := 100*time.Millisecond + p.air(HeaderSize+4, false) + 300*time.Millisecond + p.slack()
@@ -346,7 +375,7 @@ func (p *port) overheard(f *Frame) {
 	report := byte(0)
 	if f.Type == TAck && len(f.Payload) >= 5 {
 		report = f.Payload[4]
-	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+1 || k == 8+1+32+64+1) {
+	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+1 || k == 8+1+64+1 || k == 8+1+32+64+1) {
 		report = f.Payload[k-1]
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && report != 0 {
@@ -364,6 +393,9 @@ func (p *port) overheard(f *Frame) {
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && t.big {
 		lk.fastFails = 0
+	}
+	if lk := p.n.link(p, t.f.Next); lk != nil && t.fastSmall {
+		lk.quickFails = 0
 	}
 	p.n.linkResult(p, t.f.Next, true, t.wide)
 	if t.prio == prioBulk && t.f.Next != t.f.Dst {
@@ -422,6 +454,18 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		}
 		p.enqueue(t)
 		return
+	}
+	if t.fastSmall {
+		// Three quick frames in a row unanswered, and small frames to this
+		// station go the sturdy way for ten minutes.
+		t.fastSmall, t.wide = false, false
+		if lk := p.n.link(p, t.f.Next); lk != nil {
+			if lk.quickFails++; lk.quickFails >= 3 {
+				lk.quickFails = 0
+				lk.NoQuick = p.n.L.Now().Add(10 * time.Minute)
+				p.n.logf("Quick small frames to %s are failing, using the sturdy mode for 10 minutes", t.f.Next)
+			}
+		}
 	}
 	p.n.linkResult(p, t.f.Next, false, t.wide)
 	if t.wide && t.wideTries < 2 {

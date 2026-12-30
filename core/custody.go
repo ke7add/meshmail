@@ -561,8 +561,15 @@ func (n *Node) onStatus(f *Frame) {
 			n.Store.Remove(id)
 			return
 		}
-		key, sig := r.take(32), r.take(64)
-		if r.bad || !ed25519.Verify(key, receiptText(id, it.Mail.To), sig) {
+		var key []byte
+		if len(r.b) < 32+64 {
+			// A receipt without the key, from a station whose key we hold.
+			key = n.Store.State.Contacts[it.Mail.To.String()]
+		} else {
+			key = r.take(32)
+		}
+		sig := r.take(64)
+		if r.bad || len(key) != 32 || !ed25519.Verify(key, receiptText(id, it.Mail.To), sig) {
 			return
 		}
 		x.end()
@@ -776,8 +783,15 @@ func (n *Node) accept(to Addr, id MailID) {
 		return
 	}
 	k := n.Store.Key()
+	sig := ed25519.Sign(k, receiptText(id, n.Cfg.Call))
+	if nb := n.nb[to]; nb != nil && nb.introduced && nb.Caps&capShort != 0 {
+		// It has our key already, from our signed hello. Without the key
+		// the receipt fits the smallest frame.
+		n.sendStatus(to, id, stAccepted, sig)
+		return
+	}
 	b := append([]byte(nil), k.Public().(ed25519.PublicKey)...)
-	n.sendStatus(to, id, stAccepted, append(b, ed25519.Sign(k, receiptText(id, n.Cfg.Call))...))
+	n.sendStatus(to, id, stAccepted, append(b, sig...))
 }
 
 func (n *Node) expireMail() {

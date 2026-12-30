@@ -32,6 +32,7 @@ const (
 	capWide    = 1
 	capMailbox = 2
 	capAsk     = 4 // just started: please say hello back
+	capShort   = 8 // takes a receipt without the key in it, when it has the key already
 )
 
 type Config struct {
@@ -69,21 +70,23 @@ type Neighbor struct {
 }
 
 type Link struct {
-	SNR       float64
-	Heard     time.Time
-	Quality   float64 // share of tries that were acknowledged
-	DownUntil time.Time
-	NoWide    time.Time
-	Their     float64   // how well the far station hears us, from its last acknowledgement
-	TheirAt   time.Time // when it said so about ordinary traffic; zero if it never has
-	said      time.Time // when it last said anything, test frames included
-	NoFast    time.Time // big, fast frames failed: sturdy pieces only until then
-	theirAvg  float64   // the same reading, evened out, for choosing a speed
-	fastFails int
-	unmet     bool // known only from a frame it sent us; its call has not been heard
-	wideFails int
-	fails     int
-	failed    time.Time
+	SNR        float64
+	Heard      time.Time
+	Quality    float64 // share of tries that were acknowledged
+	DownUntil  time.Time
+	NoWide     time.Time
+	Their      float64   // how well the far station hears us, from its last acknowledgement
+	TheirAt    time.Time // when it said so about ordinary traffic; zero if it never has
+	said       time.Time // when it last said anything, test frames included
+	NoFast     time.Time // big, fast frames failed: sturdy pieces only until then
+	NoQuick    time.Time // small frames go the sturdy way until then
+	quickFails int
+	theirAvg   float64 // the same reading, evened out, for choosing a speed
+	fastFails  int
+	unmet      bool // known only from a frame it sent us; its call has not been heard
+	wideFails  int
+	fails      int
+	failed     time.Time
 }
 
 type dirRec struct {
@@ -268,6 +271,7 @@ func (n *Node) helloBytes(p *port, ask, signed bool) []byte {
 	if n.Cfg.Wide && p.m.CanWide() {
 		caps |= capWide
 	}
+	caps |= capShort
 	b := []byte{byte(n.Cfg.Role), caps}
 	b = append(b, n.home[:]...)
 	b = binary.BigEndian.AppendUint32(b, n.Store.State.HomeSeq)
@@ -499,13 +503,13 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	// What a station says of itself counts only under its signature. An
 	// unsigned hello shows that the station is there, and nothing more: it
 	// cannot make itself a repeater or a mailbox, or move its home.
-	if said := (claims{role, caps &^ (capAsk | capWide), home, seq}); proven {
+	if said := (claims{role, caps &^ (capAsk | capWide | capShort), home, seq}); proven {
 		nb.proved, nb.doubt = &said, false
 	} else if nb.proved == nil || *nb.proved != said {
 		if nb.proved != nil {
-			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&(capAsk|capWide)
+			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&(capAsk|capWide|capShort)
 		} else {
-			role, home, seq, caps = Client, None, 0, caps&(capAsk|capWide)
+			role, home, seq, caps = Client, None, 0, caps&(capAsk|capWide|capShort)
 		}
 		nb.doubt = true
 		n.askIntro(p, f.Prev)
@@ -722,6 +726,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	}
 	now := n.L.Now()
 	p.rxSNR = rx.SNR
+	p.lastAir = now
 	p.trace("heard", f, len(rx.Data))
 	if k, ok := p.m.(Keyed); ok {
 		// The sender is still letting go of its transmitter. Nothing sent
