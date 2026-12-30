@@ -33,6 +33,17 @@ get() { # repo, revision, folder
 get $LINUX_REPO $LINUX_REV modem73
 get $WIN_REPO $WIN_REV modem73-win
 
+# Meshmail's one change to modem73. After every frame it receives, modem73
+# refuses to transmit for a fixed second. Meshmail does its own waiting, as
+# long as each neighbour's transmitter needs (a VOX interface hangs on for
+# about half a second, a directly keyed one hardly at all), so the fixed
+# second only slows every acknowledgement down. It is cut to 50 ms.
+for d in modem73 modem73-win; do
+  git -C "$W/$d" checkout -q -- kiss_tnc_impl.hh
+  grep -q 'RX_LOCKOUT_SECONDS = 1.0f' "$W/$d/kiss_tnc_impl.hh" || { echo "the lock-out constant has moved in $d" >&2; exit 1; }
+  sed -i 's/RX_LOCKOUT_SECONDS = 1.0f/RX_LOCKOUT_SECONDS = 0.05f/' "$W/$d/kiss_tnc_impl.hh"
+done
+
 echo "Windows..."
 make -s -C "$W/modem73-win" clean >/dev/null 2>&1 || true
 make -s -C "$W/modem73-win" -j"$(nproc)" VERSION=$VER 2>/dev/null
