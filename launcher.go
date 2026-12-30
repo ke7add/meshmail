@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"meshmail/core"
+	"meshmail/exe"
 	"meshmail/release"
 )
 
@@ -135,7 +136,11 @@ func launch(data string, args []string) int {
 		s = readSlots(data)
 		if trial {
 			if !well {
-				s.reject(run, "did not pass its self-check")
+				why := "did not pass its self-check"
+				if notStarted != "" {
+					why = "could not be started on this computer (" + notStarted + ")"
+				}
+				s.reject(run, why)
 				s.save(data)
 				continue
 			}
@@ -183,19 +188,30 @@ func (s *Slots) accept() {
 	s.Note = "Updated to version " + s.Active.Version + "."
 }
 
+// notStarted is why the last program could not be started at all, or "".
+var notStarted string
+
 func runChild(path string, args []string, data string, trial bool, stop chan os.Signal) (code int, well, stopped bool) {
 	mark := filepath.Join(programDir(data), "well")
 	os.Remove(mark)
-	c := exec.Command(path, args...)
-	c.Env = append(os.Environ(), childEnv+"="+mark)
-	c.Stdout, c.Stderr = os.Stdout, os.Stderr
-	in, err := c.StdinPipe() // closes if the launcher dies, which stops the child
-	if err != nil {
-		return 1, false, false
+	notStarted = ""
+	var in io.WriteCloser
+	c, err := exe.Start(path, func(p string) *exec.Cmd {
+		if in != nil {
+			in.Close()
+		}
+		c := exec.Command(p, args...)
+		c.Env = append(os.Environ(), childEnv+"="+mark)
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		in, _ = c.StdinPipe() // closes if the launcher dies, which stops the child
+		return c
+	})
+	if in != nil {
+		defer in.Close()
 	}
-	defer in.Close()
-	if err := c.Start(); err != nil {
+	if err != nil {
 		log.Print(err)
+		notStarted = err.Error()
 		return 1, false, false
 	}
 	done := make(chan struct{})

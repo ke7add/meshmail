@@ -2,7 +2,7 @@
 # Builds every package into dist/.
 set -eu
 cd "$(dirname "$0")"
-V=0.3.1
+V=0.3.2
 if grep -q GITHUB-USER release-keys.json && [ "${TRIAL:-}" != 1 ]; then
   echo "Put the GitHub name in release-keys.json first." >&2; exit 1
 fi
@@ -59,6 +59,8 @@ After=network.target
 EnvironmentFile=/etc/default/meshmail
 ExecStart=/usr/bin/meshmail -no-browser -data /var/lib/meshmail
 DynamicUser=yes
+# Newer systemd mounts the state directory noexec for a DynamicUser service.
+# Meshmail copes by itself (see exe/), so nothing is asked of systemd here.
 # For a real radio: the sound card, a serial keying line, and the keying
 # pin of a CM108 sound chip (see the udev rule this package installs).
 SupplementaryGroups=audio dialout
