@@ -242,8 +242,8 @@ function compose() {
   const go = h("button", { type: "submit", class: "b main" }, "Send");
   const count = () => {
     const n = 130 + bytes(subj.value) + bytes(body.value), one = n <= 205, k = one ? 1 : Math.ceil(n / 973);
-    const sec = k * ((one ? 1.33 : 1.84) + 1.28), over = bytes(body.value) > 8000;
-    size.textContent = over ? "Too long: 8,000 characters is the most." : `About ${sec.toFixed(0)} seconds of airtime for each hop. Anyone listening can read this: messages are signed, not hidden.`;
+    const sec = k * ((one ? 1.33 : 1.84) + 1.28), over = bytes(body.value) > 60000;
+    size.textContent = over ? "Too long: 60,000 characters is the most." : `About ${sec.toFixed(0)} seconds of airtime for each hop. Anyone listening can read this: messages are signed, not hidden.`;
     go.disabled = over;
   };
   subj.addEventListener("input", count); body.addEventListener("input", count); count();
