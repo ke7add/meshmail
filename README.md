@@ -13,8 +13,8 @@ SkyHop73 was called Meshmail before. The program file, the packages, the
 service, the data folder and the update address are still named `meshmail`,
 so that stations already running keep their mail and update themselves.
 
-**Clouds** are what hams know as repeaters: stations that pass messages on
-for others. An *area cloud* (area repeater) serves the stations near it. A
+**Clouds** are what hams know as repeaters and iGates: stations that pass
+messages on for others, or pass positions on to the internet. An *area cloud* (area repeater) serves the stations near it. A
 *backbone cloud* (backbone repeater) also keeps the routes between clouds.
 
 ## Start it
@@ -180,16 +180,16 @@ them on, on the Positions screen. This has not yet been tried on the air or
 against the real APRS-IS.
 
 **Sharing your position** publishes where you are. Anyone listening can read
-it, and once a gateway has passed it on it is on public maps. aprs.fi keeps it
+it, and once an iGate has passed it on it is on public maps. aprs.fi keeps it
 for up to two years and does not remove it on request. Type in a latitude and
 longitude, with fewer decimals if you would rather not show your house. A
 report is signed, goes out every 30 minutes (10 at the least) and only while
 transmit is on, waits for mail to pass, and is not acknowledged. The hop limit
-is 2 unless changed: your own transmission and one repeater. Repeaters pass
+is 2 unless changed: your own transmission and one cloud. Clouds pass
 each report on once, never further than 4 hops, and at most one a minute for a
-station. Tick "For the mesh only" to ask gateways to leave yours out.
+station. Tick "For the mesh only" to ask iGates to leave yours out.
 
-**The gateway** needs a real radio, internet, and your own APRS-IS passcode.
+**The internet cloud (iGate)** needs a real radio, internet, and your own APRS-IS passcode.
 It goes one way: nothing from the internet reaches the radio. It passes on
 only signed reports, at most one a minute for a station, and none whose clock
 is more than 15 minutes off. Give it a callsign and number that no other APRS
@@ -199,7 +199,7 @@ does not encrypt it on the way to the server.
 
 Going on a real radio from practice switches both off. Practice stations never
 reach the internet. Versions up to 0.3.22 ignore position reports and do not
-pass them on, so the repeater between two stations has to be updated too.
+pass them on, so the cloud between two stations has to be updated too.
 
 ## Two computers
 

@@ -332,7 +332,7 @@ show.stations = {
     ns.forEach(n => by[n.call] = by[n.call] || n);
     const pts = [meAt(), ...Object.values(by).filter(n => n.lat || n.lon).map(n => ({ ...n, off: n.down }))];
     root.replaceChildren(h("h1", {}, "Stations heard"), h("p", {}, ns.length ? "These stations reach you directly. Everyone else is reached through a cloud." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
-      h("p", { class: "note" }, "A cloud is what hams know as a repeater: a station that passes messages on for others. An area cloud serves the stations near it. A backbone cloud also keeps the routes between clouds. Most clouds hold mail for stations that are off."),
+      h("p", { class: "note" }, "A cloud is what hams know as a repeater or an iGate: a station that passes messages on for others, or passes positions on to the internet. An area cloud serves the stations near it. A backbone cloud also keeps the routes between clouds. Most clouds hold mail for stations that are off."),
       pts.length > 1 ? map(pts, ns.map(n => [S.settings.call, n.call, n.call === S.me.home]), "Map of stations heard directly") : "",
       table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home cloud" : ""), n.lat ? miles(meAt(), n).toFixed(0) + " mi" : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : "", n.signed ? "" : "not yet signed"].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""),
       (S.me.keyChanged || []).map(c => h("p", { class: "err" }, c + " is signing with a different key than the one this station has on file, so what it says about itself and about routes is being ignored. If you know that station was set up again, accept its new key. ", btn("Accept the new key for " + c, () => call("/api/key/accept", { call: c }).then(refresh)))));
@@ -377,32 +377,32 @@ show.positions = {
     const code = h("input", { type: "password", autocomplete: "off", "aria-label": "APRS-IS passcode", inputmode: "numeric", maxlength: 5 });
     const saveCode = async t => { pblur(); try { await call("/api/aprs/passcode", { passcode: t }); code.value = ""; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); };
     root.replaceChildren(h("h1", {}, "Positions"),
-      h("p", {}, ps.length ? "Stations that share where they are, heard directly or passed on by a repeater." : "No station has shared its position yet."),
+      h("p", {}, ps.length ? "Stations that share where they are, heard directly or passed on by a cloud." : "No station has shared its position yet."),
       ps.length > 1 ? map(ps.map(p => ({ call: p.call, role: "station", lat: p.lat, lon: p.lon, me: p.call === c.call })), [], "Map of stations sharing their position") : "",
       ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), p.lat.toFixed(4) + ", " + p.lon.toFixed(4), me && p !== me ? miles(me, p).toFixed(0) + " mi" : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
       h("div", { class: "cols" },
         h("form", { class: "stack", onsubmit: e => { e.preventDefault(); psave(() => pbody(d)); } }, h("h2", {}, "This station's position"),
-          h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh where you are. A gateway may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request. For less exact, give fewer decimals: two is good to about half a mile."),
+          h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh where you are. An internet cloud (iGate) may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request. For less exact, give fewer decimals: two is good to about half a mile."),
           h("label", { class: "f" }, "Latitude, in degrees (south is negative)", txt("lat", { placeholder: "44.05", maxlength: 12 })),
           h("label", { class: "f" }, "Longitude, in degrees (west is negative)", txt("lon", { placeholder: "-121.3", maxlength: 12 })),
           h("label", { class: "f" }, "Map symbol", pick("symbol", symbols)),
           h("label", { class: "f" }, "Comment, up to 43 characters", txt("comment", { maxlength: 43 })),
           h("label", { class: "f" }, "Send it every", pick("minutes", [["10", "10 minutes"], ["20", "20 minutes"], ["30", "30 minutes"], ["60", "hour"], ["120", "2 hours"]])),
-          h("label", { class: "f" }, "Hop limit", pick("hops", [["1", "1: stations that hear you"], ["2", "2: one repeater passes it on"], ["3", "3: two repeaters pass it on"], ["4", "4: three repeaters pass it on"]])),
-          check("For the mesh only: ask gateways not to put it on the internet", d.meshOnly, x => { d.meshOnly = x; }, "pmesh"),
+          h("label", { class: "f" }, "Hop limit", pick("hops", [["1", "1: stations that hear you"], ["2", "2: one cloud passes it on"], ["3", "3: two clouds pass it on"], ["4", "4: three clouds pass it on"]])),
+          check("For the mesh only: ask internet clouds (iGates) not to put it on the internet", d.meshOnly, x => { d.meshOnly = x; }, "pmesh"),
           h("div", { class: "row" }, a.share ? [h("button", { type: "submit", class: "b main" }, "Save"), btn("Stop sharing", () => psave({ share: false }))] : [btn("Start sharing my position", () => psave(() => ({ ...pbody(d), share: true })), { main: true }), h("button", { type: "submit", class: "b" }, "Save without sharing")]),
           a.share && c.txOff ? h("p", { class: "note" }, "Transmit is off, so nothing goes on the air. The position will go out within a minute or so of your switching transmit on.") : null),
-        h("div", { class: "stack" }, h("h2", {}, "Gateway to the internet"),
-          h("p", {}, "With this on, a station that has internet passes the positions it hears to APRS-IS, the network aprs.fi reads. It goes one way: nothing comes back from the internet to the radio. You answer for what your gateway passes on."),
-          h("p", { class: "box" }, h("strong", {}, a.gate ? "The gateway is on. " : "The gateway is off. "), v.gate && v.gate.status || "", v.gate && v.gate.on ? " Reports passed on: " + v.gate.sent + "." : "", v.gate && v.gate.late ? " Refused because the sender's clock, or this one, is more than 15 minutes off: " + v.gate.late + "." : ""),
+        h("div", { class: "stack" }, h("h2", {}, "Internet cloud (iGate)"),
+          h("p", {}, "With this on, a station that has internet passes the positions it hears to APRS-IS, the network aprs.fi reads. It goes one way: nothing comes back from the internet to the radio. You answer for what your iGate passes on."),
+          h("p", { class: "box" }, h("strong", {}, a.gate ? "The iGate is on. " : "The iGate is off. "), v.gate && v.gate.status || "", v.gate && v.gate.on ? " Reports passed on: " + v.gate.sent + "." : "", v.gate && v.gate.late ? " Refused because the sender's clock, or this one, is more than 15 minutes off: " + v.gate.late + "." : ""),
           h("form", { class: "stack", onsubmit: e => { e.preventDefault(); if (code.value) saveCode(code.value); } },
             h("label", { class: "f" }, v.haveCode ? "APRS-IS passcode (one is saved; type a new one to replace it)" : "APRS-IS passcode for your callsign", code),
             h("div", { class: "row" }, h("button", { type: "submit", class: "b" }, "Save passcode"), v.haveCode ? btn("Remove passcode", () => saveCode("")) : null),
             h("p", { class: "note" }, "It is kept in a file of its own on this computer and never shown again. APRS-IS itself does not encrypt it.")),
           h("label", { class: "f" }, "Log in as (empty for " + c.call + "). It must not be in use by another APRS program", txt("login", { maxlength: 9, placeholder: c.call })),
           h("label", { class: "f" }, "Server (empty for " + (v.server || "the usual one") + ")", txt("server", { placeholder: v.server })),
-          h("div", { class: "row" }, a.gate ? [btn("Save", () => psave({ login: d.login, server: d.server })), btn("Switch the gateway off", () => psave({ gate: false }))] : btn("Switch the gateway on", () => psave({ gate: true, login: d.login, server: d.server }), { main: true, disabled: !v.haveCode })),
-          real ? null : h("p", { class: "note" }, "It connects only when Meshmail runs a real radio. Going on a real radio switches sharing and the gateway off, so choose them again there."))));
+          h("div", { class: "row" }, a.gate ? [btn("Save", () => psave({ login: d.login, server: d.server })), btn("Switch the iGate off", () => psave({ gate: false }))] : btn("Switch the iGate on", () => psave({ gate: true, login: d.login, server: d.server }), { main: true, disabled: !v.haveCode })),
+          real ? null : h("p", { class: "note" }, "It connects only when SkyHop73 runs a real radio. Going on a real radio switches sharing and the iGate off, so choose them again there."))));
   }
 };
 

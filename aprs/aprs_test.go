@@ -92,7 +92,7 @@ func start(t *testing.T, s *standIn, pass string) *Gate {
 func TestGate(t *testing.T) {
 	s := newStandIn(t, "12345")
 	g := start(t, s, "12345")
-	if l := s.line(t); l != "user W7AAA pass 12345 vers Meshmail 0.0" {
+	if l := s.line(t); l != "user W7AAA pass 12345 vers SkyHop73 0.0" {
 		t.Fatal(l)
 	}
 	g.Offer(report("W7BBB-9"))

@@ -182,7 +182,7 @@ func (g *Gate) session() (in bool, err error) {
 	if _, err := rd.ReadSlice('\n'); err != nil {
 		return false, plain(err)
 	}
-	if _, err := fmt.Fprintf(conn, "user %s pass %s vers Meshmail %s\r\n", g.cfg.Login, string(g.cfg.Pass), g.cfg.Version); err != nil {
+	if _, err := fmt.Fprintf(conn, "user %s pass %s vers SkyHop73 %s\r\n", g.cfg.Login, string(g.cfg.Pass), g.cfg.Version); err != nil {
 		return false, plain(err)
 	}
 	for { // the answer: # logresp CALL verified, server NAME
