@@ -24,7 +24,7 @@ go_build() {
 notices() { if [ "${NOMODEM:-}" != 1 ]; then cp modem/out/THIRD-PARTY.txt "$1"; else : > "$1"; fi; }
 go_build windows amd64 build/win/meshmail.exe
 # The logo at the top of the README is HTML, which Notepad would show as such.
-sed '/<picture>/,/<\/picture>/d' README.md > build/win/README.txt; cp LICENSE build/win/LICENSE.txt; notices build/win/THIRD-PARTY.txt
+sed '/<picture>/,/<\/picture>/d' README.md | sed '/./,$!d' > build/win/README.txt; cp LICENSE build/win/LICENSE.txt; notices build/win/THIRD-PARTY.txt
 (cd build/win && python3 -m zipfile -c ../../dist/meshmail-$V-windows.zip meshmail.exe README.txt LICENSE.txt THIRD-PARTY.txt)
 for A in amd64 arm64; do
   R=build/$A

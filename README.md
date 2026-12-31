@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/logo-dark.svg">
+  <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
+</picture>
+
 # SkyHop73 0.3.23
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
