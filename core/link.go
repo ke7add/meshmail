@@ -43,6 +43,7 @@ type txItem struct {
 	wideTries int
 	wide      bool
 	done      func(bool)
+	again     func() // a position report: starts its wait over if mail begins to move while it is queued
 }
 
 type airUse struct {
@@ -384,6 +385,13 @@ func (p *port) attempt() {
 			p.n.introNext = true // it was a signed one
 		}
 		p.n.sendHelloIn(p.n.jitter(8000, 15000), len(t.f.Payload) > 1 && t.f.Payload[1]&capAsk != 0)
+		p.kick()
+		return
+	}
+	if t.again != nil && p.n.mailMoving(p) {
+		// Nor may a position report.
+		p.q = p.q[1:]
+		t.again()
 		p.kick()
 		return
 	}

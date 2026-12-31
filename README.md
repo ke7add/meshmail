@@ -160,6 +160,35 @@ enhancements" for the interface's input, or modem73 hears nothing.
 such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
 set in that modem. Every station on a channel must use the same modem.
 
+## Positions and aprs.fi
+
+A station can tell the mesh where it is, and a station with internet can pass
+that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
+them on, on the Positions screen. This has not yet been tried on the air or
+against the real APRS-IS.
+
+**Sharing your position** publishes where you are. Anyone listening can read
+it, and once a gateway has passed it on it is on public maps. aprs.fi keeps it
+for up to two years and does not remove it on request. Type in a latitude and
+longitude, with fewer decimals if you would rather not show your house. A
+report is signed, goes out every 30 minutes (10 at the least) and only while
+transmit is on, waits for mail to pass, and is not acknowledged. The hop limit
+is 2 unless changed: your own transmission and one repeater. Repeaters pass
+each report on once, never further than 4 hops, and at most one a minute for a
+station. Tick "For the mesh only" to ask gateways to leave yours out.
+
+**The gateway** needs a real radio, internet, and your own APRS-IS passcode.
+It goes one way: nothing from the internet reaches the radio. It passes on
+only signed reports, at most one a minute for a station, and none whose clock
+is more than 15 minutes off. Give it a callsign and number that no other APRS
+program of yours is using. The passcode is kept in the file `aprs-passcode`
+in the data folder, readable by you alone; no screen or log shows it. APRS-IS
+does not encrypt it on the way to the server.
+
+Going on a real radio from practice switches both off. Practice stations never
+reach the internet. Versions up to 0.3.22 ignore position reports and do not
+pass them on, so the repeater between two stations has to be updated too.
+
 ## Two computers
 
 On the first, open Radio and setup and tick "Let other computers join". On
@@ -174,7 +203,7 @@ directory, retries and storage on disk, and the modem when "A real radio" is
 chosen. Simulated: the practice channel, with guessed range, collisions and loss.
 
 Not in this version: more than one radio per station, links to other regions
-by HF or internet, relayed position beacons, and links to APRS or Winlink.
+by HF or internet, a GPS receiver, APRS messages, and links to Winlink.
 
 Known limits:
 
@@ -220,6 +249,8 @@ lost, everyone has to install the next version by hand.
   `frame.go` is the slot for a real modem.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
+- `aprs/`, `aprs.go` the one-way gateway to APRS-IS. A GPS receiver would be a
+  `PositionSource`, in `core/position.go`.
 - `modem/build.sh` fetches and builds modem73 for the three kinds of computer.
 - `launcher.go`, `update.go`, `release/` updates and rollback.
 - `web/`, `app.go`, `main.go` the screens and the program around them.

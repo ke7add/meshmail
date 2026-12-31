@@ -54,7 +54,7 @@ const clock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute:
 // Sped-up practice time leaves Meshmail's clock ahead until it is restarted.
 function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 1000) / 60) : 0; return m < 2 ? "" : m < 120 ? m + " minutes" : Math.round(m / 60) + " hours"; }
 
-const pages = [["mail", "Mailbox"], ["stations", "Stations"], ["routes", "Routes"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
+const pages = [["mail", "Mailbox"], ["stations", "Stations"], ["routes", "Routes"], ["positions", "Positions"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
 
 function draw(force) {
   if (problem && Date.now() - problemAt > 12000) problem = "";
@@ -356,6 +356,54 @@ function tables(v) {
   return h("div", { class: "cols" }, h("div", { class: "stack" }, h("h2", {}, "Routes between backbone repeaters"), table(["To", "Next hop", "Airtime"], v.routes.map(r => [mono(r.to), r.lost ? "no route" : mono(r.via), r.lost ? "" : r.cost.toFixed(1) + " s"]), "None yet.")),
     h("div", { class: "stack" }, h("h2", {}, "Directory: who uses which repeater"), table(["Callsign", "Repeater"], v.directory.map(d => [mono(d.call), mono(d.home)]), "None yet.")));
 }
+
+// ---- positions ----
+const symbols = [["/-", "House"], ["/>", "Car"], ["/k", "Truck"], ["/[", "Person on foot"], ["/;", "Campsite"], ["/Y", "Boat"], ["/#", "Repeater"], ["/r", "Tower"]];
+// What is being typed is kept here, so a redraw does not undo it.
+let pdraft = null;
+const pfresh = () => { const a = S.settings.aprs; return { lat: a.lat || a.lon ? String(a.lat) : "", lon: a.lat || a.lon ? String(a.lon) : "", symbol: a.symbol, comment: a.comment, meshOnly: a.meshOnly, minutes: String(a.minutes), hops: String(a.hops), login: a.login, server: a.server }; };
+const pbody = d => { const n = (t, what) => { const v = Number(t); if (!String(t).trim() || !isFinite(v)) throw new Error("Enter the " + what + " as a number, such as " + (what === "latitude" ? "44.05" : "-121.3") + ". West and south are negative."); return v; };
+  return { lat: n(d.lat, "latitude"), lon: n(d.lon, "longitude"), symbol: d.symbol, comment: d.comment, meshOnly: d.meshOnly, minutes: +d.minutes, hops: +d.hops }; };
+const pblur = () => { if (document.activeElement) document.activeElement.blur(); }; // a screen is not redrawn under someone's typing
+async function psave(o) { pblur(); try { await call("/api/settings", { aprs: typeof o === "function" ? o() : o }); pdraft = null; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
+show.positions = {
+  key: () => { const a = S.aprs || {}; return [S.settings.aprs, S.settings.mode, S.settings.txOff, a.haveCode, a.gate, (a.positions || []).map(p => [p.call, p.lat, p.lon, p.symbol, p.comment, p.private, p.via, Math.floor(p.ago / 60)])]; },
+  draw(root) {
+    const c = S.settings, a = c.aprs, v = S.aprs || {}, ps = v.positions || [], real = c.mode === "radio", d = pdraft || (pdraft = pfresh());
+    const txt = (k, o) => h("input", { value: d[k], spellcheck: "false", autocomplete: "off", "data-k": "p" + k, ...o, oninput: e => { d[k] = e.target.value; } });
+    const pick = (k, l) => { if (!l.some(x => x[0] === d[k])) l = [...l, [d[k], d[k]]]; const e = h("select", { "data-k": "p" + k, onchange: () => { d[k] = e.value; } }, l.map(([x, t]) => h("option", { value: x }, t))); e.value = d[k]; return e; };
+    const me = ps.find(p => p.call === c.call);
+    const code = h("input", { type: "password", autocomplete: "off", "aria-label": "APRS-IS passcode", inputmode: "numeric", maxlength: 5 });
+    const saveCode = async t => { pblur(); try { await call("/api/aprs/passcode", { passcode: t }); code.value = ""; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); };
+    root.replaceChildren(h("h1", {}, "Positions"),
+      h("p", {}, ps.length ? "Stations that share where they are, heard directly or passed on by a repeater." : "No station has shared its position yet."),
+      ps.length > 1 ? map(ps.map(p => ({ call: p.call, role: "station", lat: p.lat, lon: p.lon, me: p.call === c.call })), [], "Map of stations sharing their position") : "",
+      ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), p.lat.toFixed(4) + ", " + p.lon.toFixed(4), me && p !== me ? miles(me, p).toFixed(0) + " mi" : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
+      h("div", { class: "cols" },
+        h("form", { class: "stack", onsubmit: e => { e.preventDefault(); psave(() => pbody(d)); } }, h("h2", {}, "This station's position"),
+          h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh where you are. A gateway may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request. For less exact, give fewer decimals: two is good to about half a mile."),
+          h("label", { class: "f" }, "Latitude, in degrees (south is negative)", txt("lat", { placeholder: "44.05", maxlength: 12 })),
+          h("label", { class: "f" }, "Longitude, in degrees (west is negative)", txt("lon", { placeholder: "-121.3", maxlength: 12 })),
+          h("label", { class: "f" }, "Map symbol", pick("symbol", symbols)),
+          h("label", { class: "f" }, "Comment, up to 43 characters", txt("comment", { maxlength: 43 })),
+          h("label", { class: "f" }, "Send it every", pick("minutes", [["10", "10 minutes"], ["20", "20 minutes"], ["30", "30 minutes"], ["60", "hour"], ["120", "2 hours"]])),
+          h("label", { class: "f" }, "Hop limit", pick("hops", [["1", "1: stations that hear you"], ["2", "2: one repeater passes it on"], ["3", "3: two repeaters pass it on"], ["4", "4: three repeaters pass it on"]])),
+          check("For the mesh only: ask gateways not to put it on the internet", d.meshOnly, x => { d.meshOnly = x; }, "pmesh"),
+          h("div", { class: "row" }, a.share ? [h("button", { type: "submit", class: "b main" }, "Save"), btn("Stop sharing", () => psave({ share: false }))] : [btn("Start sharing my position", () => psave(() => ({ ...pbody(d), share: true })), { main: true }), h("button", { type: "submit", class: "b" }, "Save without sharing")]),
+          a.share && c.txOff ? h("p", { class: "note" }, "Transmit is off, so nothing goes on the air. The position will go out within a minute or so of your switching transmit on.") : null),
+        h("div", { class: "stack" }, h("h2", {}, "Gateway to the internet"),
+          h("p", {}, "With this on, a station that has internet passes the positions it hears to APRS-IS, the network aprs.fi reads. It goes one way: nothing comes back from the internet to the radio. You answer for what your gateway passes on."),
+          h("p", { class: "box" }, h("strong", {}, a.gate ? "The gateway is on. " : "The gateway is off. "), v.gate && v.gate.status || "", v.gate && v.gate.on ? " Reports passed on: " + v.gate.sent + "." : "", v.gate && v.gate.late ? " Refused because the sender's clock, or this one, is more than 15 minutes off: " + v.gate.late + "." : ""),
+          h("form", { class: "stack", onsubmit: e => { e.preventDefault(); if (code.value) saveCode(code.value); } },
+            h("label", { class: "f" }, v.haveCode ? "APRS-IS passcode (one is saved; type a new one to replace it)" : "APRS-IS passcode for your callsign", code),
+            h("div", { class: "row" }, h("button", { type: "submit", class: "b" }, "Save passcode"), v.haveCode ? btn("Remove passcode", () => saveCode("")) : null),
+            h("p", { class: "note" }, "It is kept in a file of its own on this computer and never shown again. APRS-IS itself does not encrypt it.")),
+          h("label", { class: "f" }, "Log in as (empty for " + c.call + "). It must not be in use by another APRS program", txt("login", { maxlength: 9, placeholder: c.call })),
+          h("label", { class: "f" }, "Server (empty for " + (v.server || "the usual one") + ")", txt("server", { placeholder: v.server })),
+          h("div", { class: "row" }, a.gate ? [btn("Save", () => psave({ login: d.login, server: d.server })), btn("Switch the gateway off", () => psave({ gate: false }))] : btn("Switch the gateway on", () => psave({ gate: true, login: d.login, server: d.server }), { main: true, disabled: !v.haveCode })),
+          real ? null : h("p", { class: "note" }, "It connects only when Meshmail runs a real radio. Going on a real radio switches sharing and the gateway off, so choose them again there."))));
+  }
+};
 
 // ---- radio and setup ----
 function setupForm(first) {
