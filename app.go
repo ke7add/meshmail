@@ -91,8 +91,16 @@ func OpenApp(dir string) (*App, error) {
 	}
 	if a.set.Mode == "radio" {
 		// A real radio never starts keyed: after every start the owner
-		// switches transmit on by hand.
-		a.set.TxOff = true
+		// switches transmit on by hand. The one exception is the restart
+		// that installs an update, which leaves transmit as the owner had
+		// it: Restart left a note saying it was on.
+		note := filepath.Join(dir, keepTxNote)
+		if b, err := os.ReadFile(note); err != nil || time.Since(noteTime(b)) > 10*time.Minute {
+			a.set.TxOff = true
+		} else {
+			a.set.TxOff = false
+		}
+		os.Remove(note)
 	}
 	if a.set.Call != "" {
 		if err := a.start(); err != nil {
@@ -695,8 +703,24 @@ func (a *App) Restart() {
 			break
 		}
 	}
+	a.mu.Lock()
+	on := a.set.Mode == "radio" && !a.set.TxOff
+	a.mu.Unlock()
+	if on {
+		os.WriteFile(filepath.Join(a.dir, keepTxNote), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+	}
 	a.Close()
 	os.Exit(exitRestart)
+}
+
+// keepTxNote is a file Restart leaves when transmit was on, so that the new
+// version starts with it on. It is believed for ten minutes only: a start
+// long after, or a note that cannot be read, starts with transmit off.
+const keepTxNote = "transmit-was-on"
+
+func noteTime(b []byte) time.Time {
+	t, _ := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
+	return t
 }
 
 // SelfCheck is what a new version must pass: mailbox open, router running,
@@ -732,4 +756,15 @@ func (a *App) SelfCheck(url, password string) error {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// Record saves the last 40 seconds of the radio's receive audio and gives the file.
+func (a *App) Record() (string, error) {
+	a.mu.Lock()
+	e := a.eng
+	a.mu.Unlock()
+	if e == nil || e.link == nil {
+		return "", errors.New("This needs a real radio with the built-in modem.")
+	}
+	return e.link.Record()
 }

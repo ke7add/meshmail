@@ -1,4 +1,4 @@
-# Meshmail 0.3.17
+# Meshmail 0.3.18
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.17_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.17_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.18_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.18_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -89,7 +89,8 @@ station together; the Radio page can set another.
 
 A wider, faster layout is being tried (from 0.3.16). With "Wide mode" ticked
 on the Radio page, a station's modem also sends and hears a layout about
-6 kHz wide (300 to 6300 Hz of audio), taken from the modem73fm project. It
+6 kHz wide (300 to 6300 Hz of audio): modem73's own modem with a shorter
+symbol, an idea taken from the modem73fm project. It
 needs a radio connection that passes audio that high, such as a 9600 data
 port; microphone and speaker audio does not. It is used only for full-size
 pieces of mail between two stations that both have it and hear each other
@@ -97,6 +98,9 @@ well. It has three steps (8PSK, 16-QAM, 64-QAM). The receiving station says
 what it measured on wide frames and the sender chooses the step from that; a
 step that fails is left for ten minutes. Everything else, and everything to
 or from a station without it, goes the standard way.
+On the first two radios tried it has not yet decoded a frame; the Radio
+page can save the last 40 seconds of receive audio as a sound file to find
+out why.
 
 Every station says in its call how long its transmitter hangs on after a
 frame: about 0.7 s for an interface that keys from the audio (VOX), hardly

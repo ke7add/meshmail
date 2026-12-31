@@ -24,7 +24,7 @@ import (
 	"meshmail/release"
 )
 
-var version = "0.3.17" // a test build may set another
+var version = "0.3.18" // a test build may set another
 
 //go:embed web
 var web embed.FS
@@ -213,6 +213,17 @@ func (a *App) routes() http.Handler {
 		var q struct{ Call string }
 		json.Unmarshal(b, &q)
 		return nil, a.AcceptKey(q.Call)
+	})
+	// The last 40 seconds of receive audio, for finding out why frames fail.
+	m.HandleFunc("GET /api/radio/recording.wav", func(w http.ResponseWriter, r *http.Request) {
+		path, err := a.Record()
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="meshmail-receive-audio.wav"`)
+		w.Header().Set("Content-Type", "audio/wav")
+		http.ServeFile(w, r, path)
 	})
 	post("/api/radio/tune", func(b []byte) (any, error) {
 		var q struct{ With string }
