@@ -152,7 +152,7 @@ func TestGatewayStation(t *testing.T) {
 	if err := a.Change([]byte(`{"aprs":{"share":true,` + gate + `}}`)); err != nil {
 		t.Fatal(err)
 	}
-	if l := line(); l != "user W7AAA-10 pass "+pass+" vers Meshmail "+version {
+	if l := line(); l != "user W7AAA-10 pass "+pass+" vers SkyHop73 "+version {
 		t.Fatal(l)
 	}
 	c := <-air
