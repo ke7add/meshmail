@@ -92,7 +92,13 @@ type Link struct {
 	holds      map[int]time.Duration // how long each was last left alone, while it keeps failing
 	boost      int                   // speed steps above (or below) what the modem's table gives for the far station's report
 	stumbles   int                   // pieces unanswered and lists of missing pieces, ever: a message during which it does not grow went clean
-	sentStep   int                   // the speed step of the last full-size piece sent
+	loss       map[int]float64       // each speed step's running share of full-size pieces lost
+	cleanRun   int                   // long messages in a row with no piece lost, at cleanStep
+	cleanStep  int
+	grace      int     // pieces cut for a step just left that may still go at it
+	basis      float64 // the far station's report that the table's step was last read from
+	based      bool
+	sentStep   int // the speed step of the last full-size piece sent
 	sentAt     time.Time
 	missed     int // lists of missing pieces since the last whole message
 	sent6      int // the wide step of the last piece sent without its own acknowledgement

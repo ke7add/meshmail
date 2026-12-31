@@ -523,7 +523,7 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 			}
 		})
 	}
-	if f, p := n.fold, n.foldPort; f != nil && !n.folded && code == stAccepted && to == f.Prev {
+	if f, p := n.fold, n.foldPort; f != nil && !n.folded && (code == stAccepted || code == stPartial) && to == f.Prev {
 		// Sent in place of the acknowledgement, under the piece's own
 		// number so that the sender takes it as one.
 		// Like an acknowledgement it ends by saying how well the piece was heard.
@@ -572,8 +572,8 @@ func (n *Node) onStatus(f *Frame) {
 				} else if lk.sentStep > 0 && n.L.Now().Sub(lk.sentAt) < time.Minute {
 					// The same for the standard layout, but one lost piece is
 					// only bad luck: the second list in a message steps down.
-					lk.stumbles++
-					if lk.missed++; lk.missed >= 2 {
+					down := n.lostPiece(n.ports[pi], lk, x.target, lk.sentStep)
+					if lk.missed++; lk.missed >= 2 && !down {
 						lk.missed = 0
 						n.stepDown(n.ports[pi], lk, x.target, lk.sentStep)
 					}
@@ -594,7 +594,7 @@ func (n *Node) onStatus(f *Frame) {
 				}
 				lk.missed = 0
 				if len(x.frags) >= 2 && x.stumbles(nb) == x.stumbled {
-					n.stepUp(n.ports[pi], lk, x.target) // every piece arrived first time: a step faster next time
+					n.cleanMessage(n.ports[pi], lk, x.target, len(x.frags)) // every piece arrived first time
 				}
 			}
 		}
@@ -723,7 +723,14 @@ func (n *Node) onData(f *Frame) {
 		if d := 25 * time.Second; i == total-1 || repeat {
 			d = 3 * time.Second
 			if i == total-1 && !repeat {
-				d = 1200 * time.Millisecond // the end of a run: say at once what is missing
+				if n.fold != nil {
+					// The end of a run from a neighbour: the list of what
+					// is missing goes now, in place of the acknowledgement.
+					m.timer = n.after(25*time.Second, func() { n.askMissing(k, m) })
+					n.askMissing(k, m)
+					return
+				}
+				d = 1200 * time.Millisecond // the end of a run: say soon what is missing
 			}
 			m.timer = n.after(d, func() { n.askMissing(k, m) })
 		} else {

@@ -134,7 +134,7 @@ func (n *Node) rung(p *port, to Addr) int {
 	// From there the link finds its own level: lk.boost is how many steps
 	// above or below the table it has settled, one step up after each long
 	// message that went through clean, down when pieces are lost.
-	k := max(0, min(r.Steps(), r.Rate(lk.theirAvg)+lk.boost))
+	k := max(0, min(r.Steps(), table(r, lk)+lk.boost))
 	for step, until := range lk.bans {
 		// A step that failed lately is left alone for a while, and so is
 		// everything above it.
@@ -391,6 +391,19 @@ func (p *port) transmit(t *txItem) {
 			t.step = n.rung(p, t.f.Next)
 		}
 		t.wide = t.big && t.step >= r.FastStep()
+		if lk := n.link(p, t.f.Next); t.big && len(data) > r.Room(t.step) && lk != nil && lk.grace > 0 {
+			// Cut for a step the link has just left. A message under way
+			// is not thrown away for one lost piece: a couple of its pieces
+			// may still go the way they were cut. If those are lost too,
+			// the sender cuts it again.
+			for s := t.step + 1; s <= r.Steps(); s++ {
+				if len(data) <= r.Room(s) {
+					lk.grace--
+					t.step = s
+					break
+				}
+			}
+		}
 		if t.big && len(data) > r.Room(t.step) {
 			// Cut for a faster step than may be used now, and too big for
 			// the steps that may: the sender must cut it again.
@@ -484,7 +497,7 @@ func (p *port) overheard(f *Frame) {
 		if len(f.Payload) >= 6 {
 			report6 = f.Payload[5]
 		}
-	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+2 || k == 8+1+64+2 || k == 8+1+32+64+2) {
+	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+2 || k == 8+1+8+2 || k == 8+1+64+2 || k == 8+1+32+64+2) {
 		report, report6 = f.Payload[k-2], f.Payload[k-1]
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && report6 != 0 {
@@ -505,9 +518,6 @@ func (p *port) overheard(f *Frame) {
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && t.big {
 		lk.fastFails = 0
-		if !t.wide6 {
-			delete(lk.holds, t.step) // this step works: its next failure is a first one again
-		}
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && t.fastSmall {
 		lk.quickFails = 0
@@ -554,18 +564,21 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		// A full-size piece went unanswered. Twice at one step, and the link
 		// goes one step down for a while. The piece goes again if it
 		// fits the lower step; if not, the sender cuts the message again.
-		if lk := p.n.link(p, t.f.Next); lk != nil {
-			lk.stumbles++
-		}
+		lk := p.n.link(p, t.f.Next)
+		down := lk != nil && p.n.lostPiece(p, lk, t.f.Next, t.step)
 		if t.stepTries++; t.stepTries >= 2 {
 			t.stepTries = 0
-			if lk := p.n.link(p, t.f.Next); lk != nil && p.n.stepDown(p, lk, t.f.Next, t.step) == 0 {
-				if t.done != nil {
-					t.done(false)
-				}
-				p.kick()
-				return
+			if lk != nil && !down {
+				p.n.stepDown(p, lk, t.f.Next, t.step)
+				down = true
 			}
+		}
+		if down && p.n.rung(p, t.f.Next) == 0 {
+			if t.done != nil {
+				t.done(false)
+			}
+			p.kick()
+			return
 		}
 		p.enqueue(t)
 		return
@@ -750,14 +763,53 @@ func (n *Node) LevelChanged() {
 	}
 }
 
-// stepDown notes that full-size pieces at a speed step are not arriving: the
-// link goes to the step below, or the sturdy way if it was the lowest, and
-// the failed step is left alone for 20 seconds. A long message that then
-// goes through clean takes the link up a step again, so a step that failed
-// is soon tried once more; if it fails again it is left for twice as long,
-// up to five minutes. It gives the step now in use.
+// table is the speed step the modem's table gives for the far station's
+// report. The report wanders a decibel or so from frame to frame, and near a
+// step's threshold that would move the link up and down with it, so the
+// figure used only follows the report once it has moved 2 dB.
+func table(r Rated, lk *Link) int {
+	if d := lk.theirAvg - lk.basis; !lk.based || d >= 2 || d <= -2 {
+		lk.basis, lk.based = lk.theirAvg, true
+	}
+	return r.Rate(lk.basis)
+}
+
+// lostPiece notes that a full-size piece at a speed step did not arrive, and
+// says whether the link stepped down for it. Each step keeps a running share
+// of pieces lost (a tenth of the weight on the newest piece). A link that has
+// climbed above the step its modem's table gives drops back at the first
+// loss: it was there on trial. At or below the table one loss may be bad
+// luck, and it drops when the share lost passes 15 in 100, which two losses
+// within seven pieces do.
+func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
+	lk.stumbles++
+	lk.cleanRun = 0
+	if lk.loss == nil {
+		lk.loss = map[int]float64{}
+	}
+	lk.loss[step] = lk.loss[step]*0.9 + 0.1
+	r, ok := p.m.(Rated)
+	if !ok || step < 1 || n.rung(p, to) < step {
+		return false // already below it
+	}
+	if step > table(r, lk) || lk.loss[step] > 0.15 {
+		n.stepDown(p, lk, to, step)
+		return true
+	}
+	return false
+}
+
+// stepDown takes the link to the step below, or the sturdy way if it was the
+// lowest, and leaves the failed step alone for 20 seconds. The link climbs
+// back by clean messages, so a step that failed is tried once more before
+// long; each time it fails again it is left twice as long, up to five
+// minutes, and each clean message at it halves that again. It gives the
+// step now in use.
 func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	now := n.L.Now()
+	if now.Before(lk.bans[step]) {
+		return n.rung(p, to) // already left alone
+	}
 	hold := 20 * time.Second
 	if h := lk.holds[step]; h > 0 {
 		hold = min(2*h, 5*time.Minute)
@@ -766,17 +818,21 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 		lk.holds, lk.bans = map[int]time.Duration{}, map[int]time.Time{}
 	}
 	lk.holds[step] = hold
-	lk.stumbles++
+	lk.cleanRun = 0
+	lk.grace = 2
 	if r, ok := p.m.(Rated); ok {
-		lk.boost = step - 1 - r.Rate(lk.theirAvg)
+		// Above the table's step the link gives up its climb to here. At or
+		// below it the table still stands: when the failed step's time is
+		// up the link goes straight back, with no climbing to do.
+		lk.boost = max(0, step-1-table(r, lk))
 	}
+	lk.bans[step] = now.Add(hold)
 	if step <= 1 {
 		lk.NoFast = now.Add(hold)
 		n.logf("Fast data to %s is failing, using the sturdy mode for %d seconds", to, int(hold.Seconds()))
 		return 0
 	}
-	lk.bans[step] = now.Add(hold)
-	n.logf("Speed step %d to %s is failing, one step down for %d seconds", step, to, int(hold.Seconds()))
+	n.logf("Speed step %d to %s is losing pieces, one step down for %d seconds", step, to, int(hold.Seconds()))
 	return step - 1
 }
 
@@ -786,18 +842,40 @@ const climbSlack = 6
 
 // stepUp is called when a long message has been taken whole by a neighbour
 // with no piece lost on the way: the next one is tried a step faster.
-func (n *Node) stepUp(p *port, lk *Link, to Addr) {
+// cleanNeeded is how many long messages in a row must go through with no
+// piece lost before the next is tried a step faster. One was too eager on
+// the air (31 Dec 2026): a link at the edge of a step lost a piece in three
+// messages of seven, and a lost piece of 6,000 bytes costs 25 seconds.
+const cleanNeeded = 3
+
+// cleanMessage is called when a long message of so many pieces has been
+// taken whole by a neighbour with no piece lost on the way.
+func (n *Node) cleanMessage(p *port, lk *Link, to Addr, pieces int) {
 	r, ok := p.m.(Rated)
 	if !ok || lk == nil {
 		return
 	}
-	table := r.Rate(lk.theirAvg)
 	now := n.rung(p, to)
+	for i := 0; i < pieces && lk.loss != nil; i++ {
+		lk.loss[now] *= 0.9
+	}
+	if h := lk.holds[now] / 2; h >= 20*time.Second {
+		lk.holds[now] = h
+	} else {
+		delete(lk.holds, now)
+	}
+	if lk.cleanStep != now {
+		lk.cleanStep, lk.cleanRun = now, 0
+	}
+	if lk.cleanRun++; lk.cleanRun < cleanNeeded {
+		return
+	}
+	table := table(r, lk)
 	if now != max(0, min(r.Steps(), table+lk.boost)) || now >= r.Steps() {
 		return // held down by a step that failed lately, or at the top
 	}
 	if lk.theirAvg < r.Need(now+1)-climbSlack {
 		return // the far station hears too little for the next step to be worth a try
 	}
-	lk.boost = now + 1 - table
+	lk.boost, lk.cleanRun = now+1-table, 0
 }
