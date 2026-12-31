@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -537,6 +538,32 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 	}()
 }
 
+func (k *Link) recPath() string { return filepath.Join(filepath.Dir(k.bin), "receive-audio.wav") }
+
+// Record has the built-in modem write the last 40 seconds of receive audio,
+// as it came from the sound card, to a WAV file, and gives the file's path.
+// It is for finding out why frames fail on a real radio. Nothing is sent.
+func (k *Link) Record() (string, error) {
+	k.mu.Lock()
+	up := k.ok && k.cfg.Kind == "builtin" && k.bin != ""
+	k.mu.Unlock()
+	if !up {
+		return "", errors.New("The built-in modem is not running.")
+	}
+	path := k.recPath()
+	os.Remove(path)
+	if err := os.WriteFile(path+".ask", nil, 0o600); err != nil {
+		return "", err
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if st, err := os.Stat(path); err == nil && st.Size() > 44 {
+			return path, nil
+		}
+	}
+	os.Remove(path + ".ask")
+	return "", errors.New("The modem did not write a recording.")
+}
+
 // Stop ends the link and the modem it started.
 func (k *Link) Stop() {
 	k.mu.Lock()
@@ -587,8 +614,9 @@ func (k *Link) once(onUp func()) error {
 		var out io.ReadCloser
 		cmd, err := exe.Start(k.bin, func(p string) *exec.Cmd {
 			cmd := exec.Command(p, k.args(kp, cp)...)
+			cmd.Env = append(os.Environ(), "MESHMAIL_REC="+k.recPath()) // see modem/wide_apply.py
 			if k.cfg.Wide6 {
-				cmd.Env = append(os.Environ(), "MESHMAIL_WIDE=1") // see modem/build.sh
+				cmd.Env = append(cmd.Env, "MESHMAIL_WIDE=1") // see modem/build.sh
 			}
 			hide(cmd)
 			out, _ = cmd.StdoutPipe()

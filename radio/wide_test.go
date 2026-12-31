@@ -51,6 +51,10 @@ func TestWideSteps(t *testing.T) {
 				t.Setenv("FAST_AT", "15")
 			}
 			w := airtest.New(t, c.noise)
+			// TEST_DRIFT sets the wire's clock difference in parts per million. Beware: the
+			// wire resamples by straight-line interpolation, which itself damages audio above
+			// about 4 kHz, so wide frames fail with it whatever the modem does. It misled once.
+			fmt.Sscanf(os.Getenv("TEST_DRIFT"), "%f", &w.Drift)
 			a := newStation(t, w, "QK1AAA", bin)
 			b := newStation(t, w, "QK2BBB-1", bin)
 			stop := make(chan struct{})
@@ -178,4 +182,28 @@ func wideTestNoise() float64 {
 	n := 2800.0
 	fmt.Sscanf(os.Getenv("WIDE_NOISE"), "%f", &n)
 	return n
+}
+
+// TestRecord has the modem write its receive audio to a file.
+func TestRecord(t *testing.T) {
+	if !HasBuiltin() {
+		t.Skip("no modem73 for this computer in this build; run modem/build.sh")
+	}
+	bin, err := Unpack(t.TempDir())
+	if err != nil || bin == "" {
+		t.Fatal(err)
+	}
+	w := airtest.New(t, 150)
+	a := newStation(t, w, "QK1AAA", bin)
+	waitFor(t, "modem start", 30*time.Second, func() bool { _, ok := a.link.Status(); return ok })
+	time.Sleep(3 * time.Second)
+	path, err := a.link.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) < 44+48000 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
+		t.Fatalf("not a recording: %d bytes, %v", len(b), err)
+	}
+	t.Logf("recording of %.1f s written", float64(len(b)-44)/96000)
 }
