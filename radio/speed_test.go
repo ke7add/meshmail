@@ -132,7 +132,7 @@ func TestSpeedSteps(t *testing.T) {
 						m = "8PSK"
 					}
 					seen[m] = true
-					sent = append(sent, size+" "+m)
+					sent = append(sent, size+" "+m+" "+f[3]+"s")
 				}
 			}
 			allMu.Unlock()

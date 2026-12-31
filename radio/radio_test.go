@@ -88,6 +88,13 @@ func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station
 	if w := os.Getenv("TEST_WIDE6"); w == "all" || w == "notlast" && !strings.HasSuffix(call, "-1") {
 		rc.Wide6 = true
 	}
+	// TEST_STEP6 holds the wide layout to its step 1 or 2, as a weaker signal would.
+	switch os.Getenv("TEST_STEP6") {
+	case "1":
+		wideNeeds = []float64{0, 99, 99}
+	case "2":
+		wideNeeds = []float64{0, 0, 99}
+	}
 	rc.Center, _ = strconv.Atoi(os.Getenv("TEST_CENTER")) // where the signal sits in the audio
 	if d, _ := strconv.Atoi(os.Getenv("TEST_TXDELAY")); d > 0 {
 		rc.TxDelay = d

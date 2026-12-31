@@ -40,7 +40,7 @@ type Config struct {
 	VoxLead int    `json:"voxLead"` // VOX only: ms of tone before a frame, 50 to 2000; 0 means the usual 550
 	VoxTail int    `json:"voxTail"` // VOX only: ms of tone after a frame, 50 to 2000; 0 means the usual 500
 	Wide6   bool   `json:"wide6"`   // this radio's connection passes audio up to 6.3 kHz, so the wide layout may be used
-	Center  int    `json:"center"`  // Hz, the middle of the 2.4 kHz signal; 0 means the usual 1500. Both stations must agree
+	Center  int    `json:"center"`  // Hz, the middle of the 2.4 kHz signal; 0 means the usual 2400 (1500 before 0.3.17). Every station must agree
 	Sense   bool   `json:"sense"`   // hold off while the receiver's audio shows anything on the channel
 	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 20
 
@@ -179,23 +179,59 @@ func pick(n int, fast bool) mode {
 	return modeSureL
 }
 
-// modeWide is 64-QAM 2/3 in the wide layout: the same 2,728 bytes as the
-// fastest standard frame in about 1.5 s instead of 3.6 s, over 300 to 6300 Hz
-// of audio. 0x1000 added to the mode number asks Meshmail's build of modem73
-// for the wide layout. It needs about 4 dB more signal than the same mode in
-// the standard layout, since the same power is spread over 2.5 times the width.
-var modeWide = mode{name: "QAM64 2/3 wide", oper: 0x1000 | 4<<4 | 1<<1 | 1, room: 2728, fixed: 1500 * time.Millisecond}
+// DefaultCenter is where the standard signal sits in the audio unless set.
+const DefaultCenter = 2400
 
-// Wide6 says whether the wide layout may be used to a station that reports
-// hearing this one at snr dB. Never, unless the owner has said this radio's
-// audio connection is wide enough.
-func (k *Link) Wide6(snr float64) bool {
-	return k.cfg.Wide6 && k.cfg.Kind == "builtin" && snr >= k.cfg.fastAt()+4
+func (c Config) center() int {
+	if c.Center == 0 {
+		return DefaultCenter
+	}
+	return c.Center
 }
 
-// Send6 is Send in the wide layout.
-func (k *Link) Send6(data []byte, done func()) {
-	k.six = true
+// The wide layout's steps, sturdiest first. Each carries the same 2,728 bytes
+// as the fastest standard frame, over 300 to 6300 Hz of audio, in less time:
+// the standard frame takes about 3.6 s. 0x1000 added to the mode number asks
+// Meshmail's build of modem73 for the wide layout, and 0x80 for a frame of
+// double length, which only the wide layout has.
+//
+// On the air (two Kenwood TK-790H, 30 Dec 2026) wide frames measured about
+// 17.5 dB where standard ones measured 26, and 64-QAM failed every time at
+// that. So each step asks for more than its author's cable tests found
+// (about 7, 10 and 15 dB).
+var wideModes = []mode{
+	{name: "8PSK 2/3 long wide", oper: 0x1000 | 0x80 | 2<<4 | 1<<1 | 1, room: 2728, fixed: wideTime(44)},
+	{name: "QAM16 2/3 long wide", oper: 0x1000 | 0x80 | 3<<4 | 1<<1 | 1, room: 2728, fixed: wideTime(32)},
+	{name: "QAM64 2/3 wide", oper: 0x1000 | 4<<4 | 1<<1 | 1, room: 2728, fixed: wideTime(22)},
+}
+
+// What a station must measure on our wide frames for each step.
+var wideNeeds = []float64{9.5, 13.5, 21}
+
+// wideTime is how long a wide frame of so many data symbols lasts.
+func wideTime(symbols int) time.Duration {
+	return wideLead + time.Duration(symbols)*wideSymbol
+}
+
+// Wide6 says whether the owner has switched the wide layout on: this radio's
+// audio connection must pass up to 6.3 kHz.
+func (k *Link) Wide6() bool { return k.cfg.Wide6 && k.cfg.Kind == "builtin" }
+
+// Step6 gives the wide step, 1 to 3, for a station that measures our wide
+// frames at snr dB, or 0 if even the sturdiest would not get through.
+func (k *Link) Step6(snr float64) int {
+	step := 0
+	for i, need := range wideNeeds {
+		if snr >= need {
+			step = i + 1
+		}
+	}
+	return step
+}
+
+// Send6 is Send in the wide layout, at a step from 1.
+func (k *Link) Send6(data []byte, step int, done func()) {
+	k.six = max(1, min(step, len(wideModes)))
 	k.Send(data, true, done)
 }
 
@@ -274,6 +310,9 @@ func (k *Link) Largest() int {
 const (
 	symbolTime = 146 * time.Millisecond
 	leadTime   = 680 * time.Millisecond
+	// The wide layout's symbols are shorter. Measured from the modem's own count of samples.
+	wideSymbol = 56667 * time.Microsecond
+	wideLead   = 227 * time.Millisecond
 )
 
 func (m mode) airtime(txDelay time.Duration) time.Duration {
@@ -319,7 +358,7 @@ type Link struct {
 	stuck     bool      // over for so long that it must be an open squelch, not a signal
 
 	// touched only on the loop
-	six     bool // the frame being handed to Send goes in the wide layout
+	six     int // the frame being handed to Send goes in the wide layout, at this step
 	rx      func(core.Rx)
 	sending bool
 	n       int
@@ -330,6 +369,7 @@ type rxInfo struct {
 	snr  float64
 	oper int
 	ofdm bool
+	six  bool // in the wide layout
 }
 
 // New prepares a link. bin is the unpacked modem73 program, or "" for kind "kiss".
@@ -468,11 +508,14 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 		k.l.After(time.Second, finish)
 		return
 	}
-	six := k.six && len(data) <= modeWide.room
-	k.six = false
+	six := k.six
+	k.six = 0
+	if six > 0 && len(data) > wideModes[six-1].room {
+		six = 0
+	}
 	air := k.Airtime(len(data), wide)
-	if six {
-		air = modeWide.airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
+	if six > 0 {
+		air = wideModes[six-1].airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
 	}
 	if ctl == nil {
 		kiss.SetWriteDeadline(time.Now().Add(3 * time.Second))
@@ -481,8 +524,8 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 		return
 	}
 	m := pick(len(data), wide)
-	if six {
-		m = modeWide
+	if six > 0 {
+		m = wideModes[six-1]
 	}
 	buf := append([]byte(nil), data...)
 	go func() {
@@ -623,7 +666,7 @@ func (k *Link) once(onUp func()) error {
 			}
 			k.mu.Unlock()
 			if fresh {
-				rx.SNR, rx.Wide = h.snr, h.ofdm && fastMode(h.oper)
+				rx.SNR, rx.Wide, rx.Six = h.snr, h.ofdm && fastMode(h.oper), h.six
 				break
 			}
 			if time.Now().After(end) {
@@ -681,9 +724,11 @@ func (k *Link) args(kissPort, ctlPort int) []string {
 		"--control-port", strconv.Itoa(ctlPort), "--control-bind", "127.0.0.1",
 		"-m", "QPSK", "-r", "1/2", "--short", "--no-frag", "--no-csma", "--no-probe-reply",
 		"--tx-delay", strconv.Itoa(c.TxDelay), "--tx-level", strconv.Itoa(c.TxLevel)}
-	if c.Center != 0 && c.Center != 1500 {
-		// A trial setting: where in the audio the signal sits. See modem/build.sh.
-		a = append(a, "--freq", strconv.Itoa(c.Center))
+	// Where in the audio the signal sits. See modem/build.sh. From 0.3.17 the
+	// usual place is 2400 Hz: on the first two radios tried, audio around
+	// 1500 Hz came through 6 dB weaker one way than audio around 2400.
+	if ctr := c.center(); ctr != 1500 {
+		a = append(a, "--freq", strconv.Itoa(ctr))
 	}
 	if call := modemCall(c.Call); call != "" {
 		a = append(a, "-c", call)
@@ -858,6 +903,9 @@ func (c *control) read() {
 		if ev, _ := m["event"].(string); ev != "" {
 			if ev == "rx_frame" {
 				h := rxInfo{at: time.Now(), ofdm: m["modem"] == "ofdm"}
+				if name, _ := m["mode"].(string); strings.HasSuffix(name, " wide") {
+					h.six = true // see modem/wide_apply.py
+				}
 				h.snr, _ = m["snr"].(float64)
 				if o, ok := m["oper_mode"].(float64); ok {
 					h.oper = int(o)
