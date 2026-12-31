@@ -39,9 +39,9 @@ func TestSpeedSteps(t *testing.T) {
 		modem  string // a mode the sender's modem must have used
 		logged string // and a line in the sender's log, if any
 	}{
-		{"strong link", 150, 0, 2, "QAM64", ""},
-		{"middling link", 2100, 0, 1, "8PSK", ""},
-		{"middling link where long transmissions fail", 2100, 2600 * time.Millisecond, 0, "8PSK", "Fast data to"},
+		{"strong link", 150, 0, 12, "faster", ""},
+		{"middling link", 2100, 0, 3, "faster", ""},
+		{"middling link where long transmissions fail", 2100, 2000 * time.Millisecond, 0, "faster", "Fast data to"},
 		{"weak link", 8400, 0, 0, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -121,15 +121,11 @@ func TestSpeedSteps(t *testing.T) {
 					if len(f) < 5 || f[0] != "TX:" {
 						continue
 					}
-					secs, _ := strconv.ParseFloat(f[3], 64)
+					_ = f[3]
 					size := strings.Fields(l)[1]
 					m := "QPSK"
-					if n, _ := strconv.Atoi(size); n > modeSureL.room {
-						m = "QAM64" // only the fastest step has frames this big
-					} else if n > modeSure.room && secs < 2.6 {
-						m = "QAM64"
-					} else if n > modeSure.room {
-						m = "8PSK"
+					if n, _ := strconv.Atoi(size); n > modeSure.room {
+						m = "faster" // any frame bigger than the sturdy mode's goes at a speed step
 					}
 					seen[m] = true
 					sent = append(sent, size+" "+m+" "+f[3]+"s")
@@ -163,7 +159,7 @@ func TestSpeedSteps(t *testing.T) {
 			if c.modem != "" && !seen[c.modem] {
 				t.Errorf("%s was never used", c.modem)
 			}
-			if c.rate == 0 && c.maxTx == 0 && (seen["QAM64"] || seen["8PSK"]) {
+			if c.rate == 0 && c.maxTx == 0 && seen["faster"] {
 				t.Errorf("a fast mode was used on a weak link: %v", seen)
 			}
 			if c.logged != "" && !strings.Contains(strings.Join(logs, "\n"), c.logged) {

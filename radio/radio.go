@@ -247,17 +247,131 @@ func (k *Link) Quick() int {
 	return modeFastS.room
 }
 
-// Frame is the largest frame for a speed step: one piece of mail is cut to
-// fill it. Fewer, larger pieces matter more than the mode's own speed,
-// because every piece costs an acknowledgement and two changes of direction.
-func (k *Link) Frame(step int) int {
-	switch {
-	case k.cfg.Kind != "builtin" || step <= 0:
-		return k.Largest()
-	case step == 1:
-		return modeSureL.room
+// A rung is one speed step for full-size pieces of mail: a mode, and how much
+// above the "fastest step" setting the far station must report hearing us
+// before it is used. Step 0 is the sturdy way and is not in the table.
+//
+// The table is every mode of modem73 that is not beaten by another, that is,
+// none carries more per second for less signal. What each needs comes from a
+// test of all 28 modes (30 Dec 2026: frames through noise with the two sound
+// cards 100 ppm apart, the weakest signal with every frame intact), taken
+// relative to 64-QAM 2/3, the step the setting has always named: on the air
+// that step has needed about 6 dB more than the test's 13.5, and the others
+// are assumed to need the same 6 dB more than their own test figure.
+type rung struct {
+	m    mode
+	over float64 // dB above the setting; 8PSK 2/3 is a fixed 14 dB instead
+}
+
+var rungs = []rung{
+	{mode{"8PSK 2/3", 2<<4 | 1<<1 | 1, 1363, 22, 0}, 0},       // 1: 3,060 bit/s
+	{mode{"QAM16 2/3", 3<<4 | 1<<1 | 1, 1360, 16, 0}, -4.2},   // 2: 3,980
+	{mode{"QAM64 1/2", 4<<4 | 0<<1 | 1, 2040, 22, 0}, -2.8},   // 3: 4,590
+	{mode{"QAM16 5/6", 3<<4 | 3<<1 | 1, 1696, 16, 0}, -1.4},   // 4: 4,960
+	{mode{"QAM64 2/3", 4<<4 | 1<<1 | 1, 2728, 22, 0}, 0},      // 5: 6,140, the fastest step before 0.3.19
+	{mode{"QAM64 3/4", 4<<4 | 2<<1 | 1, 3064, 22, 0}, 1.3},    // 6: 6,900
+	{mode{"QAM64 5/6", 4<<4 | 3<<1 | 1, 3400, 22, 0}, 3.8},    // 7: 7,650
+	{mode{"QAM256 2/3", 5<<4 | 1<<1 | 1, 2728, 16, 0}, 5.2},   // 8: 7,980
+	{mode{"QAM256 3/4", 5<<4 | 2<<1 | 1, 3064, 16, 0}, 7.7},   // 9: 8,970
+	{mode{"QAM1024 2/3", 6<<4 | 1<<1 | 1, 5464, 26, 0}, 9},    // 10: 10,660
+	{mode{"QAM1024 3/4", 6<<4 | 2<<1 | 1, 6136, 26, 0}, 11.7}, // 11: 11,970
+	{mode{"QAM1024 5/6", 6<<4 | 3<<1 | 1, 6808, 26, 0}, 14.3}, // 12: 13,280
+}
+
+// fastStep is the step the "fastest step" setting names.
+const fastStep = 5
+
+// Short frames for the last piece of a message, which is seldom full: half
+// the load in less time. Each may be used from the step whose mode it shares.
+var shorts = []struct {
+	m    mode
+	from int
+}{
+	{modeFast, fastStep},
+	{mode{"QAM256 2/3 short", 5<<4 | 1<<1, 1360, 8, 0}, 8},
+}
+
+// needs gives, for each step from 1, the signal the far station must report.
+// They rise by at least half a decibel a step whatever the setting.
+func (c Config) needs() []float64 {
+	out := make([]float64, len(rungs))
+	for i, r := range rungs {
+		out[i] = c.fastAt() + r.over
+		if i == 0 {
+			out[i] = 14
+		} else if out[i] < out[i-1]+0.5 {
+			out[i] = out[i-1] + 0.5
+		}
 	}
-	return modeFastN.room
+	return out
+}
+
+// Steps is how many speed steps there are above the sturdy way.
+func (k *Link) Steps() int {
+	if k.cfg.Kind != "builtin" {
+		return 0
+	}
+	return len(rungs)
+}
+
+// FastStep is the step that small frames' quick modes and the wide layout wait for.
+func (k *Link) FastStep() int { return fastStep }
+
+// StepName is a step's mode, for the screen.
+func (k *Link) StepName(step int) string {
+	if step < 1 || step > k.Steps() {
+		return modeSure.name
+	}
+	return rungs[step-1].m.name
+}
+
+// Frame is the size of frame to cut mail into at a speed step. Fewer, larger
+// pieces matter as much as the mode's own speed, because every exchange
+// costs two changes of direction.
+func (k *Link) Frame(step int) int {
+	if step < 1 || step > k.Steps() {
+		return k.Largest()
+	}
+	return rungs[step-1].m.room
+}
+
+// Room is the largest frame that can go at a step or below it: a piece cut
+// for a step is still sent after the link has moved to another, if it fits.
+func (k *Link) Room(step int) int {
+	room := k.Largest()
+	for i := 0; i < step && i < k.Steps(); i++ {
+		room = max(room, rungs[i].m.room)
+	}
+	return room
+}
+
+// stepMode chooses the mode for a full-size piece at a step: of the modes
+// allowed at that step that hold it, the one soonest off the air.
+func stepMode(n, step int) (mode, bool) {
+	var best mode
+	found := false
+	try := func(m mode) {
+		if n <= m.room && (!found || m.airtime(0) < best.airtime(0)) {
+			best, found = m, true
+		}
+	}
+	for i := 0; i < step && i < len(rungs); i++ {
+		try(rungs[i].m)
+	}
+	for _, s := range shorts {
+		if step >= s.from {
+			try(s.m)
+		}
+	}
+	return best, found
+}
+
+// SendStep is Send for a full-size piece of mail at a speed step from 1.
+func (k *Link) SendStep(data []byte, step int, done func()) {
+	if m, ok := stepMode(len(data), step); ok && k.cfg.Kind == "builtin" {
+		k.stepped = &m
+	}
+	k.Send(data, step >= fastStep, done)
 }
 
 // Hang is how long this station's transmitter stays on the air after the
@@ -287,13 +401,16 @@ func (k *Link) Lag() time.Duration { return 400 * time.Millisecond }
 // In software 8PSK 2/3 decodes at 7 dB and 64-QAM 2/3 does not; real radios
 // are harsher. A step that fails is given up for a while by the mesh.
 func (k *Link) Rate(snr float64) int {
-	switch {
-	case k.cfg.Kind != "builtin" || snr < 14:
+	if k.cfg.Kind != "builtin" {
 		return 0
-	case snr < k.cfg.fastAt():
-		return 1
 	}
-	return 2
+	step := 0
+	for i, need := range k.cfg.needs() {
+		if snr >= need {
+			step = i + 1
+		}
+	}
+	return step
 }
 
 // Largest is the biggest frame the mesh should make for this modem. On the
@@ -359,7 +476,8 @@ type Link struct {
 	stuck     bool      // over for so long that it must be an open squelch, not a signal
 
 	// touched only on the loop
-	six     int // the frame being handed to Send goes in the wide layout, at this step
+	six     int   // the frame being handed to Send goes in the wide layout, at this step
+	stepped *mode // the frame being handed to Send goes in this mode
 	rx      func(core.Rx)
 	sending bool
 	n       int
@@ -419,7 +537,19 @@ func (k *Link) Airtime(n int, wide bool) time.Duration {
 	if k.cfg.Kind != "builtin" {
 		return 500*time.Millisecond + time.Duration(n+20)*8*time.Second/1200 // 1200 baud packet
 	}
-	d := pick(n, wide).airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
+	m := pick(n, wide)
+	if n > m.room {
+		// Bigger than the old fastest frame: one of the upper steps' frames.
+		if big, ok := stepMode(n, len(rungs)); ok {
+			m = big
+		}
+	}
+	return k.onAir(m)
+}
+
+// onAir is how long a frame in a mode holds the channel, keying included.
+func (k *Link) onAir(m mode) time.Duration {
+	d := m.airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
 	if k.cfg.PTT == "vox" {
 		d += k.cfg.voxLead() + k.cfg.voxTail() // modem73 sends a tone first and holds on after
 	}
@@ -509,12 +639,15 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 		k.l.After(time.Second, finish)
 		return
 	}
-	six := k.six
-	k.six = 0
+	six, stepped := k.six, k.stepped
+	k.six, k.stepped = 0, nil
 	if six > 0 && len(data) > wideModes[six-1].room {
 		six = 0
 	}
 	air := k.Airtime(len(data), wide)
+	if stepped != nil {
+		air = k.onAir(*stepped)
+	}
 	if six > 0 {
 		air = wideModes[six-1].airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
 	}
@@ -525,6 +658,9 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 		return
 	}
 	m := pick(len(data), wide)
+	if stepped != nil {
+		m = *stepped
+	}
 	if six > 0 {
 		m = wideModes[six-1]
 	}

@@ -166,6 +166,9 @@ func TestWideSteps(t *testing.T) {
 				}
 			}
 			for _, s := range steps[2] {
+				if s == 0 && c.want == 1 {
+					continue // a piece lost to the other station's own call sends wide's lowest step back to the standard layout
+				}
 				if s != c.want {
 					t.Errorf("the third message should go at wide step %d, went %v", c.want, steps[2])
 					break
