@@ -44,6 +44,26 @@ for d in modem73 modem73-win; do
   sed -i 's/RX_LOCKOUT_SECONDS = 1.0f/RX_LOCKOUT_SECONDS = 0.05f/' "$W/$d/kiss_tnc_impl.hh"
 done
 
+# Two more small changes, from 0.3.13.
+#
+# The key-up delay may be as short as 20 ms, not 250: a radio keyed by a line
+# is on the air in a few tens of milliseconds, and a VOX station has already
+# sent its tone.
+#
+# The status says what the modem already knows but did not report: how long
+# ago the receive audio was last over its carrier threshold, the level now,
+# and whether a keying tone is being heard. Meshmail uses these to hold off
+# during the first second of another station's transmission.
+for d in modem73 modem73-win; do
+  git -C "$W/$d" checkout -q -- kiss_tnc.cc
+  grep -q 'clamp_arg("--tx-delay", argv\[++i\], 250, 2500)' "$W/$d/kiss_tnc.cc" || { echo "the key-up limit has moved in $d" >&2; exit 1; }
+  sed -i 's/clamp_arg("--tx-delay", argv\[++i\], 250, 2500)/clamp_arg("--tx-delay", argv[++i], 20, 2500)/' "$W/$d/kiss_tnc.cc"
+  grep -q '^    bool is_transmitting() const {' "$W/$d/kiss_tnc_impl.hh" || { echo "is_transmitting has moved in $d" >&2; exit 1; }
+  sed -i 's|^    bool is_transmitting() const {|    int64_t mm_quiet_ms() const { return steady_now_ms() - last_channel_busy_ms_.load(); }\n    float mm_level_db() { return audio_ ? audio_->instant_level_db(100) : -120.0f; }\n    int64_t mm_tone_ms() const { return tone_hold_until_ms_ - steady_now_ms(); }\n&|' "$W/$d/kiss_tnc_impl.hh"
+  grep -q 'cJSON_AddBoolToObject(j, "ptt_on", tnc.is_transmitting());' "$W/$d/kiss_tnc.cc" || { echo "the status code has moved in $d" >&2; exit 1; }
+  sed -i 's|cJSON_AddBoolToObject(j, "ptt_on", tnc.is_transmitting());|&\n                cJSON_AddNumberToObject(j, "mm_quiet_ms", (double)tnc.mm_quiet_ms());\n                cJSON_AddNumberToObject(j, "mm_level_db", tnc.mm_level_db());\n                cJSON_AddNumberToObject(j, "mm_tone_ms", (double)tnc.mm_tone_ms());|' "$W/$d/kiss_tnc.cc"
+done
+
 echo "Windows..."
 make -s -C "$W/modem73-win" clean >/dev/null 2>&1 || true
 make -s -C "$W/modem73-win" -j"$(nproc)" VERSION=$VER 2>/dev/null
