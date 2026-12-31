@@ -64,6 +64,18 @@ for d in modem73 modem73-win; do
   sed -i 's|cJSON_AddBoolToObject(j, "ptt_on", tnc.is_transmitting());|&\n                cJSON_AddNumberToObject(j, "mm_quiet_ms", (double)tnc.mm_quiet_ms());\n                cJSON_AddNumberToObject(j, "mm_level_db", tnc.mm_level_db());\n                cJSON_AddNumberToObject(j, "mm_tone_ms", (double)tnc.mm_tone_ms());|' "$W/$d/kiss_tnc.cc"
 done
 
+# From 0.3.15: the centre of the signal can be moved, for trying what a
+# radio's audio path passes above 3 kHz. modem73 has the centre frequency all
+# through its code but pins it to 1500 Hz and ignores its old --freq option.
+for d in modem73 modem73-win; do
+  grep -q '^    config.center_freq = 1500;$' "$W/$d/kiss_tnc.cc" || { echo "the centre frequency line has moved in $d" >&2; exit 1; }
+  grep -q '(arg == "-f" || arg == "--freq")' "$W/$d/kiss_tnc.cc" || { echo "the --freq option has moved in $d" >&2; exit 1; }
+  sed -i 's/^    config.center_freq = 1500;$/    if (!cli_set.count("center_freq")) config.center_freq = 1500;/' "$W/$d/kiss_tnc.cc"
+  sed -i '/(arg == "-f" || arg == "--freq")/{n;s/++i;/config.center_freq = std::min(6000, std::max(1000, std::atoi(argv[++i]))); cli_set.insert("center_freq");/}' "$W/$d/kiss_tnc.cc"
+  sed -i 's/is deprecated, center frequency is fixed at 1500 Hz/sets the centre frequency (Meshmail build)/' "$W/$d/kiss_tnc.cc"
+  grep -q 'cli_set.insert("center_freq")' "$W/$d/kiss_tnc.cc" || { echo "the --freq change did not apply in $d" >&2; exit 1; }
+done
+
 echo "Windows..."
 make -s -C "$W/modem73-win" clean >/dev/null 2>&1 || true
 make -s -C "$W/modem73-win" -j"$(nproc)" VERSION=$VER 2>/dev/null
