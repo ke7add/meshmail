@@ -102,20 +102,48 @@ func (m *rxMail) size() int {
 	return 0
 }
 
-// cutAgain says whether a piece belongs to another cut than those held.
+// cutAgain says whether a piece belongs to another cut than those held. Both
+// cuts may have the same number of pieces: 30,417 bytes are five at step 12
+// and five at step 11. Then only the lengths tell. The last piece has a
+// length of its own, so where nothing else is held there may be no telling:
+// see mixed.
 func (m *rxMail) cutAgain(i, total int, b []byte) bool {
 	if len(m.parts) != total {
 		return true
 	}
+	last := m.parts[total-1]
 	if i == total-1 {
-		return m.parts[i] != nil && len(m.parts[i]) != len(b)
+		s := m.size()
+		return last != nil && len(last) != len(b) || s > 0 && (len(b) > s || m.length > 0 && i*s+len(b) != m.length)
 	}
 	for _, p := range m.parts[:total-1] {
 		if p != nil {
 			return len(p) != len(b)
 		}
 	}
-	return false
+	return last != nil && (len(last) > len(b) || m.length > 0 && (total-1)*len(b)+len(last) != m.length)
+}
+
+// fits says whether the pieces make up the message they are to be.
+func fits(id MailID, blob []byte) bool {
+	r := reader{b: blob}
+	for k := int(r.u8()); k > 0 && !r.bad; k-- {
+		r.addr()
+	}
+	m, err := DecodeMail(r.b)
+	return !r.bad && err == nil && m.ID == id
+}
+
+// mixed drops what may come from another cut when all the pieces are there
+// and are not the message. All but the last have one length and so are of one
+// cut: the last goes first, and everything if that did not help.
+func (m *rxMail) mixed() {
+	m.bad++
+	m.buf, m.has, m.length = nil, nil, 0
+	if m.bad > 1 {
+		clear(m.parts)
+	}
+	m.parts[len(m.parts)-1] = nil
 }
 
 // recut keeps what the held pieces bring and makes room for the new ones.

@@ -407,3 +407,58 @@ func TestCutAgain(t *testing.T) {
 		}
 	}
 }
+
+// TestSameCount: a message that is cut again into as many pieces as before,
+// as 30,000 characters are at steps 12 and 11. On the air on 31 December
+// 2026 0.3.22 put pieces of both cuts together and refused the message as
+// damaged. Every choice of pieces lost from the first cut is tried.
+func TestSameCount(t *testing.T) {
+	refused, same := 0, 0
+	for from := 0; from < 2; from++ {
+		for lost := 1; lost < 32; lost++ {
+			p := newPair(t, int64(lost), 34) // strong enough for step 12
+			p.on(0)
+			p.on(1)
+			p.until(5*time.Minute, func() bool { return p.knows(0) && p.knows(1) })
+			p.run(4 * time.Minute)
+			sizes := map[int]int{} // piece sizes seen, and into how many
+			first := 0
+			p.lose = func(by int, f *core.Frame, size int) bool {
+				if f.Type != core.TData || by != from {
+					return false
+				}
+				i, total := int(f.Payload[8]), int(f.Payload[9])
+				if i < total-1 {
+					sizes[len(f.Payload)] = total
+					if first == 0 {
+						first = len(f.Payload)
+					}
+				}
+				return len(sizes) < 2 && lost&(1<<i) != 0
+			}
+			p.mail(from, 30000)
+			if len(sizes) > 1 {
+				n := map[int]bool{}
+				for _, v := range sizes {
+					n[v] = true
+				}
+				if len(n) == 1 {
+					same++
+				}
+			}
+			for _, x := range p.log {
+				if x.f.Type == core.TStatus && x.f.Payload[8] == 4 {
+					refused++
+					break
+				}
+			}
+			if to := p.st[1-from]; len(to.List(core.Inbox)) != 1 || len(to.List(core.Inbox)[0].Mail.Body) != 30000 {
+				t.Errorf("sender %d, lost %05b: the message did not arrive whole", from, lost)
+			}
+		}
+	}
+	t.Logf("62 messages, %d cut again into as many pieces, %d refused as damaged", same, refused)
+	if refused > 0 || same == 0 {
+		t.Errorf("refused %d, cut again into as many pieces %d", refused, same)
+	}
+}

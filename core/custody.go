@@ -757,6 +757,7 @@ type rxMail struct {
 	has    spans
 	fresh  bool // cut again, and the sender not told yet what that leaves missing
 	length int  // of the whole, once its last piece has been heard
+	bad    int  // times that all pieces were there and did not fit together
 }
 
 func (n *Node) onData(f *Frame) {
@@ -780,6 +781,9 @@ func (n *Node) onData(f *Frame) {
 	m := n.rxs[k]
 	if m != nil && m.cutAgain(i, total, r.b) {
 		m.recut(total)
+		if i == total-1 {
+			m.length = 0 // what it was reckoned from does not fit this piece
+		}
 	}
 	if m == nil {
 		if len(n.rxs) > 100 {
@@ -824,6 +828,12 @@ func (n *Node) onData(f *Frame) {
 			}
 		}
 		m.timer = n.after(d, func() { n.askWhenFree(k, m, 0) })
+		return
+	}
+	if total > 1 && m.bad < 2 && !fits(id, blob) {
+		m.mixed()
+		m.timer = n.after(25*time.Second, func() { n.askWhenFree(k, m, 0) })
+		n.askMissing(k, m)
 		return
 	}
 	delete(n.rxs, k)
