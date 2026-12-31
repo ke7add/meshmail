@@ -39,6 +39,7 @@ type Config struct {
 	TxDelay int    `json:"txDelay"` // ms between keying and data, 250 to 2500
 	VoxLead int    `json:"voxLead"` // VOX only: ms of tone before a frame, 50 to 2000; 0 means the usual 550
 	VoxTail int    `json:"voxTail"` // VOX only: ms of tone after a frame, 50 to 2000; 0 means the usual 500
+	Wide6   bool   `json:"wide6"`   // this radio's connection passes audio up to 6.3 kHz, so the wide layout may be used
 	Center  int    `json:"center"`  // Hz, the middle of the 2.4 kHz signal; 0 means the usual 1500. Both stations must agree
 	Sense   bool   `json:"sense"`   // hold off while the receiver's audio shows anything on the channel
 	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 20
@@ -144,21 +145,22 @@ func (c *Config) Check() error {
 // mode at once, so the sender is free to choose per frame.
 type mode struct {
 	name    string
-	oper    int // modem73's operating mode number
-	room    int // largest frame it carries, in bytes
-	symbols int // OFDM symbols of data
+	oper    int           // modem73's operating mode number
+	room    int           // largest frame it carries, in bytes
+	symbols int           // OFDM symbols of data
+	fixed   time.Duration // for the wide layout: the whole frame's length, lead-in included
 }
 
 // The ladder. Short control frames always use the sturdiest mode. Mail uses
 // a sturdy mode unless the mesh has measured a strong signal ("wide" in the
 // mesh's words), when it uses a faster one.
 var (
-	modeSmall = mode{"QPSK 1/2 short", 1 << 4, 126, 4}
-	modeSure  = mode{"QPSK 1/2", 1<<4 | 1, 510, 16}
-	modeSureL = mode{"8PSK 2/3", 2<<4 | 1<<1 | 1, 1363, 22}
-	modeFastS = mode{"QAM16 2/3 short", 3<<4 | 1<<1, 339, 4}
-	modeFast  = mode{"QAM64 2/3 short", 4<<4 | 1<<1, 1363, 11}
-	modeFastN = mode{"QAM64 2/3", 4<<4 | 1<<1 | 1, 2728, 22}
+	modeSmall = mode{"QPSK 1/2 short", 1 << 4, 126, 4, 0}
+	modeSure  = mode{"QPSK 1/2", 1<<4 | 1, 510, 16, 0}
+	modeSureL = mode{"8PSK 2/3", 2<<4 | 1<<1 | 1, 1363, 22, 0}
+	modeFastS = mode{"QAM16 2/3 short", 3<<4 | 1<<1, 339, 4, 0}
+	modeFast  = mode{"QAM64 2/3 short", 4<<4 | 1<<1, 1363, 11, 0}
+	modeFastN = mode{"QAM64 2/3", 4<<4 | 1<<1 | 1, 2728, 22, 0}
 )
 
 func pick(n int, fast bool) mode {
@@ -175,6 +177,26 @@ func pick(n int, fast bool) mode {
 		return modeSure
 	}
 	return modeSureL
+}
+
+// modeWide is 64-QAM 2/3 in the wide layout: the same 2,728 bytes as the
+// fastest standard frame in about 1.5 s instead of 3.6 s, over 300 to 6300 Hz
+// of audio. 0x1000 added to the mode number asks Meshmail's build of modem73
+// for the wide layout. It needs about 4 dB more signal than the same mode in
+// the standard layout, since the same power is spread over 2.5 times the width.
+var modeWide = mode{name: "QAM64 2/3 wide", oper: 0x1000 | 4<<4 | 1<<1 | 1, room: 2728, fixed: 1500 * time.Millisecond}
+
+// Wide6 says whether the wide layout may be used to a station that reports
+// hearing this one at snr dB. Never, unless the owner has said this radio's
+// audio connection is wide enough.
+func (k *Link) Wide6(snr float64) bool {
+	return k.cfg.Wide6 && k.cfg.Kind == "builtin" && snr >= k.cfg.fastAt()+4
+}
+
+// Send6 is Send in the wide layout.
+func (k *Link) Send6(data []byte, done func()) {
+	k.six = true
+	k.Send(data, true, done)
 }
 
 // Quick is the largest frame that goes in the short 16-QAM mode: 339 bytes
@@ -255,6 +277,9 @@ const (
 )
 
 func (m mode) airtime(txDelay time.Duration) time.Duration {
+	if m.fixed > 0 {
+		return txDelay + m.fixed
+	}
 	return txDelay + leadTime + time.Duration(m.symbols)*symbolTime
 }
 
@@ -294,6 +319,7 @@ type Link struct {
 	stuck     bool      // over for so long that it must be an open squelch, not a signal
 
 	// touched only on the loop
+	six     bool // the frame being handed to Send goes in the wide layout
 	rx      func(core.Rx)
 	sending bool
 	n       int
@@ -442,7 +468,12 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 		k.l.After(time.Second, finish)
 		return
 	}
+	six := k.six && len(data) <= modeWide.room
+	k.six = false
 	air := k.Airtime(len(data), wide)
+	if six {
+		air = modeWide.airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
+	}
 	if ctl == nil {
 		kiss.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		kiss.Write(kissFrame(data))
@@ -450,6 +481,9 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 		return
 	}
 	m := pick(len(data), wide)
+	if six {
+		m = modeWide
+	}
 	buf := append([]byte(nil), data...)
 	go func() {
 		ok := ctl.tx(buf, m.oper) && ctl.waitSent(air+12*time.Second)
@@ -510,6 +544,9 @@ func (k *Link) once(onUp func()) error {
 		var out io.ReadCloser
 		cmd, err := exe.Start(k.bin, func(p string) *exec.Cmd {
 			cmd := exec.Command(p, k.args(kp, cp)...)
+			if k.cfg.Wide6 {
+				cmd.Env = append(os.Environ(), "MESHMAIL_WIDE=1") // see modem/build.sh
+			}
 			hide(cmd)
 			out, _ = cmd.StdoutPipe()
 			cmd.Stderr = cmd.Stdout
