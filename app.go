@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"meshmail/aprs"
 	"meshmail/core"
 	"meshmail/radio"
 	"meshmail/sim"
@@ -38,6 +39,7 @@ type Settings struct {
 	AutoUpdate bool            `json:"autoUpdate"`
 	UpdateURL  string          `json:"updateUrl"` // empty means the built-in address
 	Radio      radio.Config    `json:"radio"`     // for mode radio
+	APRS       aprsSettings    `json:"aprs"`
 }
 
 type practiceStation struct {
@@ -59,6 +61,7 @@ type engine struct {
 	guest    *sim.Guest
 	link     *radio.Link // a real modem, in mode radio
 	stations []*practiceStation
+	gate     *aprs.Gate // to the internet, when the owner has switched it on
 }
 
 type App struct {
@@ -73,7 +76,7 @@ type App struct {
 }
 
 func OpenApp(dir string) (*App, error) {
-	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}}}
+	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}, APRS: aprsDefaults}}
 	for _, s := range sim.Practice {
 		a.set.Off[s.Call] = s.Off
 	}
@@ -215,8 +218,10 @@ func (a *App) start() error {
 			}
 		}
 	}
+	a.sharePosition(e.node)
 	go e.loop.Run()
 	a.eng, a.err = e, ""
+	a.startGate()
 	return nil
 }
 
@@ -249,6 +254,13 @@ func (e *engine) powerOn(p *practiceStation, seed int64) {
 	if p.Call == "QK7PAL" {
 		n := p.node
 		n.OnMail = func(it *core.Item) { e.answer(n, it) }
+	}
+	if p.Role != core.Backbone {
+		// The made-up stations share made-up places, so there is something to
+		// see on the Positions screen. No gateway runs on the practice channel.
+		symbol := map[core.Role]string{core.Client: "/-", core.Area: "/#"}[p.Role]
+		p.node.SharePosition(core.PositionConfig{Every: core.PosEvery, Hops: core.PosHops,
+			Source: core.Fixed{Lat: cfg.Lat, Lon: cfg.Lon, Symbol: symbol, Comment: "made up"}})
 	}
 	p.node.Start()
 }
@@ -292,6 +304,9 @@ func (a *App) stop() {
 		return
 	}
 	a.eng = nil
+	if e.gate != nil {
+		e.gate.Stop()
+	}
 	if e.guest != nil {
 		e.guest.Stop()
 	}
@@ -416,6 +431,16 @@ func (a *App) Change(b []byte) error {
 		next.Speed = 1
 		if old.Mode != "radio" {
 			next.TxOff = true // going on a real radio always starts with transmit off
+			// So does everything that publishes a place, which may have been
+			// switched on only to try it.
+			next.APRS.Share, next.APRS.Gate = false, false
+		}
+	}
+	// Only when it is being changed: nothing here may ever stand in the way
+	// of the transmit switch.
+	if next.APRS != old.APRS || next.Call != old.Call {
+		if err := next.APRS.check(a, next.Call); err != nil {
+			return err
 		}
 	}
 	if next.Role != old.Role && next.Hold == old.Hold {
@@ -448,7 +473,13 @@ func (a *App) Change(b []byte) error {
 		}
 		return nil
 	}
+	if next.APRS != old.APRS {
+		a.startGate()
+	}
 	return a.do(func(e *engine) error {
+		if next.APRS != old.APRS {
+			a.sharePosition(e.node)
+		}
 		if next.TxOff != old.TxOff {
 			e.node.SetTx(!next.TxOff)
 		}
@@ -584,6 +615,7 @@ type State struct {
 	LinkOK   bool                   `json:"linkOk"`
 	Update   UpdateView             `json:"update"`
 	Radio    radioView              `json:"radio"`
+	APRS     aprsView               `json:"aprs"`
 }
 
 // radioView is what the screens show about a real modem.
@@ -621,6 +653,7 @@ func (a *App) State(view string) *State {
 		me := e.node.Snapshot()
 		s.Me = &me
 		s.Lat, s.Lon = e.node.Cfg.Lat, e.node.Cfg.Lon
+		s.APRS = a.aprsView(e)
 		if err := e.node.Store.Err; err != nil {
 			s.Error = "Messages cannot be saved on this computer: " + err.Error()
 		}

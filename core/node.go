@@ -141,6 +141,10 @@ type Node struct {
 	// OnMail is called when a message for this station has been saved.
 	OnMail func(*Item)
 
+	// OnPosition is called, on the Loop, with each new position report whose
+	// signature is good, and with this station's own.
+	OnPosition func(Addr, Position)
+
 	rng      *rand.Rand
 	ports    []*port
 	nextID   uint32
@@ -187,6 +191,13 @@ type Node struct {
 	lastRoute  time.Time
 	stopped    bool
 
+	sharing  PositionConfig
+	posTimer *Timer
+	posDue   time.Time // when our next report may go
+	posNote  time.Time // when our own place is next noted here
+	posSent  time.Time
+	pos      map[Addr]*heardPos
+
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
 	KeyChanged    map[Addr]time.Time // stations heard signing with a different key than the one on file
@@ -204,7 +215,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{}, answered: map[Addr]time.Time{},
 		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
 		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{},
-		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}}
+		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}}
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
@@ -756,6 +767,7 @@ func (n *Node) housekeep() {
 	}
 	n.chooseHome()
 	n.expireMail()
+	n.expirePositions()
 }
 
 // ---- receiving and forwarding ----
@@ -886,6 +898,10 @@ func (n *Node) receive(p *port, rx Rx) {
 }
 
 func (n *Node) handle(p *port, f *Frame, snr float64) {
+	if f.Type == TPos {
+		n.onPosition(f) // checks the signature itself, on a copy
+		return
+	}
 	if !n.proven(f) {
 		return
 	}

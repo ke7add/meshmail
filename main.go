@@ -212,6 +212,13 @@ func (a *App) routes() http.Handler {
 	}
 	post("/api/settings", func(b []byte) (any, error) { return nil, a.Change(b) })
 	m.HandleFunc("GET /api/trace", func(w http.ResponseWriter, r *http.Request) { reply(w, a.Trace(), nil) })
+	post("/api/aprs/passcode", func(b []byte) (any, error) {
+		var q struct{ Passcode string }
+		if json.Unmarshal(b, &q) != nil {
+			return nil, errors.New("The passcode could not be read.")
+		}
+		return nil, a.SetPasscode(q.Passcode)
+	})
 	post("/api/key/accept", func(b []byte) (any, error) {
 		var q struct{ Call string }
 		json.Unmarshal(b, &q)

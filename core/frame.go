@@ -21,10 +21,11 @@ const (
 	TStatus                  // receiver's answer about a message
 	TUnreach                 // could not be delivered, and why
 	TProbe                   // nothing but a frame to acknowledge, to measure the link
+	TPos                     // where a station is, passed on for a hop or two
 )
 
 var typeNames = map[Type]string{THello: "hello", TAck: "ack", TRoute: "routes", TSeqReq: "route request",
-	TDir: "directory", TFind: "search", TFound: "search answer", TData: "mail", TStatus: "mail answer", TUnreach: "not reachable", TProbe: "link test"}
+	TDir: "directory", TFind: "search", TFound: "search answer", TData: "mail", TStatus: "mail answer", TUnreach: "not reachable", TProbe: "link test", TPos: "position"}
 
 func (t Type) String() string { return typeNames[t] }
 
