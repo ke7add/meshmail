@@ -70,12 +70,30 @@ func TestHissOpenSquelch(t *testing.T) {
 	}
 }
 
+// The first frame comes before the empty channel is known, or right behind
+// this station's own transmission. It must be enough to learn from.
+func TestHissFirstFrame(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		p := newTape()
+		if own {
+			p.play(10*time.Second, -58, 0.5, false, false)
+			p.play(8*time.Second, -95, 0.5, false, true)
+			p.play(500*time.Millisecond, -58, 0.5, false, false)
+		}
+		p.frame(-83)
+		p.play(5*time.Second, -58, 0.5, false, false)
+		if s := p.frame(-83); s < 0.9 {
+			t.Errorf("after our own transmission %v: the second carrier was noticed only %.0f%% of the time", own, s*100)
+		}
+	}
+}
+
 // With the squelch closed the receiver is silent until something comes, and
 // lets out a burst of hiss as it closes again.
 func TestHissClosedSquelch(t *testing.T) {
 	p := newTape()
-	for i := 0; i < 30; i++ {
-		taken := p.play(5*time.Second, -92, 0.5, false, false)
+	for i := 0; i < 60; i++ {
+		taken := p.play(time.Duration(2+i%6)*time.Second, -92, 0.5, false, false)
 		taken += p.frame(-70)
 		taken += p.play(180*time.Millisecond, -30, 1, false, false)
 		if i%5 == 4 {
@@ -134,7 +152,15 @@ func TestSquelchOpen(t *testing.T) {
 				a.loop.Do(func() { n = len(a.node.Snapshot().Neighbors) })
 				return n > 0
 			})
-			time.Sleep(20 * time.Second)
+			// The receiving station learns from the first frame it hears.
+			var first *core.Item
+			a.loop.Do(func() { first, _ = a.node.Compose(b.node.Cfg.Call, "x", "The first message.") })
+			waitFor(t, "the first message", 2*time.Minute, func() bool {
+				ok := false
+				a.loop.Do(func() { ok = first.Status == core.Delivered })
+				return ok
+			})
+			time.Sleep(10 * time.Second)
 			for i := 0; i < 4; i++ {
 				free := 0
 				for end := time.Now().Add(time.Minute); free < 60 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {

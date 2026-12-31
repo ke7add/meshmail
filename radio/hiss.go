@@ -1,6 +1,9 @@
 package radio
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // An FM receiver with its squelch open hisses on an empty channel, and the
 // hiss drops the moment a carrier comes: before the tone a VOX station sends
@@ -32,15 +35,19 @@ type hiss struct {
 	frame    bool      // a frame was arriving at the last reading
 	frameSum float64
 	frameN   int
+	ended    time.Time // its last reading
+	was      float64   // idle when it began
+	fresh    bool      // the empty channel was heard near it
 }
 
 const (
-	hissSteady = 3 * time.Second        // a level held this long is a state of the receiver, not a passing sound
-	hissStuck  = 60 * time.Second       // low this long is no transmission: the volume or the squelch was changed
-	hissAfter  = 600 * time.Millisecond // for the receiver to come back after transmitting
-	hissSettle = 6 * time.Second        // some receivers hiss louder for this long after transmitting
-	hissFresh  = 4 * time.Second        // a frame is judged only this soon after the empty channel was heard
-	hissLeast  = 6.0                    // dB: a frame that lowers it less shows nothing
+	hissSteady = 3 * time.Second         // a level held this long is a state of the receiver, not a passing sound
+	hissStuck  = 60 * time.Second        // low this long is no transmission: the volume or the squelch was changed
+	hissAfter  = 600 * time.Millisecond  // for the receiver to come back after transmitting
+	hissSettle = 6 * time.Second         // some receivers hiss louder for this long after transmitting
+	hissBefore = 2500 * time.Millisecond // a frame is judged if the empty channel was heard this soon before it: its carrier leads by up to 2 s
+	hissFresh  = 4 * time.Second         // or this soon after it
+	hissLeast  = 6.0                     // dB: a frame that lowers it less shows nothing
 )
 
 // hear takes one reading. frame says the modem is inside a frame, sending
@@ -57,29 +64,30 @@ func (h *hiss) hear(now time.Time, db float64, frame, sending bool) {
 		return
 	}
 
-	// What a frame does to the hiss shows whether the squelch is open.
+	// What a frame does to the hiss shows whether the squelch is open. The
+	// empty channel must have been heard just before it or just after: an
+	// answer comes right behind this station's own transmission, and the very
+	// first frame may come before the empty channel is known.
 	if frame {
-		if !h.frame && now.Sub(h.empty) > hissFresh {
-			h.frameN = -1 << 30 // nothing to compare it with
+		if !h.frame {
+			h.was = h.idle
+			h.frameSum, h.frameN, h.fresh = 0, 0, now.Sub(h.empty) < hissBefore
 		}
 		h.frameSum, h.frameN = h.frameSum+db, h.frameN+1
-	} else if h.frame && h.frameN >= 3 && h.idle != 0 {
-		d := h.idle - h.frameSum/float64(h.frameN)
-		switch {
-		case d < hissLeast:
-			h.open = false
-		case !h.open || d < h.drop:
-			h.open, h.drop = true, d
-		default:
-			h.drop += (d - h.drop) * 0.2
-		}
-	}
-	if !frame {
-		h.frameSum, h.frameN = 0, 0
+		h.ended = now
 	}
 	h.frame = frame
 	if h.idle != 0 && db > h.idle-3 && db < h.idle+3 {
 		h.empty = now
+		h.fresh = h.fresh || !frame && (h.was == 0 || math.Abs(h.idle-h.was) < 3)
+	}
+	if !frame && h.frameN > 0 {
+		if now.Sub(h.ended) > hissFresh || h.frameN < 3 {
+			h.frameN = 0
+		} else if h.fresh {
+			h.judge(h.idle - h.frameSum/float64(h.frameN))
+			h.frameN = 0
+		}
 	}
 
 	// A level that holds while no frame is there may be the empty channel.
@@ -92,9 +100,9 @@ func (h *hiss) hear(now time.Time, db float64, frame, sending bool) {
 	if held := now.Sub(h.since); held >= hissSteady {
 		level := h.sum / float64(h.n)
 		switch {
-		case h.idle == 0 || level > h.line():
-			// The first reading, a louder one, or one too little lower to be
-			// a carrier.
+		case h.idle == 0 || !h.open || level > h.line():
+			// A louder one, or one too little lower to be a carrier. While
+			// frames have not shown the squelch to be open, any.
 			h.idle = level
 			h.since = time.Time{}
 		case held >= hissStuck:
@@ -109,6 +117,18 @@ func (h *hiss) hear(now time.Time, db float64, frame, sending bool) {
 		line += 2
 	}
 	h.taken = h.open && db < line
+}
+
+// judge takes in how far a frame lowered the hiss.
+func (h *hiss) judge(d float64) {
+	switch {
+	case d < hissLeast:
+		h.open = false
+	case !h.open || d < h.drop:
+		h.open, h.drop = true, d
+	default:
+		h.drop += (d - h.drop) * 0.2
+	}
 }
 
 // line is the level below which there is a carrier: half the drop that a
