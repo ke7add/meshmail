@@ -189,6 +189,7 @@ func (a *App) routes() http.Handler {
 	}
 	page("/{$}", "index.html", "text/html; charset=utf-8")
 	page("/app.js", "app.js", "text/javascript; charset=utf-8")
+	page("/dashboard.js", "dashboard.js", "text/javascript; charset=utf-8")
 	page("/style.css", "style.css", "text/css; charset=utf-8")
 	page("/logo.svg", "logo.svg", "image/svg+xml")
 	page("/favicon.svg", "favicon.svg", "image/svg+xml")
@@ -213,6 +214,7 @@ func (a *App) routes() http.Handler {
 		})
 	}
 	post := func(path string, f func([]byte) (any, error)) { postUpTo(64<<10, path, f) }
+	a.mapRoutes(m, post)
 	post("/api/settings", func(b []byte) (any, error) { return nil, a.Change(b) })
 	m.HandleFunc("GET /api/trace", func(w http.ResponseWriter, r *http.Request) { reply(w, a.Trace(), nil) })
 	post("/api/aprs/passcode", func(b []byte) (any, error) {

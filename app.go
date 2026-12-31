@@ -18,6 +18,7 @@ import (
 
 	"meshmail/aprs"
 	"meshmail/core"
+	"meshmail/maps"
 	"meshmail/radio"
 	"meshmail/sim"
 )
@@ -74,6 +75,7 @@ type App struct {
 	err   string
 	up    *Updater
 	tune  tuneView // the last transmit level test
+	maps  *maps.Store
 }
 
 func OpenApp(dir string) (*App, error) {
@@ -84,6 +86,7 @@ func OpenApp(dir string) (*App, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	a.maps = maps.Open(filepath.Join(dir, "maps"), "SkyHop73/"+version)
 	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.set)
@@ -635,6 +638,7 @@ type State struct {
 	Update   UpdateView             `json:"update"`
 	Radio    radioView              `json:"radio"`
 	APRS     aprsView               `json:"aprs"`
+	Map      mapView                `json:"map"`
 }
 
 // radioView is what the screens show about a real modem.
@@ -676,6 +680,7 @@ func (a *App) State(view string) *State {
 		s.Me = &me
 		s.Lat, s.Lon = e.node.Cfg.Lat, e.node.Cfg.Lon
 		s.APRS = a.aprsView(e)
+		s.Map = a.here(s.Lat, s.Lon)
 		if err := e.node.Store.Err; err != nil {
 			s.Error = "Messages cannot be saved on this computer: " + err.Error()
 		}
@@ -747,7 +752,7 @@ func (a *App) Devices() (radio.Devices, error) {
 }
 
 // Close stops the station. Everything it needs is already on disk.
-func (a *App) Close() { a.mu.Lock(); a.stop(); a.mu.Unlock() }
+func (a *App) Close() { a.maps.Close(); a.mu.Lock(); a.stop(); a.mu.Unlock() }
 
 // Restart lets messages in progress finish, for up to two minutes, and hands
 // over to the launcher.

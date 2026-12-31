@@ -207,6 +207,22 @@ It needs the built-in modem. Tested in software only, not yet on the air.
 such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
 set in that modem. Every station on a channel must use the same modem.
 
+## The dashboard and the local map
+
+The program opens on the Dashboard: how the station is doing, a map of the
+stations around it, short messages, and a list of who has been heard. Choose
+a station on the map or in the list to write to it. A short message is up to
+75 characters and goes as ordinary mail without a subject.
+
+The map needs this station's latitude and longitude, from the Positions
+screen. They need not be shared. "Get the map" then downloads about 6 MB
+around you, once, and it works without internet from then on. The download
+site can tell roughly where you are from what is asked for, so nothing is
+fetched until you press the button. Under Map options you can get the map
+for somewhere else before you travel, and carry it to a computer without
+internet as a file. Without it, stations still show with their distances.
+`maps/README.md` says where the map comes from.
+
 ## Positions and aprs.fi
 
 A station can tell the mesh where it is, and a station with internet can pass

@@ -22,7 +22,7 @@ function s(tag, props, ...kids) {
 const mono = t => h("span", { class: "mono" }, t);
 const btn = (t, f, o = {}) => h("button", { type: "button", class: "b " + (o.main ? "main" : ""), onclick: f, "aria-pressed": o.on == null ? null : String(o.on), disabled: o.disabled }, t);
 
-let S = null, page = "mail", folder = "inbox", open = null, draft = null, view = "QB1WST", undo = null, last = "", gone = 0, loaded = "";
+let S = null, page = "dashboard", folder = "inbox", open = null, draft = null, view = "QB1WST", undo = null, last = "", gone = 0, loaded = "";
 
 async function call(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "X-Meshmail": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -54,7 +54,7 @@ const clock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute:
 // Sped-up practice time leaves Meshmail's clock ahead until it is restarted.
 function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 1000) / 60) : 0; return m < 2 ? "" : m < 120 ? m + " minutes" : Math.round(m / 60) + " hours"; }
 
-const pages = [["mail", "Mailbox"], ["stations", "Stations"], ["routes", "Routes"], ["positions", "Positions"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
+const pages = [["dashboard", "Dashboard"], ["mail", "Mailbox"], ["stations", "Stations"], ["routes", "Routes"], ["positions", "Positions"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
 
 function draw(force) {
   if (problem && Date.now() - problemAt > 12000) problem = "";
@@ -81,7 +81,7 @@ function draw(force) {
   const key = JSON.stringify([body, folder, open, view, undo, draft && draft.id, need ? 0 : show[body].key()]);
   if (key === last && !force) return;
   const f = document.activeElement;
-  if (!force && f && $("page").contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName) && f.type !== "checkbox" && last && JSON.parse(last)[0] === body && !draft) return;
+  if (!force && body && !show[body].live && f && $("page").contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName) && f.type !== "checkbox" && last && JSON.parse(last)[0] === body && !draft) return;
   last = key;
   if (need) { if (!$("setup")) $("page").replaceChildren(setupForm(true)); return; }
   const focus = f && f.dataset ? f.dataset.k : null;
@@ -126,9 +126,9 @@ const show = {};
 // ---- mailbox ----
 const folders = [["inbox", "Inbox"], ["sent", "Sent"], ["held", "Held for others"], ["trash", "Deleted"]];
 const notes = { inbox: "Mail for you, saved on this computer.", sent: "Mail you wrote, and where each message is now.", held: "Mail this station is keeping for others until they are heard.", trash: "Kept for 14 days, then removed." };
-function status(m) {
-  if (folder === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
-  if (folder === "held") return "For " + m.to + (m.kind === 1 ? ", a receipt" : m.kind === 2 ? ", a delivery notice" : "");
+function status(m, box = folder) {
+  if (box === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
+  if (box === "held") return "For " + m.to + (m.kind === 1 ? ", a receipt" : m.kind === 2 ? ", a delivery notice" : "");
   return { waiting: "Waiting on this computer", sending: "On its way", held: "Waiting in the mailbox at " + m.heldAt, delivered: "Delivered" + took(m), expired: "Not delivered", received: "" }[m.status];
 }
 // took says how long a delivered message was on its way, from its own steps.
@@ -392,7 +392,7 @@ show.positions = {
     const saveCode = async t => { pblur(); try { await call("/api/aprs/passcode", { passcode: t }); code.value = ""; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); };
     root.replaceChildren(h("h1", {}, "Positions"),
       h("p", {}, ps.length ? "Stations that share where they are, heard directly or passed on by a cloud." : "No station has shared its position yet."),
-      ps.length > 1 ? map(ps.map(p => ({ call: p.call, role: "station", lat: p.lat, lon: p.lon, me: p.call === c.call })), [], "Map of stations sharing their position") : "",
+      ps.length ? positionsMap(ps) : "",
       ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), p.lat.toFixed(4) + ", " + p.lon.toFixed(4), me && p !== me ? miles(me, p).toFixed(0) + " mi" : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
       h("div", { class: "cols" },
         h("form", { class: "stack", onsubmit: e => { e.preventDefault(); psave(() => pbody(d)); } }, h("h2", {}, "This station's position"),
@@ -584,4 +584,4 @@ show.updates = {
       u.ready ? h("p", { class: "note" }, "Only updates signed with the release keys are accepted. A new version must pass a self-check, or the old one comes back. Your mail is kept separately.") : null].filter(Boolean));
   }
 };
-tick();
+addEventListener("DOMContentLoaded", tick); // once dashboard.js is here too
