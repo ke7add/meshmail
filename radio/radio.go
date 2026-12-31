@@ -39,6 +39,7 @@ type Config struct {
 	TxDelay int    `json:"txDelay"` // ms between keying and data, 250 to 2500
 	VoxLead int    `json:"voxLead"` // VOX only: ms of tone before a frame, 50 to 2000; 0 means the usual 550
 	VoxTail int    `json:"voxTail"` // VOX only: ms of tone after a frame, 50 to 2000; 0 means the usual 500
+	Sense   bool   `json:"sense"`   // hold off while the receiver's audio shows anything on the channel
 	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 20
 
 	Call  string `json:"-"` // the station's callsign, which modem73 puts in every frame's header
@@ -118,8 +119,8 @@ func (c *Config) Check() error {
 		return errors.New("The CM108 pin must be 1 to 8.")
 	case c.TxLevel < 5 || c.TxLevel > 100:
 		return errors.New("The transmit level must be 5 to 100.")
-	case c.TxDelay < 50 || c.TxDelay > 2500:
-		return errors.New("The key-up delay must be 50 to 2500 ms.")
+	case c.TxDelay < 20 || c.TxDelay > 2500:
+		return errors.New("The key-up delay must be 20 to 2500 ms.")
 	case c.VoxLead != 0 && (c.VoxLead < 50 || c.VoxLead > 2000) || c.VoxTail != 0 && (c.VoxTail < 50 || c.VoxTail > 2000):
 		return errors.New("The VOX lead and tail must be 50 to 2000 ms.")
 	case c.FastAt != 0 && (c.FastAt < 15 || c.FastAt > 40):
@@ -280,6 +281,14 @@ type Link struct {
 	carrier time.Time // a frame is arriving until then
 	level   float64
 
+	// From Meshmail's own addition to modem73's status. Absent with a modem
+	// that lacks it.
+	live      bool      // the modem reports them
+	liveLevel float64   // receive audio right now, dBFS
+	quiet     int       // ms since the audio was last over the modem's carrier threshold, or a tone was heard
+	loudSince time.Time // since when it has been over without a break
+	stuck     bool      // over for so long that it must be an open squelch, not a signal
+
 	// touched only on the loop
 	rx      func(core.Rx)
 	sending bool
@@ -312,7 +321,25 @@ func (k *Link) SetReceiver(f func(core.Rx)) { k.rx = f }
 func (k *Link) Busy() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.sending || k.chBusy || k.ptt || time.Now().Before(k.carrier)
+	return k.sending || k.chBusy || k.ptt || time.Now().Before(k.carrier) || k.heardAudio()
+}
+
+// heardAudio reports that the receiver is passing sound right now, when the
+// owner has asked for that to hold transmissions off. With the radio's
+// squelch closed on an empty channel, sound means a signal of any kind: the
+// first second of another Meshmail station keying up, which the modem cannot
+// yet recognise, but also voice or packet. A receiver that never goes quiet
+// has its squelch open, and is then not believed. Called with the lock held.
+func (k *Link) heardAudio() bool {
+	return k.cfg.Sense && k.live && !k.stuck && !k.ptt && k.quiet < 250
+}
+
+// Sense is for the Radio screen: whether the modem reports the channel's
+// sound, the level now, how long it has been quiet, and whether it never is.
+func (k *Link) Sense() (live bool, level float64, quietMs int, stuck bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.live, k.liveLevel, k.quiet, k.stuck
 }
 
 // Airtime and Slack let the mesh time a real radio, which is slower to turn
@@ -857,6 +884,9 @@ type chState struct {
 	audio bool
 	syncs int // frames whose start the modem has locked on to
 	errs  int // and how many of those then failed
+	live  bool
+	level float64
+	quiet int
 }
 
 func (c *control) state() (chState, bool) {
@@ -875,6 +905,13 @@ func (c *control) state() (chState, bool) {
 	s.audio = true
 	if a, ok := m["audio_connected"].(bool); ok {
 		s.audio = a
+	}
+	if q, ok := m["mm_quiet_ms"].(float64); ok {
+		s.live, s.quiet = true, int(q)
+		s.level, _ = m["mm_level_db"].(float64)
+		if t, _ := m["mm_tone_ms"].(float64); t > 0 {
+			s.quiet = 0 // a tone is being heard, which keys up a VOX station
+		}
 	}
 	return s, true
 }
@@ -905,6 +942,14 @@ func (c *control) poll() {
 				c.k.carrier = now.Add(frameOver)
 			}
 			syncs, errs, first = s.syncs, s.errs, false
+			c.k.live, c.k.liveLevel, c.k.quiet = s.live, s.level, s.quiet
+			if !s.live || s.quiet >= 250 || c.k.ptt {
+				c.k.loudSince, c.k.stuck = time.Time{}, false
+			} else if c.k.loudSince.IsZero() {
+				c.k.loudSince = now
+			} else if now.Sub(c.k.loudSince) > 20*time.Second {
+				c.k.stuck = true
+			}
 			if c.k.ctl == c && !c.k.stopped {
 				if s.audio {
 					c.k.status, c.k.ok = "The built-in modem (modem73) is running", true

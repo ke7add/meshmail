@@ -82,6 +82,11 @@ func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station
 		fmt.Sscanf(v, "%d,%d", &rc.VoxLead, &rc.VoxTail)
 	}
 	rc.FastAt, _ = strconv.Atoi(os.Getenv("FAST_AT"))
+	// TEST_SENSE=1 holds off on any sound from the receiver; TEST_TXDELAY sets the key-up delay.
+	rc.Sense = os.Getenv("TEST_SENSE") != ""
+	if d, _ := strconv.Atoi(os.Getenv("TEST_TXDELAY")); d > 0 {
+		rc.TxDelay = d
+	}
 	s.link = New(s.loop, rc, bin)
 	st, err := core.OpenStore("")
 	if err != nil {
