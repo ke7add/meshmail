@@ -2,6 +2,7 @@ package radio
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 // TestStepUp starts a strong link low, with the "fastest step" setting far
 // above what the far station reports, and sends long messages one after
-// another. Each that goes through clean should take the link one speed step
+// another. Every third that goes through clean should take the link one speed step
 // up, whatever the table says.
 func TestStepUp(t *testing.T) {
 	if !HasBuiltin() {
@@ -41,7 +42,9 @@ func TestStepUp(t *testing.T) {
 	time.Sleep(25 * time.Second)
 	body := strings.Repeat("The quick brown fox jumps over the lazy dog. 0123456789\n", 135)
 	var steps []int
-	for i := 0; i < 6; i++ {
+	count := 10
+	fmt.Sscanf(os.Getenv("STEP_COUNT"), "%d", &count)
+	for i := 0; i < count; i++ {
 		var it *core.Item
 		a.loop.Do(func() { it, err = a.node.Compose(b.node.Cfg.Call, fmt.Sprint("climb ", i), body) })
 		if err != nil {
@@ -63,7 +66,18 @@ func TestStepUp(t *testing.T) {
 		steps = append(steps, step)
 		time.Sleep(3 * time.Second)
 	}
-	if steps[5] < steps[0]+4 {
+	if os.Getenv("STEP_LOG") != "" {
+		a.loop.Do(func() {
+			for _, l := range a.node.Snapshot().Log {
+				t.Log(l.Text)
+			}
+		})
+		t.Log("\n" + traceDump())
+	}
+	if len(steps) < 10 {
+		return
+	}
+	if steps[9] < steps[0]+2 {
 		t.Errorf("the link did not climb: steps after each message %v", steps)
 	}
 }

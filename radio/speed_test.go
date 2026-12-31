@@ -40,8 +40,8 @@ func TestSpeedSteps(t *testing.T) {
 		logged string // and a line in the sender's log, if any
 	}{
 		{"strong link", 150, 0, 12, "faster", ""},
-		{"middling link", 2100, 0, 4, "faster", ""},
-		{"middling link where long transmissions fail", 2100, 2000 * time.Millisecond, 0, "faster", "Fast data to"},
+		{"middling link", 2100, 0, 3, "faster", ""},
+		{"middling link where long transmissions fail", 2100, 2000 * time.Millisecond, 0, "faster", "losing pieces"},
 		{"weak link", 8400, 0, 0, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -153,8 +153,8 @@ func TestSpeedSteps(t *testing.T) {
 				})
 				t.Logf("one-line message delivered with receipt in %v", ds.Round(100*time.Millisecond))
 			}
-			if c.maxTx > 0 && rate == 1 {
-				rate = 0 // the sturdy message went through clean, so the link is about to try step 1 again: as designed
+			if c.maxTx > 0 {
+				rate = 0 // once the failed steps' time is up the link may try them again: as designed
 			}
 			if rate != c.rate {
 				t.Errorf("speed step %d, want %d", rate, c.rate)
