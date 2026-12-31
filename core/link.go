@@ -28,6 +28,8 @@ func prioFor(f *Frame) int {
 type txItem struct {
 	wide6     bool // sent in the wide layout on this try
 	six       int  // and at which wide step
+	step      int  // the speed step a full-size piece goes at on this try
+	stepTries int  // tries at that step that went unanswered
 	fastSmall bool // a small frame sent in a quick mode on this try
 	fewer     int  // tries to leave out: mail passed on for others is given up sooner, so its sender hears of it
 	f         *Frame
@@ -77,12 +79,17 @@ type Timed interface {
 
 // Rated is an extra a real modem offers: how fast it may send to a station
 // that reports hearing this one at snr dB. 0 is the sturdy way, with mail in
-// pieces no bigger than Largest. 1 and 2 are faster ways for full-size
-// pieces: the mesh sends 2 as a "wide" frame and 1 as an ordinary one.
+// pieces no bigger than Largest. The steps from 1 to Steps are faster ways
+// for full-size pieces, each with its own size of piece.
 type Rated interface {
 	Rate(snr float64) int
-	Frame(step int) int // the largest frame for a speed step
-	Quick() int         // the largest small frame that has a quick mode of its own
+	Steps() int
+	Frame(step int) int // the size to cut mail into at a speed step
+	Room(step int) int  // the largest frame that can go at a step or below it
+	FastStep() int      // the step from which small frames have quick modes too
+	StepName(step int) string
+	SendStep(data []byte, step int, done func())
+	Quick() int // the largest small frame that has a quick mode of its own
 }
 
 // Keyed is an extra a real modem offers: how long its transmitter hangs on
@@ -101,6 +108,10 @@ const unknownHang = 700 * time.Millisecond
 func (n *Node) frameFor(p *port, to Addr) int {
 	if r, ok := p.m.(Rated); ok {
 		if step := n.rung(p, to); step > 0 {
+			if n.wide6(p, to) > 0 {
+				// The wide layout carries pieces of the old fastest step's size.
+				return min(r.Frame(step), r.Frame(r.FastStep()))
+			}
 			return r.Frame(step)
 		}
 	}
@@ -119,8 +130,14 @@ func (n *Node) rung(p *port, to Addr) int {
 		return 0
 	}
 	k := r.Rate(lk.theirAvg)
-	if now.Before(lk.NoWide) {
-		k = min(k, 1)
+	for step, until := range lk.bans {
+		// A step that failed lately is left alone for a while, and so is
+		// everything above it.
+		if now.Before(until) {
+			k = min(k, step-1)
+		} else {
+			delete(lk.bans, step)
+		}
 	}
 	return k
 }
@@ -143,7 +160,7 @@ func (n *Node) wide6(p *port, to Addr) int {
 	w, ok := p.m.(Wide6er)
 	nb, lk := n.nb[to], n.link(p, to)
 	now := n.L.Now()
-	if !ok || nb == nil || lk == nil || nb.Caps&capWide6 == 0 || !w.Wide6() || now.Before(lk.NoWide6) || n.rung(p, to) < 2 {
+	if !ok || nb == nil || lk == nil || nb.Caps&capWide6 == 0 || !w.Wide6() || now.Before(lk.NoWide6) || n.rung(p, to) < p.m.(Rated).FastStep() {
 		return 0
 	}
 	step := 1
@@ -364,10 +381,14 @@ func (p *port) transmit(t *txItem) {
 		// the far station reports a signal strong enough for it.
 		r := p.m.(Rated)
 		t.big = unicast && len(data) > n.long()
-		t.wide = t.big && t.wideTries < 2 && n.rung(p, t.f.Next) >= 2
-		if t.big && !t.wide && len(data) > r.Frame(1) {
-			// Cut for the fastest step, which is not to be used any more.
-			// It does not fit a slower one: the sender must cut it again.
+		t.step = 0
+		if t.big {
+			t.step = n.rung(p, t.f.Next)
+		}
+		t.wide = t.big && t.step >= r.FastStep()
+		if t.big && len(data) > r.Room(t.step) {
+			// Cut for a faster step than may be used now, and too big for
+			// the steps that may: the sender must cut it again.
 			if t.done != nil {
 				n.after(0, func() { t.done(false) })
 			}
@@ -379,7 +400,7 @@ func (p *port) transmit(t *txItem) {
 		// air. First try only; a repeat goes the sturdy way.
 		t.fastSmall = false
 		if lk := n.link(p, t.f.Next); unicast && !t.big && !t.probe && t.tries == 0 && t.f.Type != THello && t.f.Type != TAck && lk != nil && n.L.Now().After(lk.NoQuick) {
-			if step := n.rung(p, t.f.Next); step >= 2 || step >= 1 && len(data) <= r.Quick() {
+			if step := n.rung(p, t.f.Next); step >= r.FastStep() || step >= 1 && len(data) <= r.Quick() {
 				t.wide, t.fastSmall = true, true
 			}
 		}
@@ -404,6 +425,12 @@ func (p *port) transmit(t *txItem) {
 		lk.sent6, lk.sent6At = t.six, n.L.Now()
 	}
 	send := func(done func()) { p.m.Send(data, t.wide, done) }
+	if r, ok := p.m.(Rated); ok && t.big && t.step > 0 {
+		send = func(done func()) { r.SendStep(data, t.step, done) }
+		if lk := n.link(p, t.f.Next); lk != nil {
+			lk.sentStep, lk.sentAt = t.step, n.L.Now()
+		}
+	}
 	if t.wide6 {
 		send = func(done func()) { p.m.(Wide6er).Send6(data, t.six, done) }
 	}
@@ -473,6 +500,9 @@ func (p *port) overheard(f *Frame) {
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && t.big {
 		lk.fastFails = 0
+		if !t.wide6 {
+			delete(lk.holds, t.step) // this step works: its next failure is a first one again
+		}
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && t.fastSmall {
 		lk.quickFails = 0
@@ -515,31 +545,19 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		p.enqueue(t)
 		return
 	}
-	if t.big && t.wide {
-		// A full-size piece at the fastest step went unanswered. Twice, and
-		// the link steps down one; this piece goes again at the middle step.
-		if t.wideTries++; t.wideTries >= 2 {
-			if lk := p.n.link(p, t.f.Next); lk != nil {
-				lk.NoWide = p.n.L.Now().Add(10 * time.Minute)
-				p.n.logf("The fastest mode to %s is failing, stepping down for 10 minutes", t.f.Next)
-			}
-		}
-		p.enqueue(t)
-		return
-	}
 	if t.big {
-		// A full-size piece in the middle speed went unanswered. Twice, and
-		// the link goes back to sturdy pieces; the sender cuts the message again.
-		if t.bigTries++; t.bigTries >= 2 {
-			if lk := p.n.link(p, t.f.Next); lk != nil {
-				lk.NoFast = p.n.L.Now().Add(10 * time.Minute)
-				p.n.logf("Fast data to %s is failing, using the sturdy mode for 10 minutes", t.f.Next)
+		// A full-size piece went unanswered. Twice at one step, and the link
+		// goes one step down for ten minutes. The piece goes again if it
+		// fits the lower step; if not, the sender cuts the message again.
+		if t.stepTries++; t.stepTries >= 2 {
+			t.stepTries = 0
+			if lk := p.n.link(p, t.f.Next); lk != nil && p.n.stepDown(lk, t.f.Next, t.step) == 0 {
+				if t.done != nil {
+					t.done(false)
+				}
+				p.kick()
+				return
 			}
-			if t.done != nil {
-				t.done(false)
-			}
-			p.kick()
-			return
 		}
 		p.enqueue(t)
 		return
@@ -722,4 +740,30 @@ func (n *Node) LevelChanged() {
 			}
 		}
 	}
+}
+
+// stepDown notes that full-size pieces at a speed step are not arriving:
+// that step and those above it are left alone for ten minutes, and the link
+// uses the one below, or the sturdy way if it was the lowest. A step that
+// fails again when it is next tried is left for three times as long, up to
+// two hours, so a link settles where it works and is not made to prove the
+// same failure every ten minutes. It gives the step now in use.
+func (n *Node) stepDown(lk *Link, to Addr, step int) int {
+	now := n.L.Now()
+	hold := 10 * time.Minute
+	if h := lk.holds[step]; h > 0 {
+		hold = min(3*h, 2*time.Hour)
+	}
+	if lk.holds == nil {
+		lk.holds, lk.bans = map[int]time.Duration{}, map[int]time.Time{}
+	}
+	lk.holds[step] = hold
+	if step <= 1 {
+		lk.NoFast = now.Add(hold)
+		n.logf("Fast data to %s is failing, using the sturdy mode for %d minutes", to, int(hold.Minutes()))
+		return 0
+	}
+	lk.bans[step] = now.Add(hold)
+	n.logf("Speed step %d to %s is failing, one step down for %d minutes", step, to, int(hold.Minutes()))
+	return step - 1
 }

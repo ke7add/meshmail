@@ -332,7 +332,7 @@ func (x *xfer) next() {
 			return
 		}
 		if !ok {
-			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.frameFor(p, nh) < x.cut {
+			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.frameFor(p, nh) != x.cut {
 				// The fast pieces did not get through, and the link has
 				// stepped down. Cut it again, smaller.
 				x.begin()
@@ -548,9 +548,19 @@ func (n *Node) onStatus(f *Frame) {
 			// Pieces sent wide in a run are not answered one by one, so
 			// this list is the only word that some did not arrive.
 			for _, lk := range nb.Links {
-				if lk != nil && lk.sent6 > 0 && n.L.Now().Sub(lk.sent6At) < time.Minute {
+				if lk == nil {
+					continue
+				}
+				if lk.sent6 > 0 && n.L.Now().Sub(lk.sent6At) < time.Minute {
 					n.wide6Failed(lk, x.target, lk.sent6)
 					lk.sent6 = 0
+				} else if lk.sentStep > 0 && n.L.Now().Sub(lk.sentAt) < time.Minute {
+					// The same for the standard layout, but one lost piece is
+					// only bad luck: the second list in a message steps down.
+					if lk.missed++; lk.missed >= 2 {
+						lk.missed = 0
+						n.stepDown(lk, x.target, lk.sentStep)
+					}
 				}
 			}
 		}
@@ -561,6 +571,13 @@ func (n *Node) onStatus(f *Frame) {
 		x.polls++
 		x.next()
 	case stAccepted:
+		if nb := n.nb[x.target]; nb != nil {
+			for _, lk := range nb.Links {
+				if lk != nil {
+					lk.missed = 0
+				}
+			}
+		}
 		if x.target != it.Mail.To {
 			x.end()
 			if it.Box == Held {

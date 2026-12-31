@@ -30,6 +30,8 @@ type NeighborView struct {
 	SNR     float64 `json:"snr"`
 	Their   float64 `json:"their"`  // how well it hears us
 	Their6  float64 `json:"their6"` // how well it hears our wide frames; 0 if it has not said lately
+	Steps   int     `json:"steps"`  // how many speed steps this radio has above the sturdy way
+	Mode    string  `json:"mode"`   // the mode a full-size piece to it would go in now
 	Step6   int     `json:"step6"`  // the wide step a full-size frame to it would use now; 0 for the standard layout
 	Said    bool    `json:"said"`   // it has told us
 	Rate    int     `json:"rate"`   // speed step for mail to it now: 0 sturdy, 1, 2
@@ -75,7 +77,7 @@ func (n *Node) Snapshot() Snapshot {
 			if lk == nil {
 				continue
 			}
-			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Their6: their6(lk, n.L.Now()), Step6: n.wide6(p, nb.Addr), Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
+			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Their6: their6(lk, n.L.Now()), Step6: n.wide6(p, nb.Addr), Steps: steps(p), Mode: stepName(p, n.rung(p, nb.Addr)), Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
 				Quality: lk.Quality, Ago: ago(lk.Heard), Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
 				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Signed: nb.proved != nil && !nb.doubt, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
 		}
@@ -114,4 +116,18 @@ func their6(lk *Link, now time.Time) float64 {
 		return 0
 	}
 	return lk.Their6
+}
+
+func steps(p *port) int {
+	if r, ok := p.m.(Rated); ok {
+		return r.Steps()
+	}
+	return 0
+}
+
+func stepName(p *port, step int) string {
+	if r, ok := p.m.(Rated); ok {
+		return r.StepName(step)
+	}
+	return ""
 }

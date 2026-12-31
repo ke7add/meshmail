@@ -87,7 +87,12 @@ type Link struct {
 	Heard6     time.Time
 	Their6     float64 // how well it heard our last wide frames, by its own account
 	Their6At   time.Time
-	cap6       int // the highest wide step to use until cap6Until
+	cap6       int                   // the highest wide step to use until cap6Until
+	bans       map[int]time.Time     // speed steps not to be used, nor any above them, until then
+	holds      map[int]time.Duration // how long each was last left alone, while it keeps failing
+	sentStep   int                   // the speed step of the last full-size piece sent
+	sentAt     time.Time
+	missed     int // lists of missing pieces since the last whole message
 	sent6      int // the wide step of the last piece sent without its own acknowledgement
 	sent6At    time.Time
 	cap6Until  time.Time
