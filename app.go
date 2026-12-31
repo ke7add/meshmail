@@ -466,7 +466,10 @@ func (a *App) Change(b []byte) error {
 		a.stop()
 		// What neighbours said of this station's signal was said of the old
 		// settings: start without it.
-		os.Remove(filepath.Join(a.dir, "neighbors.json"))
+		// Each callsign has its own folder, where the station keeps them.
+		if call, err := core.ParseAddr(next.Call); err == nil {
+			os.Remove(filepath.Join(a.dir, "stations", call.String(), "neighbors.json"))
+		}
 		if err := a.start(); err != nil {
 			a.err = err.Error()
 			return err
