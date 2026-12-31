@@ -84,6 +84,7 @@ func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station
 	rc.FastAt, _ = strconv.Atoi(os.Getenv("FAST_AT"))
 	// TEST_SENSE=1 holds off on any sound from the receiver; TEST_TXDELAY sets the key-up delay.
 	rc.Sense = os.Getenv("TEST_SENSE") != ""
+	rc.Center, _ = strconv.Atoi(os.Getenv("TEST_CENTER")) // where the signal sits in the audio
 	if d, _ := strconv.Atoi(os.Getenv("TEST_TXDELAY")); d > 0 {
 		rc.TxDelay = d
 	}

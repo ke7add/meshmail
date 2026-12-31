@@ -39,6 +39,7 @@ type Config struct {
 	TxDelay int    `json:"txDelay"` // ms between keying and data, 250 to 2500
 	VoxLead int    `json:"voxLead"` // VOX only: ms of tone before a frame, 50 to 2000; 0 means the usual 550
 	VoxTail int    `json:"voxTail"` // VOX only: ms of tone after a frame, 50 to 2000; 0 means the usual 500
+	Center  int    `json:"center"`  // Hz, the middle of the 2.4 kHz signal; 0 means the usual 1500. Both stations must agree
 	Sense   bool   `json:"sense"`   // hold off while the receiver's audio shows anything on the channel
 	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 20
 
@@ -123,6 +124,9 @@ func (c *Config) Check() error {
 		return errors.New("The key-up delay must be 20 to 2500 ms.")
 	case c.VoxLead != 0 && (c.VoxLead < 50 || c.VoxLead > 2000) || c.VoxTail != 0 && (c.VoxTail < 50 || c.VoxTail > 2000):
 		return errors.New("The VOX lead and tail must be 50 to 2000 ms.")
+	case c.Center != 0 && (c.Center < 1500 || c.Center > 5100 || c.Center%300 != 0):
+		// The modem only works with its carriers on a 300 Hz grid: 3500 Hz was tried and is deaf.
+		return errors.New("The centre frequency must be a multiple of 300 from 1500 to 5100 Hz.")
 	case c.FastAt != 0 && (c.FastAt < 15 || c.FastAt > 40):
 		return errors.New("The signal needed for the fastest step must be 15 to 40 dB.")
 	}
@@ -640,6 +644,10 @@ func (k *Link) args(kissPort, ctlPort int) []string {
 		"--control-port", strconv.Itoa(ctlPort), "--control-bind", "127.0.0.1",
 		"-m", "QPSK", "-r", "1/2", "--short", "--no-frag", "--no-csma", "--no-probe-reply",
 		"--tx-delay", strconv.Itoa(c.TxDelay), "--tx-level", strconv.Itoa(c.TxLevel)}
+	if c.Center != 0 && c.Center != 1500 {
+		// A trial setting: where in the audio the signal sits. See modem/build.sh.
+		a = append(a, "--freq", strconv.Itoa(c.Center))
+	}
 	if call := modemCall(c.Call); call != "" {
 		a = append(a, "-c", call)
 	}
