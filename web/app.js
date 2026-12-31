@@ -151,7 +151,7 @@ function signals() {
   return h("div", { class: "sig" }, ns.map(n => h("span", { class: "sigone" }, mono(n.call),
     h("span", {}, "you hear it ", meter(n.snr, "You hear " + n.call + " at"), " " + Math.round(n.snr) + " dB"),
     n.said ? h("span", {}, "it hears you ", meter(n.their, n.call + " hears you at"), " " + Math.round(n.their) + " dB") : h("span", { class: "note" }, "it has not yet said how it hears you"),
-    h("span", { class: "note" }, ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0]))));
+    h("span", { class: "note" }, n.step6 ? "wide, step " + n.step6 + " of 3" + (n.their6 ? " (it hears your wide frames at " + Math.round(n.their6) + " dB)" : "") : ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0]))));
 }
 let sel = null; // the messages ticked, while choosing several; null when not choosing
 async function bulk(action) {
@@ -163,7 +163,7 @@ async function bulk(action) {
   await refresh();
 }
 show.mail = {
-  key: () => [S.mail[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm, (S.me.neighbors || []).map(n => [n.call, n.down, n.said, n.rate, Math.round(n.snr), Math.round(n.their)])],
+  key: () => [S.mail[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm, (S.me.neighbors || []).map(n => [n.call, n.down, n.said, n.rate, n.step6, Math.round(n.their6 || 0), Math.round(n.snr), Math.round(n.their)])],
   draw(root) {
     const list = S.mail[folder], cur = list.find(m => m.id === open);
     const left = h("div", { class: "stack" },
@@ -337,18 +337,18 @@ async function loadDevices() {
 }
 function radioForm() {
   const c = S.settings.radio || {};
-  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20 };
+  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6 };
   const d = rdraft, err = h("p", { class: "err", role: "alert", hidden: true });
   const sel = (k, opts) => { const e = h("select", { "data-k": "r" + k, onchange: () => { d[k] = e.value; last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
   const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
   const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
   const builtin = d.kind === "builtin";
   if (builtin && !rdev) loadDevices();
-  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20 });
+  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6 });
   const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save" : "Restart the modem");
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault(); rsaving = true; err.hidden = true;
-    try { await call("/api/settings", { radio: d }); rdraft = null; problem = ""; } catch (x) { err.textContent = x.message; err.hidden = false; rsaving = false; return; }
+    try { await call("/api/settings", { radio: { ...d, center: +d.center } }); rdraft = null; problem = ""; } catch (x) { err.textContent = x.message; err.hidden = false; rsaving = false; return; }
     rsaving = false; last = ""; await refresh();
   } },
     h("label", { class: "f" }, "Modem", sel("kind", [...(S.radio.builtin ? [["builtin", "Built in: modem73 " + S.radio.modem73 + ", run by Meshmail"]] : []), ["kiss", "Another modem you start yourself (KISS over TCP)"]])),
@@ -365,6 +365,8 @@ function radioForm() {
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone before each frame, 50 to 2000 ms. Shorter is faster; too short and the start of each frame is lost", txt("voxLead", "550", true)) : null,
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone after each frame, 50 to 2000 ms", txt("voxTail", "500", true)) : null,
       h("label", { class: "f" }, "Signal the other station must report before the fastest mode is used, 15 to 40 dB. Lower is faster on middling links, but frames are lost more often", txt("fastAt", "20", true)),
+      h("label", { class: "f" }, "Where the signal sits in the audio. Every station must use the same, or they cannot hear each other", sel("center", [["1500", "Centre 1500 Hz (Meshmail before 0.3.17)"], ["1800", "Centre 1800 Hz"], ["2100", "Centre 2100 Hz"], ["2400", "Centre 2400 Hz (usual)"], ["2700", "Centre 2700 Hz"], ["3000", "Centre 3000 Hz"], ["3300", "Centre 3300 Hz"]])),
+      check("Wide mode, a trial: long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way", d.wide6, v => { d.wide6 = v; last = ""; draw(true); }, "rwide6"),
     ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
       h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. Meshmail cannot tell when its channel is busy, and sends everything at one speed.")],
     err, h("div", { class: "row" }, save));
