@@ -369,7 +369,8 @@ function radioForm() {
       check("Wide mode, a trial: long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way", d.wide6, v => { d.wide6 = v; last = ""; draw(true); }, "rwide6"),
     ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
       h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. Meshmail cannot tell when its channel is busy, and sends everything at one speed.")],
-    err, h("div", { class: "row" }, save));
+    err, h("div", { class: "row" }, save),
+    builtin ? h("p", { class: "note" }, h("a", { href: "/api/radio/recording.wav" }, "Save the last 40 seconds of what the radio heard"), " as a sound file, for finding out why frames are lost. Nothing is sent.") : null);
 }
 // The transmit level test: the stations work out the best level between them.
 let tuneWith = "", tuneWas = false;
