@@ -44,7 +44,8 @@ type txItem struct {
 	wideTries int
 	wide      bool
 	done      func(bool)
-	again     func() // a position report: starts its wait over if mail begins to move while it is queued
+	again     func()      // a position report or board frame: starts its wait over if mail begins to move while it is queued
+	hold      func() bool // for a board frame, says whether it must wait
 }
 
 type airUse struct {
@@ -439,8 +440,8 @@ func (p *port) attempt() {
 		p.kick()
 		return
 	}
-	if t.again != nil && p.n.mailMoving(p) {
-		// Nor may a position report.
+	if t.again != nil && (t.hold != nil && t.hold() || t.hold == nil && p.n.mailMoving(p)) {
+		// Nor may a position report, or a question to a bulletin board.
 		p.q = p.q[1:]
 		t.again()
 		p.kick()

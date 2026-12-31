@@ -273,6 +273,13 @@ func (a *App) routes() http.Handler {
 		}
 		return nil, a.Mail(q.Action, q.ID)
 	})
+	post("/api/board", func(b []byte) (any, error) {
+		var q boardAction
+		if json.Unmarshal(b, &q) != nil {
+			return nil, errors.New("That could not be read.")
+		}
+		return nil, a.Board(q)
+	})
 	post("/api/update", func(b []byte) (any, error) {
 		var q struct{ Action, URL string }
 		json.Unmarshal(b, &q)

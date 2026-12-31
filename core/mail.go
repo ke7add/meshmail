@@ -33,6 +33,11 @@ const (
 	KindMail    = 0
 	KindReceipt = 1 // Ref was delivered
 	KindBounce  = 2 // Ref expired
+
+	// For the bulletin board, see board.go.
+	KindBulletin  = 3 // Ref holds the thread and how many days to keep it
+	KindBoardList = 4 // titles, from a cloud to a station that asked
+	KindWithdraw  = 5 // the author takes back bulletin Ref
 )
 
 const MaxSubject = 60
@@ -98,7 +103,7 @@ func DecodeMail(b []byte) (*Mail, error) {
 	m.Body = string(r.take(int(r.u16())))
 	m.Key = append([]byte(nil), r.take(32)...)
 	m.Sig = append([]byte(nil), r.take(64)...)
-	if r.bad || len(r.b) != 0 || !m.From.Valid() || !m.To.Valid() || !utf8.ValidString(m.Subject) || !utf8.ValidString(m.Body) {
+	if r.bad || len(r.b) != 0 || !m.From.Valid() || !m.To.Valid() || !utf8.ValidString(m.Subject) || m.Kind != KindBoardList && !utf8.ValidString(m.Body) {
 		return nil, errMail
 	}
 	if !ed25519.Verify(m.Key, m.content(), m.Sig) {

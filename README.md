@@ -259,6 +259,35 @@ Going on a real radio from practice switches both off. Practice stations never
 reach the internet. Versions up to 0.3.22 ignore position reports and do not
 pass them on, so the cloud between two stations has to be updated too.
 
+## Bulletins
+
+A cloud (a repeater) can keep a bulletin board that any station may read, like
+the packet BBSs of old. It is off until the cloud's owner switches it on, on
+the Bulletins screen. This has not yet been tried on the air.
+
+**Reading.** Pick a cloud and press "Get titles". Only titles you do not have
+yet are sent, and the text of a bulletin only when you fetch it. What you have
+fetched stays on your computer until it expires. Nothing is fetched unless you
+ask, and nothing about the board is sent on a timer.
+
+**Posting.** A bulletin has a title and up to 2,000 characters, no files, and
+stays up for 1 to 30 days as you choose. It travels like mail: it waits in a
+mailbox if the cloud is off, and a signed receipt comes back. It is signed, so
+nobody can change it on the way, and anyone can read it. You can take it back.
+
+**Running a board.** There are up to five threads, each with a name you choose
+and its own switch. One is enough. A thread that is off is hidden, and its
+bulletins return if it goes on again before they expire. Each thread keeps its
+newest 10. A new station's first bulletin waits for your approval unless you
+turn that off. You can remove any bulletin and block any station; blocking
+stops its bulletins and not its mail. The board is in `board.json` in the
+station's folder.
+
+All of it gives way to private mail. In simulation a short message sent while
+another station read bulletins one after another took about 4 seconds longer on
+average. Clouds up to 0.3.22 pass questions and bulletins on but cannot keep a
+board.
+
 ## Two computers
 
 On the first, open Radio and setup and tick "Let other computers join". On
@@ -333,6 +362,7 @@ lost, everyone has to install the next version by hand.
 
 - `core/` mesh frames, links, routing, mail. The `Modem` interface in
   `frame.go` is the slot for a real modem.
+- `core/board.go`, `board.go` the bulletin board.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
 - `aprs/`, `aprs.go` the one-way gateway to APRS-IS. A GPS receiver would be a
