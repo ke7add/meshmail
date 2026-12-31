@@ -1,4 +1,4 @@
-# Meshmail 0.3.19
+# Meshmail 0.3.20
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.19_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.19_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.20_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.20_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -72,11 +72,14 @@ picks one of twelve speed steps from the answer (from 0.3.19): 8PSK at 14 dB,
 then 16-QAM, 64-QAM, 256-QAM and 1024-QAM at several code rates, carrying from
 1,360 to 6,808 bytes in a piece. The steps are set from one number on the
 Radio page, the signal 64-QAM 2/3 needs (20 dB unless changed); the top step
-needs 14 dB more than that. If pieces at a step go unanswered twice, that
-step and those above it are left alone for ten minutes, then for longer each
-time it fails again, and the message is cut again to fit the step below.
-Up to 64-QAM 2/3 has worked between two stations on the air; the steps above
-it are set from tests on a wire and are still to be proven on radios.
+needs 14 dB more than that. That table only says where a link starts.
+After each long message that goes through with no piece lost, the next is
+tried one step faster (from 0.3.20). If pieces at a step go unanswered
+twice, the link drops a step and leaves the failed one alone for 20 seconds,
+then twice as long each time it fails again, up to five minutes, and the
+message is cut again to fit. 256-QAM and 1024-QAM have both worked between
+two stations on the air at 26 to 28 dB. A message may be up to 60,000
+characters.
 
 Routing traffic is signed, never encrypted. Mail was always signed. From
 0.3.9 so is what a station says of itself (repeater, mailbox, home repeater),
