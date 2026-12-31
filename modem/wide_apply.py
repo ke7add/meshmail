@@ -84,3 +84,32 @@ sub(f, "    std::unique_ptr<DecoderWide48k> decoder_w_;\n", """    std::unique_p
     }
 """)
 sub(f, "                    if (ofdm_rx)\n                        decoder_->process(buffer.data(), n, frame_callback);\n", "                    mm_keep(buffer.data(), n);\n                    if (ofdm_rx)\n                        decoder_->process(buffer.data(), n, frame_callback);\n")
+
+# From 0.3.22: several frames in one transmission. 0x2000 added to a frame's
+# mode says the next frame follows at once: the modem waits a moment for it to
+# be queued, sends it without unkeying (0.2 s apart), and only after a frame
+# without the mark sends the tail and lets go. modem73 has this for its own
+# carrier-sense mode ("burst"), up to four frames and not with VOX; here it is
+# asked for frame by frame, and with VOX a tone fills the gap so the radio
+# stays keyed.
+sub('kiss_tnc.hh', "    bool wide = false;  // Meshmail: send in the wide layout\n", "    bool wide = false;  // Meshmail: send in the wide layout\n    bool mm_more = false;  // Meshmail: the next frame follows in the same transmission\n")
+sub(f, "    void queue_data_ex(const std::vector<uint8_t>& data, int oper_mode) {\n", "    void queue_data_ex(const std::vector<uint8_t>& data, int oper_mode) {\n        bool mm_more = oper_mode >= 0 && (oper_mode & 0x2000);\n        if (mm_more) oper_mode &= ~0x2000;\n")
+sub(f, "            p.wide = (bool)encoder_w_;\n            tx_queue_.push(std::move(p));\n", "            p.wide = (bool)encoder_w_;\n            p.mm_more = mm_more;\n            tx_queue_.push(std::move(p));\n")
+sub(f, "            tx_queue_.push(TxPacket(data, oper_mode >= 0 ? oper_mode : auto_mode_for(data.size())));\n", "            TxPacket p(data, oper_mode >= 0 ? oper_mode : auto_mode_for(data.size()));\n            p.mm_more = mm_more;\n            tx_queue_.push(std::move(p));\n")
+sub(f, "                    bool have_next = remaining > 0 && tx_queue_.pop(next);\n", "                    if (cur.mm_more) {\n                        // Meshmail: the frame that follows this one is on its way.\n                        for (int w = 0; w < 100 && tx_queue_.empty() && g_running; ++w)\n                            std::this_thread::sleep_for(std::chrono::milliseconds(5));\n                        if (remaining < 1) remaining = 1;\n                    }\n                    bool have_next = remaining > 0 && tx_queue_.pop(next);\n")
+sub(f, "            int lead_samples = config_.vox_lead_ms * config_.sample_rate / 1000;\n            int tail_ms = beacon ? 0 : config_.vox_tail_ms;\n", "            int lead_samples = (first ? config_.vox_lead_ms : BURST_GAP_MS) * config_.sample_rate / 1000;\n            int tail_ms = (beacon || !last) ? 0 : config_.vox_tail_ms;\n")
+s = open(d + "/" + f).read()
+i = s.index("            // Tail tone\n")
+j = s.index("            audio_->drain_playback();\n", i)
+k = s.index("            if (g_ui_state) g_ui_state->ptt_on = false;\n", j)
+s = s[:j] + "            if (last) audio_->drain_playback();\n" + s[j + len("            audio_->drain_playback();\n"):k] + "            if (g_ui_state && last) g_ui_state->ptt_on = false;\n" + s[k + len("            if (g_ui_state) g_ui_state->ptt_on = false;\n"):]
+open(d + "/" + f, "w").write(s)
+
+# The modem says when its decoder is inside a frame, which it knows a little
+# sooner and more surely than Meshmail can tell from the count of syncs.
+# (Only the OFDM decoders: the others often think they hear a carrier in an
+# open squelch's noise.)
+sub(f, "    int64_t mm_quiet_ms() const {", "    bool mm_in_frame_ = false;\n    bool mm_rx() const { return mm_in_frame_; }\n    int64_t mm_quiet_ms() const {")
+sub(f, "                    if (dcd_active_) {\n                        if (tnow - last_dcd_ms_ > 1500 &&", "                    mm_in_frame_ = (ofdm_rx && decoder_->in_frame()) || (ofdm_rx && decoder_w_ && decoder_w_->in_frame());\n                    if (dcd_active_) {\n                        if (tnow - last_dcd_ms_ > 1500 &&")
+sub('kiss_tnc.cc', 'cJSON_AddNumberToObject(j, "mm_quiet_ms", (double)tnc.mm_quiet_ms());', 'cJSON_AddNumberToObject(j, "mm_quiet_ms", (double)tnc.mm_quiet_ms());\n                cJSON_AddBoolToObject(j, "mm_rx", tnc.mm_rx());')
+print("frames in one transmission added to", d)
