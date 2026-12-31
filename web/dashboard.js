@@ -255,6 +255,8 @@ function drawStats(ps) {
   set(D.stats, tiles, () => tiles.map(([p, t, v, n]) => h("button", { type: "button", onclick: () => go(p) }, h("span", {}, t), h("strong", {}, v), h("span", {}, n))));
 }
 
+const out = (href, t) => h("a", { href, target: "_blank", rel: "noreferrer" }, t);
+
 function drawArea() {
   const m = S.map, mb = n => n > 0 ? "about " + Math.max(1, Math.round(n * .55)) + " MB" : "";
   set(D.area, [m.here, m.need, m.busy, m.done, m.total, m.note, m.bad, m.pieces.length], () => [
@@ -264,7 +266,8 @@ function drawArea() {
           h("p", { class: "note" }, "The download site, github.com, can tell roughly where you are from the pieces asked for."),
           h("div", { class: "row tight" }, btn("Get the map (" + mb(m.need.length) + ")", () => mapDo({ action: "fetch" }), { main: true }), btn("Load it from a file", () => D.loadFile()))) : null,
     m.note && !m.busy ? h("p", { class: m.bad ? "note err" : "note" }, m.note) : null,
-    m.pieces.length ? h("p", { class: "note" }, "Roads, water and towns © OpenStreetMap contributors, Overture Maps Foundation. Hills: Terrain Tiles by Mapzen, from USGS and other open data.") : null]);
+    m.pieces.length ? h("p", { class: "note" }, "Roads, water and towns ", out("https://www.openstreetmap.org/copyright", "© OpenStreetMap contributors"), ", Overture Maps Foundation, under the ", out("https://opendatacommons.org/licenses/odbl/1-0/", "Open Database License"),
+      ". Hills from Terrain Tiles by Mapzen: 3DEP, GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey. Canada terrain data contains information licensed under the ", out("https://open.canada.ca/en/open-government-licence-canada", "Open Government Licence – Canada"), ". Sea floor: ETOPO1, U.S. National Oceanic and Atmospheric Administration.") : null]);
   set(D.keep, [m.pieces.length, m.busy, arm === "maps"], () => [btn("Load a map from a file", () => D.loadFile(), { disabled: m.busy }),
     m.pieces.length ? h("a", { class: "b", href: "/api/map/skyhop73-map.zip", download: "skyhop73-map.zip" }, "Save the map to a file (" + Math.max(1, Math.round(m.pieces.reduce((n, p) => n + p.size, 0) / 1048576)) + " MB)") : null,
     m.pieces.length ? btn(arm === "maps" ? "Remove them: are you sure?" : "Remove saved maps", () => { if (confirmOnce("maps")) mapDo({ action: "clear" }); }, { disabled: m.busy }) : null]);

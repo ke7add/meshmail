@@ -6,6 +6,7 @@ package maps
 import (
 	"archive/zip"
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -386,9 +387,19 @@ func (s *Store) Part(n, file string) ([]byte, error) {
 	return part(z, file, mostLines)
 }
 
+// The licence and credits of the map data. They go wherever the data goes.
+//
+//go:embed LICENSE.txt
+var license []byte
+
 // Save writes every kept piece as one file, for a station without internet.
 func (s *Store) Save(w io.Writer) error {
 	z := zip.NewWriter(w)
+	if f, err := z.Create("LICENSE.txt"); err != nil {
+		return err
+	} else if _, err := f.Write(license); err != nil {
+		return err
+	}
 	for _, p := range s.View(0, 0, false).Pieces {
 		b, err := os.ReadFile(filepath.Join(s.dir, p.Name+".map"))
 		if os.IsNotExist(err) {

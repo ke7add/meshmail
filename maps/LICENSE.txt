@@ -1,0 +1,30 @@
+SkyHop73 local map pieces: license and credits
+
+These map files are made available under the Open Database License 1.0:
+https://opendatacommons.org/licenses/odbl/1-0/
+Any rights in individual contents of the database are licensed under the
+Database Contents License: https://opendatacommons.org/licenses/dbcl/1-0/
+You may copy, share and change them if you keep this credit and share what you
+make from the data under the same license. This is not the license of the
+SkyHop73 program.
+
+Roads, rivers, lakes and towns
+  (c) OpenStreetMap contributors, Overture Maps Foundation (overturemaps.org).
+  Available under the Open Database License.
+  https://www.openstreetmap.org/copyright
+  Taken from Overture Maps release 2026-12-16.0. A few roads: data from TomTom,
+  through Overture Maps, under the same license.
+  Changed for SkyHop73: chosen, simplified, and cut into squares.
+
+Hills
+  Shaded for SkyHop73 from Terrain Tiles, first made by Mapzen:
+  https://registry.opendata.aws/terrain-tiles/
+  * United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data
+    courtesy of the U.S. Geological Survey.
+  * Canada terrain data contains information licensed under the Open Government
+    Licence - Canada: https://open.canada.ca/en/open-government-licence-canada
+  * Global ETOPO1 terrain data: U.S. National Oceanic and Atmospheric
+    Administration.
+
+None of these sources endorses SkyHop73. The map comes without any warranty. Do
+not rely on it for navigation or for safety.

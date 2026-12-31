@@ -15,6 +15,7 @@ Z = 11            # zoom of the terrain tiles
 TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium'
 merc = lambda la: math.degrees(math.asinh(math.tan(math.radians(la))))
 n = 2 ** Z
+LICENSE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'LICENSE.txt'), 'rb').read()  # check it covers the sources of a new region
 tx = lambda lo: (lo + 180) / 360 * n * 256
 ty = lambda la: (180 - merc(la)) / 360 * n * 256
 
@@ -106,7 +107,7 @@ def piece(a):
              minor=path(merged(road['tertiary']), 1.8, 25), mid=path(merged(road['secondary']), 1.4, 10), major=path(merged(road['motorway'] + road['trunk'] + road['primary']), 1.1, 5), shields=shields, towns=towns)
     if not (v['minor'] or v['mid'] or v['major'] or towns or v['rivers']): return name, 0  # open sea
     with zipfile.ZipFile(f'{out}/{name}.map', 'w') as z:
-        for f, b, how in (('lines.json', json.dumps(v, separators=(',', ':'), ensure_ascii=False).encode(), zipfile.ZIP_DEFLATED), ('relief.jpg', relief(lat, lon, h), zipfile.ZIP_STORED)):
+        for f, b, how in (('lines.json', json.dumps(v, separators=(',', ':'), ensure_ascii=False).encode(), zipfile.ZIP_DEFLATED), ('relief.jpg', relief(lat, lon, h), zipfile.ZIP_STORED), ('LICENSE.txt', LICENSE, zipfile.ZIP_DEFLATED)):
             i = zipfile.ZipInfo(f, (2026, 1, 1, 0, 0, 0)); i.compress_type = how; z.writestr(i, b)
     return name, os.path.getsize(f'{out}/{name}.map')
 
