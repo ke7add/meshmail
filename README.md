@@ -19,7 +19,8 @@ service, the data folder and the update address are still named `meshmail`,
 so that stations already running keep their mail and update themselves.
 
 **Clouds** are what hams know as repeaters and iGates: stations that pass
-messages on for others, or pass positions on to the internet. An *area cloud* (area repeater) serves the stations near it. A
+messages on for others, or pass positions on to the internet. An *area cloud*
+(area repeater) serves the stations near it. A
 *backbone cloud* (backbone repeater) also keeps the routes between clouds.
 
 ## Start it
@@ -144,8 +145,8 @@ From 0.3.23:
   newer version came out after the last check. If that happens on an older
   version, press "Check now", then "Install and restart".
 
-Update every station. Mail with a 0.3.22 station should work, without these
-gains, but this has not been tried.
+Update every station, both ends together. Mail with a 0.3.22 station works, but
+the older one still refuses a long message that changes speed on the way.
 
 Routing traffic is signed, never encrypted. Mail was always signed. From
 0.3.9 so is what a station says of itself (repeater, mailbox, home repeater),
