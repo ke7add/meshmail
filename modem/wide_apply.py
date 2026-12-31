@@ -113,3 +113,57 @@ sub(f, "    int64_t mm_quiet_ms() const {", "    bool mm_in_frame_ = false;\n   
 sub(f, "                    if (dcd_active_) {\n                        if (tnow - last_dcd_ms_ > 1500 &&", "                    mm_in_frame_ = (ofdm_rx && decoder_->in_frame()) || (ofdm_rx && decoder_w_ && decoder_w_->in_frame());\n                    if (dcd_active_) {\n                        if (tnow - last_dcd_ms_ > 1500 &&")
 sub('kiss_tnc.cc', 'cJSON_AddNumberToObject(j, "mm_quiet_ms", (double)tnc.mm_quiet_ms());', 'cJSON_AddNumberToObject(j, "mm_quiet_ms", (double)tnc.mm_quiet_ms());\n                cJSON_AddBoolToObject(j, "mm_rx", tnc.mm_rx());')
 print("frames in one transmission added to", d)
+
+# How loud the receiver's hiss is above the signal's own frequencies. An FM
+# receiver with its squelch open hisses on an empty channel, and the hiss goes
+# as soon as a carrier comes, before any sound is sent on it. The level of the
+# whole audio does not show that: a signal can be as loud as the hiss. Up here
+# there is no signal, only hiss. radio/hiss.go decides what it means.
+sub(f, "    int64_t mm_quiet_ms() const {", """    struct MmBiquad {
+        double b0, b1, b2, a1, a2, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        MmBiquad(bool high, double hz, double q, double rate) {
+            double w = 2 * 3.14159265358979 * hz / rate, c = std::cos(w), al = std::sin(w) / (2 * q), a0 = 1 + al;
+            b1 = (high ? -(1 + c) : 1 - c) / a0;
+            b0 = b2 = std::fabs(b1) / 2;
+            a1 = -2 * c / a0;
+            a2 = (1 - al) / a0;
+        }
+        double operator()(double x) {
+            double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = x; y2 = y1; y1 = y;
+            return y;
+        }
+    };
+    std::vector<MmBiquad> mm_hiss_f_;
+    double mm_hiss_sum_ = 0, mm_hiss_last_[3] = {0, 0, 0};
+    int mm_hiss_n_ = 0;
+    std::atomic<float> mm_hiss_db_{0.0f};  // 0: nothing measured yet
+    float mm_hiss_db() const { return mm_hiss_db_.load(); }
+    void mm_hiss(const float *b, int n) {
+        const double rate = config_.sample_rate;
+        if (mm_hiss_f_.empty()) {
+            // The signal ends 1200 Hz above its centre and is far stronger, so the edge is steep.
+            double lo = std::max(5000, config_.center_freq + 2600), hi = lo + 2500;
+            if (hi > rate * 0.45) return;
+            for (double q : {0.5043, 0.5412, 0.6302, 0.8213, 1.3066, 3.8306})
+                mm_hiss_f_.emplace_back(true, lo, q, rate);
+            for (double q : {0.5412, 1.3066})
+                mm_hiss_f_.emplace_back(false, hi, q, rate);
+        }
+        for (int i = 0; i < n; i++) {
+            double x = b[i] + 1e-12;
+            for (auto &g : mm_hiss_f_) x = g(x);
+            mm_hiss_sum_ += x * x;
+            if (++mm_hiss_n_ < rate / 50) continue;
+            mm_hiss_last_[2] = mm_hiss_last_[1];
+            mm_hiss_last_[1] = mm_hiss_last_[0];
+            mm_hiss_last_[0] = mm_hiss_sum_ / mm_hiss_n_;
+            mm_hiss_sum_ = mm_hiss_n_ = 0;
+            double p = (mm_hiss_last_[0] + mm_hiss_last_[1] + mm_hiss_last_[2]) / 3;
+            mm_hiss_db_.store((float)std::max(-100.0, 10 * std::log10(p + 1e-12)));
+        }
+    }
+    int64_t mm_quiet_ms() const {""")
+sub(f, "                    mm_keep(buffer.data(), n);\n", "                    mm_keep(buffer.data(), n);\n                    mm_hiss(buffer.data(), n);\n")
+sub('kiss_tnc.cc', 'cJSON_AddBoolToObject(j, "mm_rx", tnc.mm_rx());', 'cJSON_AddBoolToObject(j, "mm_rx", tnc.mm_rx());\n                cJSON_AddNumberToObject(j, "mm_hiss_db", tnc.mm_hiss_db());')
+print("the hiss meter added to", d)

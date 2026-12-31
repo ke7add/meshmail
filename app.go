@@ -634,6 +634,9 @@ type radioView struct {
 	Now     float64  `json:"now"`   // receive audio right now, dBFS
 	Quiet   int      `json:"quiet"` // ms since anything was heard
 	Stuck   bool     `json:"stuck"` // sound never stops: the squelch is open
+	Open    bool     `json:"open"`  // frames silence the receiver's hiss: the squelch is open, and that is used
+	Idle    float64  `json:"idle"`  // the hiss of an empty channel, dBFS; 0 if not known
+	Hiss    float64  `json:"hiss"`  // and now
 	Lines   []string `json:"lines"` // the modem's own last words
 	Tune    tuneView `json:"tune"`  // the last transmit level test
 }
@@ -698,6 +701,7 @@ func (a *App) State(view string) *State {
 			r.Status, r.OK = e.link.Status()
 			r.Lines, r.Level, r.Keyed = e.link.Detail()
 			r.Live, r.Now, r.Quiet, r.Stuck = e.link.Sense()
+			r.Open, r.Idle, r.Hiss = e.link.Squelch()
 			s.Link, s.LinkOK = r.Status, r.OK
 		}
 		return nil
