@@ -22,7 +22,7 @@ func TestMapScreens(t *testing.T) {
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked <- r.URL.Path; http.NotFound(w, r) }))
 	defer site.Close()
 	a := newApp(t, t.TempDir(), `{"call":"W7AAA"}`)
-	a.maps.URL = site.URL + "/"
+	a.maps.URL = site.URL
 	srv := httptest.NewServer(guard(a.routes(), ""))
 	defer srv.Close()
 	post := func(path string, b []byte) string {
@@ -72,10 +72,6 @@ func TestMapScreens(t *testing.T) {
 	if s := post("/api/map", []byte(`{"action":"fetch"}`)); !strings.Contains(s, "ok") {
 		t.Error("fetch: ", s)
 	}
-	for range len(m.Need) - 1 {
-		if p := <-asked; p == "/N44W122.map" {
-			t.Error("asked for a piece it has")
-		}
-	}
+	<-asked // now that the owner said so
 	a.maps.Close()
 }

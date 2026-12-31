@@ -6,9 +6,14 @@ for their south-west corner: `N44W122.map` covers 44 to 45 north and 122 to
 its owner presses "Get the map", and keeps them in the `maps` folder of its
 data. After that it needs no internet. A piece is about half a megabyte.
 
-The pieces are looked for at `Site` in `maps.go`:
-`https://github.com/ke7add/meshmail/releases/download/maps-1/`. A piece that
-is not there only means that the map stays plain in that square.
+The pieces are all in one file, `skyhop73-map.zip`, in the maps-1 release of
+this repository (`Site` in `maps.go`). A station does not download the file: it
+reads the list at its end and then only the pieces it needs. A piece that is not
+there only means that the map stays plain in that square.
+
+To add regions, put the new pieces and the old ones into one zip, stored and not
+compressed (`zip -0 skyhop73-map.zip LICENSE.txt *.map`), and replace the file in
+that release. Stations find it at the same address.
 
 **The maps-1 release must never be marked as the latest one.** Stations look
 for new versions at `releases/latest`. Tick "Set as a pre-release" for it.

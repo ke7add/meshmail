@@ -72,33 +72,41 @@ func done(t *testing.T, s *Store) View {
 
 func TestFetchKeepAndCarry(t *testing.T) {
 	var mu sync.Mutex
-	asked, broken := []string{}, false
+	asked, broken := 0, false
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	add := func(n string, c []byte) {
+		w, _ := z.CreateHeader(&zip.FileHeader{Name: n, Method: zip.Store})
+		w.Write(c)
+	}
+	add("N44W122.map", made(t, 44, -122, nil))
+	add("N10W010.map", make([]byte, 2*farEnd)) // so that not all is in the end
+	add("N43W122.map", made(t, 43, -122, nil))
+	z.Close()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		if r.UserAgent() != "SkyHop73/test" {
 			t.Error("asked as ", r.UserAgent())
 		}
-		n := strings.TrimSuffix(r.URL.Path[1:], ".map")
-		asked = append(asked, n)
-		switch {
-		case broken:
-			w.Write([]byte("<html>not a map"))
-		case n == "N44W122":
-			w.Write(made(t, 44, -122, nil))
-		case n == "N43W122":
-			w.Write(made(t, 43, -122, nil))
-		default:
-			http.NotFound(w, r)
+		asked++
+		if strings.HasPrefix(r.Header.Get("Range"), "bytes=-") {
+			w.WriteHeader(http.StatusNotImplemented) // as GitHub's store does
+			return
 		}
+		if broken {
+			w.Write([]byte("<html>not a map"))
+			return
+		}
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b.Bytes()))
 	}))
 	defer srv.Close()
 	dir := filepath.Join(t.TempDir(), "maps")
 	s := Open(dir, "SkyHop73/test")
-	s.URL = srv.URL + "/"
+	s.URL = srv.URL
 
 	broken = true
-	if v := s.View(44.05, -121.3, true); len(v.Need) == 0 || len(asked) != 0 {
+	if v := s.View(44.05, -121.3, true); len(v.Need) == 0 || asked != 0 {
 		t.Fatal("asked for something before the owner said so, or needs nothing")
 	}
 	s.Fetch(44.05, -121.3)
@@ -106,7 +114,7 @@ func TestFetchKeepAndCarry(t *testing.T) {
 		t.Error("kept a page that is not a map: ", v)
 	}
 	mu.Lock()
-	broken, asked = false, nil
+	broken = false
 	mu.Unlock()
 
 	if err := s.Fetch(44.05, -121.3); err != nil {
@@ -152,7 +160,7 @@ func TestStop(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-hold; http.NotFound(w, r) }))
 	defer srv.Close()
 	s := Open(t.TempDir(), "")
-	s.URL = srv.URL + "/"
+	s.URL = srv.URL
 	s.Fetch(44, -121)
 	if s.Fetch(44, -121) == nil {
 		t.Error("two fetches at once")

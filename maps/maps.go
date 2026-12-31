@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image/jpeg"
 	"io"
 	"math"
@@ -26,8 +27,9 @@ import (
 )
 
 const (
-	// Site is where the pieces are kept.
-	Site = "https://github.com/ke7add/meshmail/releases/download/maps-1/"
+	// Site is where the pieces are kept, all in one zip. A station asks for
+	// the parts of it that it needs.
+	Site = "https://github.com/ke7add/meshmail/releases/download/maps-1/skyhop73-map.zip"
 	// Reach is how far around a place the map goes, in miles.
 	Reach = 75
 
@@ -213,14 +215,17 @@ var errNone = errors.New("no such piece")
 
 func (s *Store) fetch(want []string) {
 	got, none := 0, 0
-	var bad error
+	from, bad := s.site()
+	if bad != nil {
+		want = nil
+	}
 	for _, n := range want {
 		select {
 		case <-s.stop:
 			return
 		default:
 		}
-		err := s.fetchOne(n)
+		err := s.fetchOne(from, n)
 		s.mu.Lock()
 		switch {
 		case err == nil:
@@ -258,31 +263,136 @@ func (s *Store) fetch(want []string) {
 	}
 }
 
-func (s *Store) fetchOne(n string) error {
-	q, err := http.NewRequest("GET", s.URL+n+".map", nil)
-	if err != nil {
-		return errors.New("The map address is wrong.")
+// site reads which pieces the map site has.
+func (s *Store) site() (*zip.Reader, error) {
+	f := &far{s: s}
+	if err := f.open(); errors.Is(err, errNone) {
+		return &zip.Reader{}, nil
+	} else if err != nil {
+		return nil, err
 	}
-	q.Header.Set("User-Agent", s.Agent)
-	r, err := s.Client.Do(q)
+	z, err := zip.NewReader(f, f.size)
+	if f.err != nil {
+		return nil, f.err
+	} else if err != nil {
+		return nil, errNotMap
+	}
+	return z, nil
+}
+
+func (s *Store) fetchOne(from *zip.Reader, n string) error {
+	for _, e := range from.File {
+		if e.Name != n+".map" {
+			continue
+		}
+		if e.Method != zip.Store || e.UncompressedSize64 > mostPiece || e.CompressedSize64 != e.UncompressedSize64 {
+			return errNotMap
+		}
+		r, err := e.OpenRaw()
+		b := make([]byte, e.UncompressedSize64)
+		if err == nil {
+			_, err = io.ReadFull(r, b)
+		}
+		if err != nil {
+			return errPart
+		}
+		if crc32.ChecksumIEEE(b) != e.CRC32 || check(n, b) != nil {
+			return errNotMap
+		}
+		return s.keep(n, b)
+	}
+	return errNone
+}
+
+var (
+	errNotMap = errors.New("What the map site sent is not a map, so it was not kept.")
+	errPart   = errors.New("The map did not arrive whole. Try again.")
+)
+
+// far reads parts of the zip on the map site. Its end, which lists the pieces,
+// is read once and kept.
+type far struct {
+	s         *Store
+	size, off int64 // of the whole; where the end begins
+	end       []byte
+	err       error
+}
+
+const farEnd = 256 << 10 // room for a list of some 2,000 pieces
+
+func (f *far) open() error {
+	// GitHub's store does not know "the last so many bytes", so ask the size.
+	_, _, size, err := f.get("bytes=0-0", 1)
 	if err != nil {
-		return errors.New("The map site could not be reached. Check the internet connection, or load a map from a file.")
+		return err
+	}
+	from := max(0, size-farEnd)
+	b, at, all, err := f.get(fmt.Sprintf("bytes=%d-%d", from, size-1), farEnd)
+	if err == nil && (at != from || all != size || int64(len(b)) != size-from) {
+		err = errPart
+	}
+	f.end, f.off, f.size = b, at, size
+	return err
+}
+
+func (f *far) ReadAt(b []byte, off int64) (int, error) {
+	if off < 0 || off >= f.size {
+		return 0, io.EOF
+	}
+	if off >= f.off {
+		n := copy(b, f.end[off-f.off:])
+		if n < len(b) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+	want := min(int64(len(b)), f.size-off)
+	got, at, _, err := f.get(fmt.Sprintf("bytes=%d-%d", off, off+want-1), want)
+	if err == nil && (at != off || int64(len(got)) != want) {
+		err = errPart
+	}
+	if err != nil {
+		f.err = err
+		return 0, err
+	}
+	n := copy(b, got)
+	if n < len(b) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// get asks for one part, and tells where it begins and the size of the whole.
+func (f *far) get(what string, most int64) (b []byte, at, size int64, err error) {
+	q, err := http.NewRequest("GET", f.s.URL, nil)
+	if err != nil {
+		return nil, 0, 0, errors.New("The map address is wrong.")
+	}
+	q.Header.Set("User-Agent", f.s.Agent)
+	q.Header.Set("Range", what)
+	r, err := f.s.Client.Do(q)
+	if err != nil {
+		return nil, 0, 0, errors.New("The map site could not be reached. Check the internet connection, or load a map from a file.")
 	}
 	defer r.Body.Close()
-	if r.StatusCode == http.StatusNotFound {
-		return errNone
+	switch r.StatusCode {
+	case http.StatusPartialContent:
+	case http.StatusNotFound:
+		return nil, 0, 0, errNone
+	case http.StatusOK, http.StatusRequestedRangeNotSatisfiable:
+		return nil, 0, 0, errNotMap
+	default:
+		return nil, 0, 0, fmt.Errorf("The map site answered with error %d. Try again later.", r.StatusCode)
 	}
-	if r.StatusCode != http.StatusOK {
-		return fmt.Errorf("The map site answered with error %d. Try again later.", r.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, mostPiece+1))
+	b, err = io.ReadAll(io.LimitReader(r.Body, most+1))
 	if err != nil {
-		return errors.New("The map did not arrive whole. Try again.")
+		return nil, 0, 0, errPart
 	}
-	if err := check(n, b); err != nil {
-		return errors.New("What the map site sent is not a map, so it was not kept.")
+	var last int64
+	if _, err := fmt.Sscanf(r.Header.Get("Content-Range"), "bytes %d-%d/%d", &at, &last, &size); err != nil || at < 0 || size <= last || last-at+1 != int64(len(b)) || int64(len(b)) > most {
+		return nil, 0, 0, errNotMap
 	}
-	return s.keep(n, b)
+	return b, at, size, nil
 }
 
 func (s *Store) keep(n string, b []byte) error {
