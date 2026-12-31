@@ -321,7 +321,7 @@ function radioForm() {
       d.ptt === "cm108" ? [h("p", { class: "note" }, rdev && (rdev.cm108 || []).length ? "Found: " + rdev.cm108.join(", ") + "." : "No CM108 keying interface is connected right now."), h("label", { class: "f" }, "Pin on the chip (3 on nearly every interface)", txt("gpio", "3", true))] : null,
       d.ptt === "com" ? [h("label", { class: "f" }, "Serial port", txt("comPort", "COM4 or /dev/ttyUSB0")), h("label", { class: "f" }, "Line", sel("comLine", [["rts", "RTS"], ["dtr", "DTR"], ["both", "Both"], ["-rts", "RTS, inverted"], ["-dtr", "DTR, inverted"]]))] : null,
       h("label", { class: "f" }, "Transmit audio level, 5 to 100 percent", txt("txLevel", "60", true)),
-      h("label", { class: "f" }, "Wait after keying before data, 50 to 2500 ms", txt("txDelay", "300", true)),
+      h("label", { class: "f" }, "Wait after keying before data, 20 to 2500 ms", txt("txDelay", "300", true)),
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone before each frame, 50 to 2000 ms. Shorter is faster; too short and the start of each frame is lost", txt("voxLead", "550", true)) : null,
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone after each frame, 50 to 2000 ms", txt("voxTail", "500", true)) : null,
       h("label", { class: "f" }, "Signal the other station must report before the fastest mode is used, 15 to 40 dB. Lower is faster on middling links, but frames are lost more often", txt("fastAt", "20", true)),
