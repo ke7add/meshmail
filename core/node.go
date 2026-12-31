@@ -1089,6 +1089,7 @@ const (
 	whyHops    = 3
 	whyNoRoute = 4 // known, but no way to its repeater
 	whySilent  = 5 // sent, but no answer came back
+	whyDamaged = 6 // it arrived, but did not make up the message
 )
 
 func (n *Node) whyNot(dst Addr) byte {

@@ -209,6 +209,7 @@ type xfer struct {
 	has      spans         // what has arrived, by the receiver's lists
 	hasAt    Addr          // and which station has it
 	ask      bool          // the next piece goes alone, to hear what has arrived
+	cuts     map[int]int   // the piece sizes used so far, by the number of pieces
 	hi       int           // one more than the highest piece sent so far
 }
 
@@ -320,6 +321,14 @@ func (x *xfer) begin() {
 	}
 	x.round++
 	again := x.hi > 0 // pieces of another cut have gone out
+	if nb := n.nb[x.target]; nb == nil || nb.Caps&capResend == 0 {
+		// A version before 0.3.23 tells one cut from another only by the
+		// number of pieces. A cut into as many as before gets one more, or
+		// that station puts pieces of both together and refuses the message.
+		for k := (len(b) + size - 1) / size; k > 1 && x.cuts[k] > 0 && x.cuts[k] != size; k++ {
+			size = (len(b) + k) / (k + 1)
+		}
+	}
 	x.frags, x.todo, x.polls, x.started = nil, nil, 0, false
 	x.hi = 0
 	for len(b) > 0 {
@@ -327,6 +336,10 @@ func (x *xfer) begin() {
 		x.frags = append(x.frags, b[:k])
 		b = b[k:]
 	}
+	if x.cuts == nil {
+		x.cuts = map[int]int{}
+	}
+	x.cuts[len(x.frags)] = size
 	if len(x.frags) > maxPieces {
 		x.n.step(it, "It is too long to send in pieces this small")
 		x.end()
@@ -493,6 +506,8 @@ func (x *xfer) failed(why byte, home Addr) {
 			n.step(it, "Nobody in reach knows "+it.Mail.To.String())
 		case whyNoRoute:
 			n.step(it, "There is no route to "+it.Mail.To.String()+" right now")
+		case whyDamaged:
+			n.step(it, "All of it reached "+it.Mail.To.String()+", but it did not fit together there")
 		default:
 			n.step(it, "No answer came back from "+it.Mail.To.String())
 		}
@@ -633,6 +648,9 @@ func (n *Node) onStatus(f *Frame) {
 	code := r.u8()
 	x := n.xfers[id]
 	if r.bad || x == nil || f.Src != x.target {
+		if code == stAccepted && !r.bad {
+			n.lateReceipt(f.Src, id, r)
+		}
 		return
 	}
 	it := x.it
@@ -718,19 +736,10 @@ func (n *Node) onStatus(f *Frame) {
 			n.Store.Remove(id)
 			return
 		}
-		var key []byte
-		if len(r.b) < 32+64 {
-			// A receipt without the key, from a station whose key we hold.
-			key = n.Store.State.Contacts[it.Mail.To.String()]
-		} else {
-			key = r.take(32)
+		if key := n.receiptKey(it, r); key != nil {
+			x.end()
+			n.delivered(it, n.checkKey(it.Mail.To, key))
 		}
-		sig := r.take(64)
-		if r.bad || len(key) != 32 || !ed25519.Verify(key, receiptText(id, it.Mail.To), sig) {
-			return
-		}
-		x.end()
-		n.delivered(it, n.checkKey(it.Mail.To, key))
 	case stRefused:
 		x.end()
 		if it.Box == Held {
@@ -740,9 +749,44 @@ func (n *Node) onStatus(f *Frame) {
 		it.Status = Expired
 		n.step(it, x.target.String()+" refused this message")
 		n.Store.Save(it)
+	case stDamaged:
+		x.failed(whyDamaged, None)
 	default:
 		x.failed(whySilent, None)
 	}
+}
+
+// receiptKey gives the key that signed a receipt for a message of ours, or
+// nil if it is no good.
+func (n *Node) receiptKey(it *Item, r reader) []byte {
+	// A receipt without the key is from a station whose key we hold.
+	key := n.Store.State.Contacts[it.Mail.To.String()]
+	if len(r.b) >= 32+64 {
+		key = r.take(32)
+	}
+	sig := r.take(64)
+	if r.bad || len(key) != 32 || !ed25519.Verify(key, receiptText(it.Mail.ID, it.Mail.To), sig) {
+		return nil
+	}
+	return key
+}
+
+// lateReceipt takes the addressee's signed receipt when this station has
+// given up on the message for now, or has gone on to a mailbox with it. A
+// piece already on its way can complete it at the far end after that.
+func (n *Node) lateReceipt(from Addr, id MailID, r reader) {
+	it := n.Store.Items[id]
+	if it == nil || it.Box != Sent || it.Status == Delivered || from != it.Mail.To {
+		return
+	}
+	key := n.receiptKey(it, r)
+	if key == nil {
+		return
+	}
+	if x := n.xfers[id]; x != nil {
+		x.end()
+	}
+	n.delivered(it, n.checkKey(from, key))
 }
 
 func (n *Node) delivered(it *Item, keyState string) {

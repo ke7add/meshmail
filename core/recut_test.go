@@ -1,7 +1,9 @@
 package core
 
 import (
+	"crypto/ed25519"
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -69,4 +71,46 @@ func TestMixedPieces(t *testing.T) {
 		t.Error("pieces of two cuts never came together, so nothing was tried")
 	}
 	t.Logf("pieces of two cuts came together %d times", mixed)
+}
+
+// TestLateReceipt: the addressee's receipt comes after the sender has closed
+// the transfer, as on the air on 31 December 2026, when the message had been
+// called damaged and then completed by a piece already on its way.
+func TestLateReceipt(t *testing.T) {
+	a, b, other := signNode(t, "QK1AAA"), signNode(t, "QK2BBB"), signNode(t, "QK2BBB")
+	it, err := a.Compose(b.Cfg.Call, "x", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := it.Mail.ID
+	status := func(by *Node, code byte, rest []byte) {
+		a.onStatus(&Frame{Type: TStatus, Src: by.Cfg.Call, Prev: by.Cfg.Call, Dst: a.Cfg.Call, Next: a.Cfg.Call,
+			Payload: append(append(append([]byte(nil), id[:]...), code), rest...)})
+	}
+	sign := func(by *Node) []byte {
+		k := by.Store.Key()
+		return append(append([]byte(nil), k.Public().(ed25519.PublicKey)...), ed25519.Sign(k, receiptText(id, b.Cfg.Call))...)
+	}
+	a.xfers[id] = &xfer{n: a, it: it, target: b.Cfg.Call}
+	status(b, stDamaged, nil)
+	last := it.Steps[len(it.Steps)-2:]
+	if a.xfers[id] != nil || it.Status != Waiting || !strings.Contains(last[0].Text, "did not fit together") {
+		t.Fatalf("after the damaged answer: %v, %v", it.Status, last)
+	}
+	bad := sign(b)
+	bad[40] ^= 1
+	status(b, stAccepted, bad)
+	status(b, stAccepted, nil)
+	if it.Status == Delivered {
+		t.Fatal("a receipt with a wrong signature was taken")
+	}
+	status(b, stAccepted, sign(b))
+	if it.Status != Delivered {
+		t.Fatal("the late receipt was not taken")
+	}
+	n := len(it.Steps)
+	status(other, stAccepted, sign(other))
+	if len(it.Steps) != n {
+		t.Error("a second receipt was taken")
+	}
 }
