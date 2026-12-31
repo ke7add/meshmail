@@ -135,6 +135,9 @@ From 0.3.23:
   itself from the first frame it receives. Not used in wide mode.
 - The time shown before sending comes from this station's own radio and links.
 - Positions and the iGate: see below.
+- An update no longer fails with "The release site has no file named" when a
+  newer version came out after the last check. If that happens on an older
+  version, press "Check now", then "Install and restart".
 
 Update every station. Mail with a 0.3.22 station should work, without these
 gains, but this has not been tried.

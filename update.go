@@ -146,6 +146,10 @@ func httpsOnly(r *http.Request, via []*http.Request) error {
 	return nil
 }
 
+type noFile string
+
+func (n noFile) Error() string { return "The release site has no file named " + string(n) + "." }
+
 // get reads a plain file from an ordinary website folder. It says who is
 // asking, because many sites turn away programs that do not, and it asks for a
 // fresh copy, because many sites keep old ones.
@@ -173,7 +177,7 @@ func (u *Updater) get(name string, limit int64) (io.ReadCloser, error) {
 	}
 	if r.StatusCode == 404 || r.StatusCode == 200 && strings.HasPrefix(r.Header.Get("Content-Type"), "text/html") {
 		r.Body.Close()
-		return nil, errors.New("The release site has no file named " + name + ".")
+		return nil, noFile(name)
 	}
 	if r.StatusCode != 200 {
 		r.Body.Close()
@@ -194,33 +198,37 @@ func (u *Updater) Check() error {
 	if err != nil {
 		return err
 	}
-	return end(func() error {
-		r, err := u.get(release.ListName, release.MaxList+1)
-		if err != nil {
-			return err
-		}
-		defer r.Close()
-		b, err := io.ReadAll(r)
-		if err != nil {
-			return errors.New("The release list did not arrive whole.")
-		}
-		l, err := u.trust.Verify(b, time.Now())
-		if err != nil {
-			return err
-		}
-		newer := release.Newer(l.Version, version)
-		if _, err := u.file(l); newer && err != nil {
-			return err
-		}
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		u.view.Check = time.Now().Unix()
-		u.list, u.view.Found, u.view.Notes = nil, "", ""
-		if newer {
-			u.list, u.view.Found, u.view.Notes = l, l.Version, l.Notes
-		}
-		return nil
-	}())
+	_, err = u.look()
+	return end(err)
+}
+
+// look reads the signed list, and offers what it holds if that is newer.
+func (u *Updater) look() (*release.List, error) {
+	r, err := u.get(release.ListName, release.MaxList+1)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, errors.New("The release list did not arrive whole.")
+	}
+	l, err := u.trust.Verify(b, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	newer := release.Newer(l.Version, version)
+	if _, err := u.file(l); newer && err != nil {
+		return nil, err
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.view.Check = time.Now().Unix()
+	u.list, u.view.Found, u.view.Notes = nil, "", ""
+	if newer {
+		u.list, u.view.Found, u.view.Notes = l, l.Version, l.Notes
+	}
+	return l, nil
 }
 
 // file picks this computer's file, and refuses old or failed versions.
@@ -238,7 +246,9 @@ func (u *Updater) file(l *release.List) (release.File, error) {
 	return f, nil
 }
 
-// InstallFound downloads and installs what the last check found.
+// InstallFound downloads and installs the newest version. It reads the list
+// again first: the site keeps only the newest release at its address, so the
+// file that an earlier check found is gone once a newer release is out.
 func (u *Updater) InstallFound() error {
 	end, err := u.begin("Downloading")
 	if err != nil {
@@ -246,24 +256,33 @@ func (u *Updater) InstallFound() error {
 	}
 	return end(func() error {
 		u.mu.Lock()
-		l := u.list
+		found := u.list != nil
 		u.mu.Unlock()
-		if l == nil {
+		if !found {
 			return errors.New("Check for updates first.")
 		}
-		if !time.Now().Before(l.Expires) {
-			return errors.New("That check is out of date. Check again.")
+		for last := false; ; last = true {
+			l, err := u.look()
+			if err != nil {
+				return err
+			}
+			f, err := u.file(l)
+			if err != nil {
+				return err
+			}
+			r, err := u.get(f.Name, f.Size+1)
+			if errors.As(err, new(noFile)) {
+				if !last {
+					continue // a release may have come out since the list was read
+				}
+				return fmt.Errorf("%w The release may still be going up. Try again in a few minutes, or install from a file.", err)
+			}
+			if err != nil {
+				return err
+			}
+			defer r.Close()
+			return u.install(l, f, r)
 		}
-		f, err := u.file(l)
-		if err != nil {
-			return err
-		}
-		r, err := u.get(f.Name, f.Size+1)
-		if err != nil {
-			return err
-		}
-		defer r.Close()
-		return u.install(l, f, r)
 	}())
 }
 

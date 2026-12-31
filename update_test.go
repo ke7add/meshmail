@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -243,6 +244,86 @@ func TestOnlineCheck(t *testing.T) {
 		t.Error("took a plain http address")
 	}
 }
+
+// A newer release comes out between the check and the install. The site then
+// has only the newer files.
+func TestReleaseChangesAfterCheck(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	files := map[string][]byte{}
+	list := func(v string) {
+		b := []byte("program " + v)
+		s, _ := json.Marshal(release.List{App: "meshmail", Version: v, Expires: time.Now().AddDate(0, 0, 5), Files: map[string]release.File{
+			runtime.GOOS + "-" + runtime.GOARCH: {Name: "meshmail-" + v, Size: int64(len(b)), SHA256: fmt.Sprintf("%x", sha256.Sum256(b))}}})
+		e := release.Envelope{Signed: s}
+		e.Sign(key)
+		clear(files)
+		files["/r/release.json"], _ = json.Marshal(e)
+	}
+	program := func(v string) { files["/r/meshmail-"+v] = []byte("program " + v) }
+	t.Setenv(childEnv, "1")
+	start := func() (*Updater, chan bool) {
+		done := make(chan bool, 1)
+		u := NewUpdater(t.TempDir(), func() { done <- true })
+		u.trust, _ = release.ParseTrust([]byte(`{"url":"https://x.invalid/r","threshold":1,"keys":["` + base64.StdEncoding.EncodeToString(pub) + `"]}`))
+		u.client = &http.Client{Transport: site(files)}
+		u.SetURL("")
+		list("99.0.0")
+		program("99.0.0")
+		if err := u.Check(); err != nil || u.View().Found != "99.0.0" {
+			t.Fatal(err)
+		}
+		return u, done
+	}
+	u, done := start()
+	list("99.0.1")
+	program("99.0.1")
+	if err := u.InstallFound(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	b := readSlots(u.data).Trial
+	if b == nil || b.Version != "99.0.1" {
+		t.Fatal("not the newer version: ", b)
+	}
+	if got, _ := os.ReadFile(b.path(u.data)); string(got) != "program 99.0.1" {
+		t.Errorf("installed %q", got)
+	}
+
+	// The release changes just after the list is read again.
+	u, done = start()
+	reads := 0
+	u.client = &http.Client{Transport: hook(func(r *http.Request) (*http.Response, error) {
+		p, err := site(files).RoundTrip(r)
+		if reads++; reads == 1 {
+			list("99.0.2")
+			program("99.0.2")
+		}
+		return p, err
+	})}
+	if err := u.InstallFound(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if b := readSlots(u.data).Trial; b == nil || b.Version != "99.0.2" {
+		t.Fatal("not the newer version: ", b)
+	}
+
+	// The list is up but the program is not yet.
+	u, _ = start()
+	list("99.0.3")
+	if err := u.InstallFound(); err == nil || !strings.Contains(err.Error(), "no file named meshmail-99.0.3. The release may still be going up") {
+		t.Error(err)
+	}
+	// The newer release was taken back.
+	list(version)
+	if err := u.InstallFound(); err == nil || !strings.Contains(err.Error(), "already running") || u.View().Found != "" {
+		t.Error(err, u.View().Found)
+	}
+}
+
+type hook func(*http.Request) (*http.Response, error)
+
+func (h hook) RoundTrip(r *http.Request) (*http.Response, error) { return h(r) }
 
 type site map[string][]byte
 
