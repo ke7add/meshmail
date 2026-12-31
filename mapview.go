@@ -68,6 +68,10 @@ func (a *App) mapRoutes(m *http.ServeMux, post func(string, func([]byte) (any, e
 		w.Header().Set("Cache-Control", "private, max-age=2592000")
 		w.Write(b)
 	})
+	m.HandleFunc("GET /api/map/LICENSE.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write(maps.License)
+	})
 	m.HandleFunc("GET /api/map/skyhop73-map.zip", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", `attachment; filename="skyhop73-map.zip"`)

@@ -21,6 +21,8 @@ const stale = p => !p.me && (p.down || p.ago >= 7200);
 const look = p => "mark" + (p.me ? " me" : stale(p) ? " old" : p.hops === 1 ? "" : " two");
 const mark = (p, size = 44) => s("svg", { width: size, height: size, viewBox: size > 30 ? "-22 -22 44 44" : "-11 -11 22 22", "aria-hidden": "true", class: look(p) }, s("path", { d: p.cloud ? CLOUD : DOT }));
 
+const out = (href, t) => h("a", { href, target: "_blank", rel: "noreferrer" }, t);
+
 const drawn = new Map(); // the lines of pieces already read
 function linesOf(p) {
   const k = p.name + "/lines.json?v=" + p.time;
@@ -34,14 +36,16 @@ class LocalMap {
   constructor(pick) {
     this.pick = pick; this.pieces = new Map(); this.pts = []; this.v = null; this.moved = false; this.w = 0; this.h = 0; this.sel = null;
     this.base = h("div", {}); this.over = s("svg", { class: "over", "aria-hidden": "true" }); this.names = h("div", { "aria-hidden": "true" }); this.pins = h("div", {});
+    // The makers of the map ask to be named on it, with these links.
+    this.credit = h("div", { class: "credit", hidden: true }, out("https://openfreemap.org", "OpenFreeMap"), " ", out("https://www.openmaptiles.org/", "© OpenMapTiles"), " ", out("https://www.openstreetmap.org/copyright", "© OpenStreetMap"));
     this.bar = h("span", {}); this.barText = h("span", {});
     const c = (name, text, f) => h("button", { type: "button", class: "b", "aria-label": name, title: name, onclick: f }, text);
     this.el = h("div", { class: "lmap", role: "group", "aria-label": "Map of stations around you" }, this.base, this.over, this.names, this.pins,
       h("div", { class: "zoom" }, c("Zoom in", "+", () => this.zoom(1.5)), c("Zoom out", "−", () => this.zoom(1 / 1.5)),
         c("Show everyone", s("svg", { width: 20, height: 20, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": 2, "aria-hidden": "true" }, s("path", { d: "M2 7V2h5M13 2h5v5M18 13v5h-5M7 18H2v-5" })), () => { this.moved = false; this.fit(); this.draw(); })),
-      h("div", { class: "scale", "aria-hidden": "true" }, this.bar, this.barText));
+      h("div", { class: "scale", "aria-hidden": "true" }, this.bar, this.barText), this.credit);
     let from = null;
-    this.el.addEventListener("pointerdown", e => { if (e.button || e.target.closest("button") || !this.v) return; from = [e.clientX, e.clientY, this.v.x, this.v.y]; this.el.setPointerCapture(e.pointerId); });
+    this.el.addEventListener("pointerdown", e => { if (e.button || e.target.closest("button, a") || !this.v) return; from = [e.clientX, e.clientY, this.v.x, this.v.y]; this.el.setPointerCapture(e.pointerId); });
     this.el.addEventListener("pointermove", e => { if (!from) return; this.v.x = from[2] - (e.clientX - from[0]) / this.v.s; this.v.y = from[3] - (e.clientY - from[1]) / this.v.s; this.moved = true; this.draw(); });
     for (const n of ["pointerup", "pointercancel"]) this.el.addEventListener(n, () => { from = null; });
     this.el.addEventListener("dblclick", e => { if (!e.target.closest("button")) this.zoom(1.5); });
@@ -112,6 +116,7 @@ class LocalMap {
       this.bar.style.width = px(nice * mi); this.barText.textContent = nice + " mi";
     }
     this.bar.parentNode.hidden = !me;
+    this.credit.hidden = !S.map.pieces.length;
     this.over.setAttribute("viewBox", `0 0 ${W} ${H}`); this.over.replaceChildren(...lines);
 
     // Station names go where they cover the least: right, left, over or under.
@@ -255,19 +260,16 @@ function drawStats(ps) {
   set(D.stats, tiles, () => tiles.map(([p, t, v, n]) => h("button", { type: "button", onclick: () => go(p) }, h("span", {}, t), h("strong", {}, v), h("span", {}, n))));
 }
 
-const out = (href, t) => h("a", { href, target: "_blank", rel: "noreferrer" }, t);
-
 function drawArea() {
-  const m = S.map, mb = n => n > 0 ? "about " + Math.max(1, Math.round(n * .55)) + " MB" : "";
+  const m = S.map, mb = n => n > 0 ? "about " + Math.max(1, Math.round(n * 1.6)) + " MB" : "";
   set(D.area, [m.here, m.need, m.busy, m.done, m.total, m.note, m.bad, m.pieces.length], () => [
     !m.here ? h("div", { class: "box row between" }, h("span", {}, "To see a map of your area, enter this station's latitude and longitude. You do not have to share them."), btn("Enter it", () => go("positions"))) :
-      m.busy ? h("p", { class: "box" }, `Getting the map: ${m.done} of ${m.total} pieces.`) :
+      m.busy ? h("p", { class: "box" }, `Getting the map: ${m.done} of ${m.total} squares. This can take a few minutes on a slow connection.`) :
         m.need.length ? h("div", { class: "box stack tight" }, h("p", {}, m.pieces.length ? "Part of the map around you is not on this computer yet." : "The map around you is not on this computer yet. It is downloaded once and then works without internet."),
-          h("p", { class: "note" }, "The download site, github.com, can tell roughly where you are from the pieces asked for."),
+          h("p", { class: "note" }, "The roads come from OpenFreeMap and the hills from Amazon's public data. Both can tell roughly where you are from what is asked for."),
           h("div", { class: "row tight" }, btn("Get the map (" + mb(m.need.length) + ")", () => mapDo({ action: "fetch" }), { main: true }), btn("Load it from a file", () => D.loadFile()))) : null,
     m.note && !m.busy ? h("p", { class: m.bad ? "note err" : "note" }, m.note) : null,
-    m.pieces.length ? h("p", { class: "note" }, "Roads, water and towns ", out("https://www.openstreetmap.org/copyright", "© OpenStreetMap contributors"), ", Overture Maps Foundation, under the ", out("https://opendatacommons.org/licenses/odbl/1-0/", "Open Database License"),
-      ". Hills from Terrain Tiles by Mapzen: 3DEP, GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey. Canada terrain data contains information licensed under the ", out("https://open.canada.ca/en/open-government-licence-canada", "Open Government Licence – Canada"), ". Sea floor: ETOPO1, U.S. National Oceanic and Atmospheric Administration.") : null]);
+    m.pieces.length ? h("p", { class: "note" }, "Roads, water and towns: ", out("https://openfreemap.org", "OpenFreeMap"), " ", out("https://www.openmaptiles.org/", "© OpenMapTiles"), " Data from ", out("https://www.openstreetmap.org/copyright", "© OpenStreetMap contributors"), ", some through Overture Maps Foundation, under the Open Database License. Hills: Terrain Tiles by Mapzen. United States and global terrain data courtesy of the U.S. Geological Survey. Canada terrain data contains information licensed under the Open Government Licence – Canada. ", out("/api/map/LICENSE.txt", "All credits and the license"), ".") : null]);
   set(D.keep, [m.pieces.length, m.busy, arm === "maps"], () => [btn("Load a map from a file", () => D.loadFile(), { disabled: m.busy }),
     m.pieces.length ? h("a", { class: "b", href: "/api/map/skyhop73-map.zip", download: "skyhop73-map.zip" }, "Save the map to a file (" + Math.max(1, Math.round(m.pieces.reduce((n, p) => n + p.size, 0) / 1048576)) + " MB)") : null,
     m.pieces.length ? btn(arm === "maps" ? "Remove them: are you sure?" : "Remove saved maps", () => { if (confirmOnce("maps")) mapDo({ action: "clear" }); }, { disabled: m.busy }) : null]);

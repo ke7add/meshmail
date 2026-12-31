@@ -215,17 +215,20 @@ a station on the map or in the list to write to it. A short message is up to
 75 characters and goes as ordinary mail without a subject.
 
 The map needs this station's latitude and longitude, from the Positions
-screen. They need not be shared. "Get the map" then downloads about 6 MB
-around you, once, and it works without internet from then on. The download
-site can tell roughly where you are from what is asked for, so nothing is
-fetched until you press the button. Under Map options you can get the map
-for somewhere else before you travel, and carry it to a computer without
-internet as a file. Without it, stations still show with their distances.
-Map data © OpenStreetMap contributors, Overture Maps Foundation, under the
-[Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). Hills:
-terrain data courtesy of the U.S. Geological Survey; Canada terrain data
-contains information licensed under the Open Government Licence – Canada; sea
-floor from U.S. NOAA. `maps/LICENSE.txt` has the full credits.
+screen. They need not be shared. "Get the map" then downloads the area around
+you, about 10 to 25 MB, once, and it works without internet from then on. It
+works anywhere in the world. The roads come from OpenFreeMap and the hills from
+Amazon's public data; both can tell roughly where you are from what is asked
+for, so nothing is fetched until you press the button. Under Map options you can
+get the map for somewhere else before you travel, and carry it to a computer
+without internet as a file. Without it, stations still show with their distances.
+
+Map data: OpenFreeMap © OpenMapTiles Data from © OpenStreetMap contributors,
+under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).
+United States and global terrain data courtesy of the U.S. Geological Survey.
+Canada terrain data contains information licensed under the Open Government
+Licence – Canada. `maps/LICENSE.txt` has the full credits, and `maps/README.md`
+says how the map is made.
 
 ## Positions and aprs.fi
 

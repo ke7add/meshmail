@@ -22,7 +22,7 @@ func TestMapScreens(t *testing.T) {
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked <- r.URL.Path; http.NotFound(w, r) }))
 	defer site.Close()
 	a := newApp(t, t.TempDir(), `{"call":"W7AAA"}`)
-	a.maps.URL = site.URL
+	a.maps.URL, a.maps.Tiles, a.maps.Hills = site.URL, site.URL, site.URL
 	srv := httptest.NewServer(guard(a.routes(), ""))
 	defer srv.Close()
 	post := func(path string, b []byte) string {
@@ -62,7 +62,7 @@ func TestMapScreens(t *testing.T) {
 	if s := post("/api/map/file", piece.Bytes()); !strings.Contains(s, "ok") {
 		t.Error("a piece: ", s)
 	}
-	for path, kind := range map[string]string{"/api/map/N44W122/relief.jpg?v=1": "image/jpeg", "/api/map/N44W122/lines.json": "application/json", "/api/map/skyhop73-map.zip": "application/zip"} {
+	for path, kind := range map[string]string{"/api/map/N44W122/relief.jpg?v=1": "image/jpeg", "/api/map/N44W122/lines.json": "application/json", "/api/map/skyhop73-map.zip": "application/zip", "/api/map/LICENSE.txt": "text/plain; charset=utf-8"} {
 		r, err := http.Get(srv.URL + path)
 		if err != nil || r.StatusCode != 200 || r.Header.Get("Content-Type") != kind {
 			t.Error(path, err, r.Status, r.Header.Get("Content-Type"))

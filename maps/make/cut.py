@@ -15,7 +15,7 @@ Z = 11            # zoom of the terrain tiles
 TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium'
 merc = lambda la: math.degrees(math.asinh(math.tan(math.radians(la))))
 n = 2 ** Z
-LICENSE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'LICENSE.txt'), 'rb').read()  # check it covers the sources of a new region
+LICENSE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'LICENSE.txt'), 'rb').read()  # README.md says what to check for a new region
 tx = lambda lo: (lo + 180) / 360 * n * 256
 ty = lambda la: (180 - merc(la)) / 360 * n * 256
 

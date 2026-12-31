@@ -98,12 +98,16 @@ func TestFetchKeepAndCarry(t *testing.T) {
 			w.Write([]byte("<html>not a map"))
 			return
 		}
+		if r.URL.Path == "/planet" {
+			http.NotFound(w, r) // OpenFreeMap is gone, so the ready-made pieces serve
+			return
+		}
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b.Bytes()))
 	}))
 	defer srv.Close()
 	dir := filepath.Join(t.TempDir(), "maps")
 	s := Open(dir, "SkyHop73/test")
-	s.URL = srv.URL
+	s.URL, s.Tiles, s.Hills = srv.URL, srv.URL+"/planet", srv.URL
 
 	broken = true
 	if v := s.View(44.05, -121.3, true); len(v.Need) == 0 || asked != 0 {
@@ -160,7 +164,7 @@ func TestStop(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-hold; http.NotFound(w, r) }))
 	defer srv.Close()
 	s := Open(t.TempDir(), "")
-	s.URL = srv.URL
+	s.URL, s.Tiles, s.Hills = srv.URL, srv.URL+"/planet", srv.URL
 	s.Fetch(44, -121)
 	if s.Fetch(44, -121) == nil {
 		t.Error("two fetches at once")

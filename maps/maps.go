@@ -6,6 +6,7 @@ package maps
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +29,8 @@ import (
 )
 
 const (
-	// Site is where the pieces are kept, all in one zip. A station asks for
-	// the parts of it that it needs.
+	// Site has ready-made pieces, all in one zip, for when OpenFreeMap does not
+	// answer. A station asks for the parts of it that it needs.
 	Site = "https://github.com/ke7add/meshmail/releases/download/maps-1/skyhop73-map.zip"
 	// Reach is how far around a place the map goes, in miles.
 	Reach = 75
@@ -41,6 +43,19 @@ const (
 
 // Names are like N44W122, for the square whose south-west corner is there.
 var nameForm = regexp.MustCompile(`^[NS]\d\d[EW]\d\d\d$`)
+
+// corner reads a name.
+func corner(n string) (lat, lon int) {
+	lat, _ = strconv.Atoi(n[1:3])
+	lon, _ = strconv.Atoi(n[4:])
+	if n[0] == 'S' {
+		lat = -lat
+	}
+	if n[3] == 'W' {
+		lon = -lon
+	}
+	return lat, lon
+}
 
 func name(lat, lon int) string {
 	ns, ew := 'N', 'E'
@@ -106,7 +121,9 @@ type View struct {
 
 // Store is the folder of pieces.
 type Store struct {
-	URL    string // Site, unless a test sets another
+	URL    string // Site, and so on, unless a test sets others
+	Tiles  string
+	Hills  string
 	Client *http.Client
 	Agent  string
 
@@ -116,18 +133,21 @@ type Store struct {
 	none map[string]bool // pieces the site said it does not have
 	view View
 	stop chan struct{}
+	ctx  context.Context // ends with stop
+	end  func()
 	wg   sync.WaitGroup
 }
 
 // Open reads what is kept. The folder is made when the first piece comes.
 func Open(dir, agent string) *Store {
-	s := &Store{URL: Site, Agent: agent, dir: dir, kept: map[string]Piece{}, none: map[string]bool{}, stop: make(chan struct{}),
+	s := &Store{URL: Site, Tiles: Tiles, Hills: Hills, Agent: agent, dir: dir, kept: map[string]Piece{}, none: map[string]bool{}, stop: make(chan struct{}),
 		Client: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if r.URL.Scheme != "https" || len(via) > 5 {
 				return errors.New("the map site sent us somewhere unsafe")
 			}
 			return nil
 		}}}
+	s.ctx, s.end = context.WithCancel(context.Background())
 	fs, _ := os.ReadDir(dir)
 	for _, f := range fs {
 		n, ok := strings.CutSuffix(f.Name(), ".map")
@@ -145,6 +165,7 @@ func (s *Store) Close() {
 	case <-s.stop:
 	default:
 		close(s.stop)
+		s.end()
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
@@ -215,7 +236,7 @@ var errNone = errors.New("no such piece")
 
 func (s *Store) fetch(want []string) {
 	got, none := 0, 0
-	from, bad := s.site()
+	one, bad := s.source()
 	if bad != nil {
 		want = nil
 	}
@@ -225,7 +246,7 @@ func (s *Store) fetch(want []string) {
 			return
 		default:
 		}
-		err := s.fetchOne(from, n)
+		err := one(n)
 		s.mu.Lock()
 		switch {
 		case err == nil:
@@ -255,12 +276,36 @@ func (s *Store) fetch(want []string) {
 		}
 	case got == 0:
 		s.view.Bad = true
-		s.view.Note = "There is no map to download for that area yet. Stations still show, without roads and hills."
+		s.view.Note = "There is no map for that area. Stations still show, without roads and hills."
 	case none > 0:
-		s.view.Note = "The map is saved on this computer. Some of the area has none yet, or is open sea."
+		s.view.Note = "The map is saved on this computer. The rest of the area is open sea or has no map."
 	default:
 		s.view.Note = "The map is saved on this computer and works without internet."
 	}
+}
+
+// source says how to get a piece: made from OpenFreeMap, or if that does not
+// answer, ready made.
+func (s *Store) source() (func(n string) error, error) {
+	m, bad := s.maker()
+	if bad == nil {
+		return func(n string) error {
+			lat, lon := corner(n)
+			b, err := m.piece(lat, lon)
+			if err != nil {
+				return err
+			}
+			if check(n, b) != nil {
+				return errNotMap
+			}
+			return s.keep(n, b)
+		}, nil
+	}
+	z, err := s.site()
+	if err != nil || len(z.File) == 0 {
+		return nil, bad
+	}
+	return func(n string) error { return s.fetchOne(z, n) }, nil
 }
 
 // site reads which pieces the map site has.
@@ -306,6 +351,7 @@ func (s *Store) fetchOne(from *zip.Reader, n string) error {
 
 var (
 	errNotMap = errors.New("What the map site sent is not a map, so it was not kept.")
+	errReach  = errors.New("The map service could not be reached. Check the internet connection, or load a map from a file.")
 	errPart   = errors.New("The map did not arrive whole. Try again.")
 )
 
@@ -364,7 +410,7 @@ func (f *far) ReadAt(b []byte, off int64) (int, error) {
 
 // get asks for one part, and tells where it begins and the size of the whole.
 func (f *far) get(what string, most int64) (b []byte, at, size int64, err error) {
-	q, err := http.NewRequest("GET", f.s.URL, nil)
+	q, err := http.NewRequestWithContext(f.s.ctx, "GET", f.s.URL, nil)
 	if err != nil {
 		return nil, 0, 0, errors.New("The map address is wrong.")
 	}
@@ -372,7 +418,7 @@ func (f *far) get(what string, most int64) (b []byte, at, size int64, err error)
 	q.Header.Set("Range", what)
 	r, err := f.s.Client.Do(q)
 	if err != nil {
-		return nil, 0, 0, errors.New("The map site could not be reached. Check the internet connection, or load a map from a file.")
+		return nil, 0, 0, errReach
 	}
 	defer r.Body.Close()
 	switch r.StatusCode {
@@ -497,17 +543,17 @@ func (s *Store) Part(n, file string) ([]byte, error) {
 	return part(z, file, mostLines)
 }
 
-// The licence and credits of the map data. They go wherever the data goes.
+// License is the licence and the credits of the map data. They go wherever the data goes.
 //
 //go:embed LICENSE.txt
-var license []byte
+var License []byte
 
 // Save writes every kept piece as one file, for a station without internet.
 func (s *Store) Save(w io.Writer) error {
 	z := zip.NewWriter(w)
 	if f, err := z.Create("LICENSE.txt"); err != nil {
 		return err
-	} else if _, err := f.Write(license); err != nil {
+	} else if _, err := f.Write(License); err != nil {
 		return err
 	}
 	for _, p := range s.View(0, 0, false).Pieces {
