@@ -20,8 +20,6 @@ LINUX_REV=af5babb4cf69cf45c7a198d527e1fa4e3c5530c3
 WIN_REPO=https://github.com/RFnexus/modem73-win.git
 WIN_REV=cadc35dc47a3a0607bdca86e31444f9671dd0a2e
 # The wide (about 6 kHz) layout comes from this fork of modem73 (Unlicense).
-WIDE_REPO=https://github.com/cgrant417/modem73fm.git
-WIDE_REV=20c474093a01b8df43cadd126855b45ff915f06a
 VER=2.5.0
 ARM64_ROOT=${ARM64_ROOT:-}
 
@@ -79,18 +77,27 @@ for d in modem73 modem73-win; do
   grep -q 'cli_set.insert("center_freq")' "$W/$d/kiss_tnc.cc" || { echo "the --freq change did not apply in $d" >&2; exit 1; }
 done
 
-# From 0.3.16: the wide layout, beside the standard modem, which is not
-# touched. Three files of modem73fm are carried inside their own namespace
-# (modem/wide_modem.hh) with their #include lines taken out, and
-# modem/wide_apply.py connects them: an encoder and a decoder that exist only
-# when MESHMAIL_WIDE is set, the same receive audio fed to both decoders, and
-# 0x1000 added to a frame's mode to ask for the wide layout. Needs python3.
-get $WIDE_REPO $WIDE_REV modem73fm
+# The wide layout, beside the standard modem, which is not touched. It is the
+# same tree's own modem compiled a second time in its own namespace
+# (modem/wide_modem.hh), with its #include lines taken out and two things
+# changed: the symbol is 2.5 times shorter, which spreads the same 320 tones
+# over 6 kHz, and the receive filter is as wide as the tones. So every mode
+# the standard width has, the wide one has. modem/wide_apply.py connects it:
+# an encoder and a decoder that exist only when MESHMAIL_WIDE is set, the same
+# receive audio fed to both decoders, and 0x1000 added to a frame's mode to
+# ask for the wide layout. Needs python3.
+# (0.3.16 and 0.3.17 carried the wide layout of github.com/cgrant417/modem73fm,
+# where the idea and the numbers come from. Both layouts failed to decode
+# between the first two radios tried; see HANDOFF.)
 for d in modem73 modem73-win; do
   rm -rf "$W/$d/wide" && mkdir "$W/$d/wide"
   for f in phy/common.hh schmidl_cox.hh modem.hh; do
-    sed -e '/^#include /d' -e '/^#pragma once/d' -e '/^namespace DSP { using std::abs/d' "$W/modem73fm/$f" > "$W/$d/wide/w_$(basename $f)"
+    sed -e '/^#include /d' -e '/^#pragma once/d' -e '/^namespace DSP { using std::abs/d' "$W/$d/$f" > "$W/$d/wide/w_$(basename $f)"
   done
+  sed -i -e 's|static const int symbol_len = guard_len \* 40;|static const int symbol_len = rate * 4 / 75; // Meshmail wide: 18.75 Hz tones, 53.3 ms symbols|' \
+    -e 's|value f1 = std::max(100, center_freq - 1350);|const int half_span = tone_count * rate / (2 * symbol_len) + 150; value f1 = std::max(100, center_freq - half_span);|' \
+    -e 's|value f2 = std::min(rate / 2 - 100, center_freq + 1350);|value f2 = std::min(rate / 2 - 100, center_freq + half_span);|' "$W/$d/wide/w_modem.hh"
+  [ "$(grep -c 'rate \* 4 / 75' "$W/$d/wide/w_modem.hh")" = 2 ] && [ "$(grep -c 'half_span' "$W/$d/wide/w_modem.hh")" = 2 ] || { echo "the wide changes did not apply in $d" >&2; exit 1; }
   cp "$HERE/wide_modem.hh" "$W/$d/wide/wide_modem.hh"
   python3 "$HERE/wide_apply.py" "$W/$d"
 done
@@ -128,7 +135,6 @@ fi
   echo "separate program. modem73 and the parts it is built from have these licences."
   part() { printf '\n\n==== %s ====\n\n' "$1"; shift; cat "$@"; }
   part "modem73 (github.com/RFnexus/modem73 at $LINUX_REV, and modem73-win at $WIN_REV)" "$W/modem73/LICENSE"
-  part "modem73fm, the source of the wide layout (github.com/cgrant417/modem73fm at $WIDE_REV)" "$W/modem73fm/LICENSE"
   part "aicodix modem, by Ahmet Inan" "$W/modem73/deps/aicodix/modem/LICENSE"
   part "aicodix dsp" "$W/modem73/deps/aicodix/dsp/LICENSE"
   part "aicodix code" "$W/modem73/deps/aicodix/code/LICENSE"
