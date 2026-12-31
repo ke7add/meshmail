@@ -1,4 +1,4 @@
-# SkyHop73 0.3.22
+# SkyHop73 0.3.23
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -26,8 +26,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.22_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.22_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.23_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.23_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -123,6 +123,21 @@ From 0.3.22:
   a weak link (more than about 30,000 characters in sturdy pieces) was not
   delivered, and a sending station that was told which pieces were missing
   stopped with an error.
+
+From 0.3.23:
+
+- A long message that has to change speed on the way is no longer refused as
+  damaged. What had arrived is kept, not sent again.
+- A piece sent again tells the other station that its list of missing pieces
+  arrived, so that list needs no acknowledgement of its own.
+- With the squelch open, a station hears another key up by the receiver's
+  hiss going quiet: in about a third of a second, not one. It learns this by
+  itself from the first frame it receives. Not used in wide mode.
+- The time shown before sending comes from this station's own radio and links.
+- Positions and the iGate: see below.
+
+Update every station. Mail with a 0.3.22 station should work, without these
+gains, but this has not been tried.
 
 Routing traffic is signed, never encrypted. Mail was always signed. From
 0.3.9 so is what a station says of itself (repeater, mailbox, home repeater),
@@ -221,8 +236,8 @@ Known limits:
 
 - Signing adds about 100 bytes to each message.
 - The first key seen for a callsign is trusted. A later change is flagged.
-- Hellos, routes and directory records are not signed, so a false station
-  could mislead the network. This needs solving before wide use on the air.
+- A plain, unsigned hello shows only that a station is there. What a station
+  says of itself, routes and directory records count only when signed.
 
 Messages and your signing key are kept in `%AppData%\meshmail` on Windows and
 `/var/lib/meshmail` for the Linux package.
