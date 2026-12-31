@@ -151,7 +151,7 @@ function signals() {
   return h("div", { class: "sig" }, ns.map(n => h("span", { class: "sigone" }, mono(n.call),
     h("span", {}, "you hear it ", meter(n.snr, "You hear " + n.call + " at"), " " + Math.round(n.snr) + " dB"),
     n.said ? h("span", {}, "it hears you ", meter(n.their, n.call + " hears you at"), " " + Math.round(n.their) + " dB") : h("span", { class: "note" }, "it has not yet said how it hears you"),
-    h("span", { class: "note" }, n.step6 ? "wide, step " + n.step6 + " of 3" + (n.their6 ? " (it hears your wide frames at " + Math.round(n.their6) + " dB)" : "") : ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0]))));
+    h("span", { class: "note" }, n.step6 ? "wide, step " + n.step6 + " of 3" + (n.their6 ? " (it hears your wide frames at " + Math.round(n.their6) + " dB)" : "") : n.steps ? (n.rate ? "long messages at speed step " + n.rate + " of " + n.steps + " (" + n.mode + ")" : "long messages the sturdy way (" + n.mode + ")") : ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0]))));
 }
 let sel = null; // the messages ticked, while choosing several; null when not choosing
 async function bulk(action) {
@@ -364,7 +364,7 @@ function radioForm() {
       h("label", { class: "f" }, "Wait after keying before data, 20 to 2500 ms", txt("txDelay", "300", true)),
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone before each frame, 50 to 2000 ms. Shorter is faster; too short and the start of each frame is lost", txt("voxLead", "550", true)) : null,
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone after each frame, 50 to 2000 ms", txt("voxTail", "500", true)) : null,
-      h("label", { class: "f" }, "Signal the other station must report before the fastest mode is used, 15 to 40 dB. Lower is faster on middling links, but frames are lost more often", txt("fastAt", "20", true)),
+      h("label", { class: "f" }, "Signal the other station must report before 64-QAM 2/3 (speed step 5 of 12) is used, 15 to 40 dB. The other steps are set from this one. Lower is faster, but frames are lost more often; a step that fails is left alone for a while", txt("fastAt", "20", true)),
       h("label", { class: "f" }, "Where the signal sits in the audio. Every station must use the same, or they cannot hear each other", sel("center", [["1500", "Centre 1500 Hz (Meshmail before 0.3.17)"], ["1800", "Centre 1800 Hz"], ["2100", "Centre 2100 Hz"], ["2400", "Centre 2400 Hz (usual)"], ["2700", "Centre 2700 Hz"], ["3000", "Centre 3000 Hz"], ["3300", "Centre 3300 Hz"]])),
       check("Wide mode, a trial: long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way", d.wide6, v => { d.wide6 = v; last = ""; draw(true); }, "rwide6"),
     ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
