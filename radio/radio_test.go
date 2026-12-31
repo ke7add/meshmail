@@ -69,9 +69,14 @@ type station struct {
 	loop *core.Loop
 	link *Link
 	node *core.Node
+	stop func()
 }
 
-func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station {
+// storeDir gives a station a folder to keep its mailbox and key in, so a
+// test can stop it and start it again as the same station.
+var storeDir = map[string]string{}
+
+func newStation(t *testing.T, w interface{ Addr() string }, call string, bin string) *station {
 	s := &station{loop: core.NewLoop(time.Now())}
 	rc := Config{Call: call, Audio: w.Addr(), TxDelay: 250}
 	// TEST_VOX=lead,tail makes the station whose call ends in -1 a VOX
@@ -100,11 +105,12 @@ func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station
 		rc.TxDelay = d
 	}
 	s.link = New(s.loop, rc, bin)
-	st, err := core.OpenStore("")
+	st, err := core.OpenStore(storeDir[call])
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := core.Config{Call: core.MustAddr(call), Role: core.Client, Wide: true, HopLimit: 8}
+	cfg.Wide = os.Getenv("TEST_STURDY") == "" // TEST_STURDY=1 keeps every piece at the sturdy size, as a weak link does
 	cfg.Trace = func(step string, f *core.Frame, n int) { traced(call, step, f, n) }
 	s.node = core.NewNode(s.loop, cfg, st, []core.Port{{Name: "radio", Modem: s.link}}, time.Now().UnixNano())
 	up := false
@@ -117,11 +123,20 @@ func newStation(t *testing.T, w *airtest.Wire, call string, bin string) *station
 		}
 	})
 	go s.loop.Run()
-	t.Cleanup(func() {
+	s.stop = func() {
+		if s.stop == nil {
+			return
+		}
+		s.stop = nil
 		s.link.Stop()
 		s.loop.Do(func() { s.node.Stop() })
 		s.loop.Stop()
 		s.loop.Wait()
+	}
+	t.Cleanup(func() {
+		if s.stop != nil {
+			s.stop()
+		}
 	})
 	return s
 }

@@ -193,11 +193,15 @@ type xfer struct {
 	places   []Addr // mailboxes to try if the addressee cannot be reached
 	started  bool
 	over     bool
-	big      bool // cut into full-size pieces for a fast link
-	probes   int  // times the link was measured before cutting
-	cut      int  // the frame size it was cut for, when big
-	ran      bool // the piece before this one went unacknowledged, in a run
-	stumbled int  // lost pieces on the links to the target when it was cut
+	big      bool          // cut into full-size pieces for a fast link
+	probes   int           // times the link was measured before cutting
+	cut      int           // the frame size it was cut for, when big
+	ran      bool          // the piece before this one went unacknowledged, in a run
+	stumbled int           // lost pieces on the links to the target when it was cut
+	began    time.Time     // when it was last cut and started
+	runAir   time.Duration // time on the air of the run of pieces now going
+	yield    bool          // the run was ended to let others in
+	hi       int           // one more than the highest piece sent so far
 }
 
 // stumbles counts the pieces lost so far on the links to a neighbour.
@@ -273,6 +277,7 @@ func (x *xfer) begin() {
 	if nb := n.nb[x.target]; nb != nil {
 		x.stumbled = x.stumbles(nb)
 	}
+	x.began = n.L.Now()
 	size := n.long() - HeaderSize - dataHeader
 	x.big = false
 	if nh, p, ok := n.nextHop(x.target, None); ok && nh == x.target && len(b) > size {
@@ -306,10 +311,16 @@ func (x *xfer) begin() {
 		size = len(b)
 	}
 	x.frags, x.todo, x.polls, x.started = nil, nil, 0, false
+	x.hi = 0
 	for len(b) > 0 {
 		k := min(size, len(b))
 		x.frags = append(x.frags, b[:k])
 		b = b[k:]
+	}
+	if len(x.frags) > maxPieces {
+		x.n.step(it, "It is too long to send in pieces this small")
+		x.end()
+		return
 	}
 	for i := range x.frags {
 		x.todo = append(x.todo, i)
@@ -331,6 +342,7 @@ func (x *xfer) next() {
 		return
 	}
 	i := x.todo[0]
+	x.hi = max(x.hi, i+1)
 	target := x.target
 	b := append([]byte(nil), x.it.Mail.ID[:]...)
 	b = append(b, byte(i), byte(len(x.frags)))
@@ -340,6 +352,18 @@ func (x *xfer) next() {
 	// list of what is missing. Waiting for an acknowledgement of each piece
 	// took as long as sending it.
 	more := len(x.todo) > 1 && x.n.burstTo(target)
+	if _, p, ok := x.n.nextHop(target, None); ok && more {
+		// A run holds the channel, so it is kept to about twelve seconds.
+		// Its last piece is acknowledged like any other, and before the
+		// next run other stations get a moment to send theirs: a short
+		// message does not wait behind the whole of a long one, and two
+		// stations with long ones take turns.
+		if x.runAir += p.air(len(b)+40, true); x.runAir > maxRun {
+			more, x.yield, x.runAir = false, true, 0
+		}
+	} else {
+		x.runAir = 0
+	}
 	follows := x.ran
 	x.ran = more
 	ok := x.n.routeRun(TData, target, b, more, follows, func(ok bool) {
@@ -358,6 +382,20 @@ func (x *xfer) next() {
 		}
 		if len(x.todo) > 0 && x.todo[0] == i {
 			x.todo = x.todo[1:]
+			if yield := x.yield; yield {
+				x.yield = false
+				if x.n.othersNear(target) {
+					x.timer.Stop()
+					// Longer than the latest moment a waiting station starts
+					// (see receive), plus the time it takes to hear that it has.
+					x.timer = x.n.after(x.n.jitter(2300, 2700), func() {
+						if !x.over && x.target == target {
+							x.next()
+						}
+					})
+					return
+				}
+			}
 			x.next()
 		}
 	})
@@ -551,15 +589,22 @@ func (n *Node) onStatus(f *Frame) {
 	it := x.it
 	switch code {
 	case stPartial:
-		m := r.take(8)
+		m := r.take(min(len(r.b), listBytes(len(x.frags))))
+		if len(m) < 8 {
+			return
+		}
 		x.todo = nil
 		for i := range x.frags {
-			if m[i/8]&(1<<(i%8)) == 0 {
+			// A piece past the end of a short list, as a version before
+			// 0.3.22 sends, counts as missing.
+			if i/8 >= len(m) || m[i/8]&(1<<(i%8)) == 0 {
 				x.todo = append(x.todo, i)
 			}
 		}
 		x.timer.Stop()
-		if nb := n.nb[x.target]; nb != nil && len(x.todo) > 0 {
+		// Only a piece that was sent can have been lost: the list also
+		// names those still to come.
+		if nb := n.nb[x.target]; nb != nil && len(x.todo) > 0 && x.todo[0] < x.hi-1 {
 			// Pieces sent wide in a run are not answered one by one, so
 			// this list is the only word that some did not arrive.
 			for pi, lk := range nb.Links {
@@ -688,7 +733,7 @@ func (n *Node) onData(f *Frame) {
 	var id MailID
 	copy(id[:], r.take(8))
 	i, total := int(r.u8()), int(r.u8())
-	if r.bad || total == 0 || total > 64 || i >= total {
+	if r.bad || total == 0 || i >= total {
 		return
 	}
 	if _, no := n.Store.State.Refused[id.String()]; no {
@@ -720,36 +765,73 @@ func (n *Node) onData(f *Frame) {
 		blob = append(blob, p...)
 	}
 	if missing {
-		if d := 25 * time.Second; i == total-1 || repeat {
+		gap := false
+		for j := 0; j < i; j++ {
+			gap = gap || m.parts[j] == nil
+		}
+		if n.fold != nil && (gap || i == total-1) {
+			// A piece that wants an answer, from a neighbour, and something
+			// before it has not arrived: the list of what is missing goes
+			// now, in place of the acknowledgement. A sender of 0.3.22 ends
+			// every run with such a piece, so nothing more need be asked
+			// while it is sending.
+			m.timer = n.after(25*time.Second, func() { n.askWhenFree(k, m, 0) })
+			n.askMissing(k, m)
+			return
+		}
+		d := 25 * time.Second
+		if n.fold == nil && (i == total-1 || repeat) {
+			// Relayed, or from an older version: ask soon after the end.
 			d = 3 * time.Second
 			if i == total-1 && !repeat {
-				if n.fold != nil {
-					// The end of a run from a neighbour: the list of what
-					// is missing goes now, in place of the acknowledgement.
-					m.timer = n.after(25*time.Second, func() { n.askMissing(k, m) })
-					n.askMissing(k, m)
-					return
-				}
-				d = 1200 * time.Millisecond // the end of a run: say soon what is missing
+				d = 1200 * time.Millisecond
 			}
-			m.timer = n.after(d, func() { n.askMissing(k, m) })
-		} else {
-			m.timer = n.after(d, func() { n.askMissing(k, m) })
 		}
+		m.timer = n.after(d, func() { n.askWhenFree(k, m, 0) })
 		return
 	}
 	delete(n.rxs, k)
 	n.complete(f.Src, id, blob)
 }
 
+// maxPieces is the most pieces a message may be cut into. It was 64 while
+// messages were short. From 0.3.20 a message may be 60,000 characters, which
+// is about 130 of the sturdy pieces a weak link uses: 0.3.20 and 0.3.21
+// could not carry that, and the sending station stopped with an error when
+// it was told which of them were missing.
+const maxPieces = 255
+
+// listBytes is the length of the list of pieces that have arrived: a bit for
+// each, and never fewer than the eight bytes older versions send.
+func listBytes(pieces int) int { return max(8, (pieces+7)/8) }
+
+// askWhenFree asks for the pieces still missing once nothing has come for
+// a while. A sender that is taking turns with another station is not late,
+// only waiting: while other mail is on the channel the question waits too,
+// for some minutes at most.
+func (n *Node) askWhenFree(k rxKey, m *rxMail, waited int) {
+	if n.rxs[k] != m {
+		return
+	}
+	if waited < 20 {
+		for _, p := range n.ports {
+			if p.m.Busy() || n.L.Now().Before(p.nav) || !p.lastMail.IsZero() && n.L.Now().Sub(p.lastMail) < 6*time.Second {
+				m.timer = n.after(8*time.Second, func() { n.askWhenFree(k, m, waited+1) })
+				return
+			}
+		}
+	}
+	n.askMissing(k, m)
+}
+
 func (n *Node) askMissing(k rxKey, m *rxMail) {
-	var bits [8]byte
+	bits := make([]byte, listBytes(len(m.parts)))
 	for i, p := range m.parts {
 		if p != nil {
 			bits[i/8] |= 1 << (i % 8)
 		}
 	}
-	n.sendStatus(k.from, k.id, stPartial, bits[:])
+	n.sendStatus(k.from, k.id, stPartial, bits)
 }
 
 func (n *Node) complete(from Addr, id MailID, blob []byte) {
@@ -960,4 +1042,24 @@ func (n *Node) CheckModem() error {
 		p.m.CanWide()
 	}
 	return nil
+}
+
+// maxRun is the longest a run of unacknowledged pieces holds the channel.
+const maxRun = 12 * time.Second
+
+// othersNear says whether any station but one has been heard in the last
+// quarter of an hour: someone a pause between runs could be of use to.
+func (n *Node) othersNear(but Addr) bool {
+	now := n.L.Now()
+	for a, nb := range n.nb {
+		if a == but {
+			continue
+		}
+		for _, lk := range nb.Links {
+			if lk != nil && now.Sub(lk.Heard) < 15*time.Minute {
+				return true
+			}
+		}
+	}
+	return false
 }

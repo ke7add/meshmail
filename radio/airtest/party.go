@@ -1,0 +1,108 @@
+package airtest
+
+import (
+	"math/rand"
+	"net"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Party stands in for any number of radios on one channel: each station
+// hears the sum of what all the others are sending, so two that transmit at
+// once spoil each other's frames for everyone else, as on the air.
+type Party struct {
+	ln    net.Listener
+	mu    sync.Mutex
+	conn  []net.Conn
+	sent  [][]byte // audio each station has sent that has not been played yet
+	noise float64
+	stop  chan struct{}
+}
+
+func NewParty(t testing.TB, noise float64) *Party {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &Party{ln: ln, noise: noise, stop: make(chan struct{})}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			w.mu.Lock()
+			slot := len(w.conn)
+			w.conn = append(w.conn, c)
+			w.sent = append(w.sent, nil)
+			w.mu.Unlock()
+			go func() {
+				b := make([]byte, 4096)
+				for {
+					n, err := c.Read(b)
+					if err != nil {
+						w.mu.Lock()
+						w.conn[slot] = nil
+						w.mu.Unlock()
+						return
+					}
+					w.mu.Lock()
+					if len(w.sent[slot]) < 1<<20 {
+						w.sent[slot] = append(w.sent[slot], b[:n]...)
+					}
+					w.mu.Unlock()
+				}
+			}()
+		}
+	}()
+	go func() {
+		rng := rand.New(rand.NewSource(1))
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		next := time.Now()
+		for {
+			select {
+			case <-w.stop:
+				return
+			case <-tick.C:
+			}
+			for time.Now().After(next) {
+				next = next.Add(10 * time.Millisecond)
+				w.mu.Lock()
+				chunk := make([][480]int, len(w.conn))
+				for s := range w.conn {
+					n := min(960, len(w.sent[s])) &^ 1
+					for j := 0; j < n; j += 2 {
+						chunk[s][j/2] = int(int16(uint16(w.sent[s][j]) | uint16(w.sent[s][j+1])<<8))
+					}
+					w.sent[s] = w.sent[s][n:]
+				}
+				for i, c := range w.conn {
+					if c == nil {
+						continue
+					}
+					out := make([]byte, 960)
+					for j := 0; j < 480; j++ {
+						v := int(rng.NormFloat64() * w.noise)
+						for s := range chunk {
+							if s != i {
+								v += chunk[s][j]
+							}
+						}
+						v = max(-32768, min(32767, v))
+						out[2*j], out[2*j+1] = byte(v), byte(v>>8)
+					}
+					c.SetWriteDeadline(time.Now().Add(time.Second))
+					c.Write(out)
+				}
+				w.mu.Unlock()
+			}
+		}
+	}()
+	t.Cleanup(func() { close(w.stop); ln.Close() })
+	return w
+}
+
+// Addr is what a modem is given in place of a sound card.
+func (w *Party) Addr() string { return "tcp:" + w.ln.Addr().String() }

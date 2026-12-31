@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# Meshmail 0.3.21
+# Meshmail 0.3.22
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -19,8 +19,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.21_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.21_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.22_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.22_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -87,6 +87,35 @@ minutes. A message under way is finished the way it was cut if it can be.
 256-QAM and 1024-QAM have both worked between
 two stations on the air at 26 to 28 dB. A message may be up to 60,000
 characters.
+
+From 0.3.22:
+
+- The pieces of a long message that are sent without their own
+  acknowledgement go out in one transmission: the transmitter stays keyed
+  from the first to the last, in place of unkeying and keying up again
+  between them. Tested only between two 0.3.22 stations.
+- A run of pieces holds the channel for 12 seconds at most. Then it is
+  acknowledged, and if any third station has been heard lately the sender
+  waits a second or two, so that short messages get in and two stations with
+  long messages take turns.
+- Calls ("hellos") wait while mail is moving on the channel.
+- A station holds off while its modem is in the middle of receiving a frame,
+  and for a moment after a piece that has more behind it.
+- A station writes down what it knows of its neighbours when it stops and
+  every five minutes. Started again within ten minutes, as after an update,
+  it sends at once and at the speed it had, in place of meeting everyone
+  again first.
+- Small files can go with a message: about 44,000 bytes in all. A file is
+  carried inside the message text as a marked block of base64, so it is
+  signed with the rest, relayed by any version, and readable by anyone
+  listening. Meshmail never opens a file; it only offers to save it.
+- On the Mailbox page, Ctrl-click adds a message to those chosen and
+  Shift-click takes everything from the last one clicked.
+- A message may now be cut into 255 pieces. 0.3.20 and 0.3.21 allowed
+  60,000 characters but could number only 64 pieces, so a long message over
+  a weak link (more than about 30,000 characters in sturdy pieces) was not
+  delivered, and a sending station that was told which pieces were missing
+  stopped with an error.
 
 Routing traffic is signed, never encrypted. Mail was always signed. From
 0.3.9 so is what a station says of itself (repeater, mailbox, home repeater),

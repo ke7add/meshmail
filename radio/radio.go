@@ -384,11 +384,77 @@ func stepMode(n, step int) (mode, bool) {
 }
 
 // SendStep is Send for a full-size piece of mail at a speed step from 1.
-func (k *Link) SendStep(data []byte, step int, done func()) {
-	if m, ok := stepMode(len(data), step); ok && k.cfg.Kind == "builtin" {
-		k.stepped = &m
+//
+// A piece with more to follow is not sent yet. It is kept, the caller is told
+// it has gone, and when the piece after it comes they are handed to the modem
+// together, which sends them in one transmission (see modem/wide_apply.py):
+// the key-up, the VOX tone and the tail are paid once for the run, not once a
+// piece. If nothing follows after all, the kept pieces go by themselves.
+func (k *Link) SendStep(data []byte, step int, more bool, done func()) {
+	m, ok := stepMode(len(data), step)
+	if k.cfg.Kind != "builtin" {
+		k.Send(data, step >= fastStep, done)
+		return
 	}
-	k.Send(data, step >= fastStep, done)
+	k.mu.Lock()
+	chain := more && k.ctl != nil && k.ok
+	k.mu.Unlock()
+	if !ok {
+		m = pick(len(data), step >= fastStep) // a sturdy piece: these are kept and sent together too
+	}
+	if !chain {
+		if ok {
+			k.stepped = &m
+		}
+		k.Send(data, step >= fastStep, done)
+		return
+	}
+	// Handed to the modem at once, marked as followed by another (0x2000):
+	// it keys up now, so that other stations hear the channel taken, and
+	// holds the key until the frame after this one has gone too.
+	k.mu.Lock()
+	ctl := k.ctl
+	if time.Now().After(k.chainUntil.Add(5 * time.Second)) {
+		k.chainAir = 0
+	}
+	k.chainAir += k.onAir(m)
+	k.chainUntil = time.Now().Add(1200 * time.Millisecond)
+	k.mu.Unlock()
+	buf := append([]byte(nil), data...)
+	k.inOrder(func() { ctl.tx(buf, m.oper|0x2000) })
+	k.l.After(15*time.Millisecond, done)
+}
+
+// inOrder runs what is handed to the modem one after another, in the order
+// given, without holding up the station's own loop.
+func (k *Link) inOrder(f func()) {
+	k.txMu.Lock()
+	defer k.txMu.Unlock()
+	k.txQ = append(k.txQ, f)
+	if k.txRun {
+		return
+	}
+	k.txRun = true
+	go func() {
+		for {
+			k.txMu.Lock()
+			if len(k.txQ) == 0 {
+				k.txRun = false
+				k.txMu.Unlock()
+				return
+			}
+			f := k.txQ[0]
+			k.txQ = k.txQ[1:]
+			k.txMu.Unlock()
+			f()
+		}
+	}()
+}
+
+// heldFrame is a frame kept until the one that follows it in a run arrives.
+type heldFrame struct {
+	data []byte
+	m    mode
 }
 
 // Hang is how long this station's transmitter stays on the air after the
@@ -482,6 +548,7 @@ type Link struct {
 	chBusy  bool
 	ptt     bool
 	carrier time.Time // a frame is arriving until then
+	rxNow   bool      // the modem says a frame is arriving
 	level   float64
 
 	// From Meshmail's own addition to modem73's status. Absent with a modem
@@ -493,11 +560,18 @@ type Link struct {
 	stuck     bool      // over for so long that it must be an open squelch, not a signal
 
 	// touched only on the loop
-	six     int   // the frame being handed to Send goes in the wide layout, at this step
-	stepped *mode // the frame being handed to Send goes in this mode
-	rx      func(core.Rx)
-	sending bool
-	n       int
+	six        int           // the frame being handed to Send goes in the wide layout, at this step
+	stepped    *mode         // the frame being handed to Send goes in this mode
+	held       []heldFrame   // pieces of a run waiting for the one that follows
+	chainAir   time.Duration // airtime of the pieces handed over in the transmission under way (under mu)
+	chainUntil time.Time     // the next piece of this station's own run is expected before then (under mu)
+	txMu       sync.Mutex
+	txQ        []func()
+	txRun      bool
+	heldN      int
+	rx         func(core.Rx)
+	sending    bool
+	n          int
 }
 
 type rxInfo struct {
@@ -527,7 +601,10 @@ func (k *Link) SetReceiver(f func(core.Rx)) { k.rx = f }
 func (k *Link) Busy() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.sending || k.chBusy || k.ptt || time.Now().Before(k.carrier) || k.heardAudio()
+	if time.Now().Before(k.chainUntil) {
+		return false // this station's own run of pieces: the next one may follow
+	}
+	return k.sending || k.chBusy || k.ptt || k.rxNow || time.Now().Before(k.carrier) || k.heardAudio()
 }
 
 // heardAudio reports that the receiver is passing sound right now, when the
@@ -658,6 +735,9 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 	}
 	six, stepped := k.six, k.stepped
 	k.six, k.stepped = 0, nil
+	held := k.held
+	k.held = nil
+	k.heldN++
 	if six > 0 && len(data) > wideModes[six-1].room {
 		six = 0
 	}
@@ -667,6 +747,10 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 	}
 	if six > 0 {
 		air = wideModes[six-1].airtime(time.Duration(k.cfg.TxDelay) * time.Millisecond)
+	}
+	if ctl == nil && data == nil {
+		k.l.After(0, finish)
+		return
 	}
 	if ctl == nil {
 		kiss.SetWriteDeadline(time.Now().Add(3 * time.Second))
@@ -682,13 +766,33 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 		m = wideModes[six-1]
 	}
 	buf := append([]byte(nil), data...)
-	go func() {
-		ok := ctl.tx(buf, m.oper) && ctl.waitSent(air+12*time.Second)
+	k.mu.Lock()
+	air += k.chainAir // the pieces already handed over in this transmission
+	k.chainAir = 0
+	k.mu.Unlock()
+	k.inOrder(func() {
+		// Frames kept from a run go first, each marked as followed by
+		// another (0x2000), so that all leave in one transmission.
+		ok := true
+		for i, h := range held {
+			mark := 0x2000
+			if i == len(held)-1 && data == nil {
+				mark = 0
+			}
+			ok = ok && ctl.tx(h.data, h.m.oper|mark)
+			air += k.onAir(h.m)
+		}
+		if data == nil {
+			air -= k.Airtime(0, false)
+		} else {
+			ok = ok && ctl.tx(buf, m.oper)
+		}
+		ok = ok && ctl.waitSent(air+12*time.Second)
 		if !ok {
 			time.Sleep(time.Second)
 		}
 		k.l.Post(finish)
-	}()
+	})
 }
 
 func (k *Link) recPath() string { return filepath.Join(filepath.Dir(k.bin), "receive-audio.wav") }
@@ -1161,6 +1265,7 @@ type chState struct {
 	live  bool
 	level float64
 	quiet int
+	rx    bool // the modem's decoder is inside a frame
 }
 
 func (c *control) state() (chState, bool) {
@@ -1180,6 +1285,7 @@ func (c *control) state() (chState, bool) {
 	if a, ok := m["audio_connected"].(bool); ok {
 		s.audio = a
 	}
+	s.rx, _ = m["mm_rx"].(bool)
 	if q, ok := m["mm_quiet_ms"].(float64); ok {
 		s.live, s.quiet = true, int(q)
 		s.level, _ = m["mm_level_db"].(float64)
@@ -1216,6 +1322,7 @@ func (c *control) poll() {
 				c.k.carrier = now.Add(frameOver)
 			}
 			syncs, errs, first = s.syncs, s.errs, false
+			c.k.rxNow = s.rx && !c.k.ptt
 			c.k.live, c.k.liveLevel, c.k.quiet = s.live, s.level, s.quiet
 			if !s.live || s.quiet >= 250 || c.k.ptt {
 				c.k.loudSince, c.k.stuck = time.Time{}, false
