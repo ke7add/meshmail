@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"meshmail/core"
@@ -125,11 +126,15 @@ func (a *App) runTune(e *engine, to core.Addr) {
 		ok, said bool
 		snr      float64
 	}
+	// Every second level first, then the two beside the best of those: seven
+	// levels instead of ten find the same answer in two thirds of the time.
 	silent, anyHeard := 0, false
-	for _, level := range tuneLevels {
+	done := map[int]bool{}
+	try := func(level int) (stop bool) {
+		done[level] = true
 		if !e.link.SetLevel(level) {
 			finish(before, "The modem did not take the new level, so the test stopped and the level is as before.")
-			return
+			return true
 		}
 		time.Sleep(300 * time.Millisecond)
 		step := tuneStep{Level: level}
@@ -147,7 +152,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 				e.node.Measure(to, 110, func(ok, said bool, snr float64) { ch <- result{ok, said, snr} })
 			}) {
 				finish(before, "Meshmail was stopped during the test. The level is as before.")
-				return
+				return true
 			}
 			var r result
 			select {
@@ -157,7 +162,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 			step.Sent++
 			if r.ok && !r.said {
 				finish(before, fmt.Sprintf("%s answered but did not say how well it heard. It needs Meshmail 0.3.4 or later. The level is as before.", to))
-				return
+				return true
 			}
 			if r.ok {
 				step.Heard++
@@ -173,14 +178,44 @@ func (a *App) runTune(e *engine, to core.Addr) {
 		a.mu.Lock()
 		stopped := a.eng != e
 		a.tune.Steps = append(a.tune.Steps, step)
-		steps := append([]tuneStep(nil), a.tune.Steps...)
+		sort.Slice(a.tune.Steps, func(i, j int) bool { return a.tune.Steps[i].Level < a.tune.Steps[j].Level })
 		a.mu.Unlock()
 		if stopped {
 			finish(before, "Meshmail was restarted during the test. The level is as before.")
+			return true
+		}
+		return false
+	}
+	soFar := func() []tuneStep {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return append([]tuneStep(nil), a.tune.Steps...)
+	}
+	for i := 0; i < len(tuneLevels); i += 2 {
+		if try(tuneLevels[i]) {
 			return
 		}
-		if _, any := bestLevel(steps); any && silent >= 2 {
+		if _, any := bestLevel(soFar()); any && silent >= 2 {
 			break // well past the best level: louder only fails
+		}
+	}
+	// The best of those, by what was heard, and its two neighbours.
+	top, coarse := -1e9, -1
+	for _, st := range soFar() {
+		if st.Heard >= tuneNeed && st.SNR > top {
+			top, coarse = st.SNR, st.Level
+		}
+	}
+	for i, l := range tuneLevels {
+		if l != coarse {
+			continue
+		}
+		for _, k := range []int{i - 1, i + 1} {
+			if k >= 0 && k < len(tuneLevels) && !done[tuneLevels[k]] {
+				if try(tuneLevels[k]) {
+					return
+				}
+			}
 		}
 	}
 	a.mu.Lock()

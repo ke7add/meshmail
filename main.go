@@ -24,7 +24,7 @@ import (
 	"meshmail/release"
 )
 
-var version = "0.3.13" // a test build may set another
+var version = "0.3.14" // a test build may set another
 
 //go:embed web
 var web embed.FS
@@ -228,9 +228,21 @@ func (a *App) routes() http.Handler {
 		return map[string]string{"id": id}, err
 	})
 	post("/api/mail", func(b []byte) (any, error) {
-		var q struct{ Action, ID string }
-		if json.Unmarshal(b, &q) != nil {
+		var q struct {
+			Action, ID string
+			IDs        []string
+		}
+		if json.Unmarshal(b, &q) != nil || len(q.IDs) > 2000 {
 			return nil, errors.New("That could not be read.")
+		}
+		// Several at once, from "Choose several" on the Mailbox page.
+		for _, id := range q.IDs {
+			if err := a.Mail(q.Action, id); err != nil {
+				return nil, err
+			}
+		}
+		if q.ID == "" && len(q.IDs) > 0 {
+			return nil, nil
 		}
 		return nil, a.Mail(q.Action, q.ID)
 	})
