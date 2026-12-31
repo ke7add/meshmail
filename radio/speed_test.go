@@ -27,6 +27,10 @@ func TestSpeedSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := strings.Repeat("The quick brown fox jumps over the lazy dog. 0123456789\n", 36)
+	// SPEED_LINES sets the length, 56 characters a line: 135 lines is a three-frame message at the fastest step.
+	if n, _ := strconv.Atoi(os.Getenv("SPEED_LINES")); n > 0 {
+		body = strings.Repeat("The quick brown fox jumps over the lazy dog. 0123456789\n", n)
+	}
 	for _, c := range []struct {
 		name   string
 		noise  float64
