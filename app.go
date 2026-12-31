@@ -439,6 +439,9 @@ func (a *App) Change(b []byte) error {
 	if a.eng == nil || next.Call != old.Call || next.Mode != old.Mode || next.Role != old.Role || next.Place != old.Place ||
 		next.Join != old.Join || next.Share != old.Share || next.Hold != old.Hold || next.Mode == "radio" && !radioSame {
 		a.stop()
+		// What neighbours said of this station's signal was said of the old
+		// settings: start without it.
+		os.Remove(filepath.Join(a.dir, "neighbors.json"))
 		if err := a.start(); err != nil {
 			a.err = err.Error()
 			return err
