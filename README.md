@@ -1,4 +1,4 @@
-# Meshmail 0.3.18
+# Meshmail 0.3.19
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.18_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.18_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.19_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.19_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -58,7 +58,8 @@ DRA, key through the sound chip).
    From then on Meshmail keys the radio by itself: a hello every ten
    minutes, answers to other stations, and your mail.
 
-Transmit goes back to off whenever Meshmail starts. You are the control
+Transmit goes back to off whenever Meshmail starts, except after it has
+installed an update, when it comes back as it was. You are the control
 operator. Every frame carries your callsign, in the modem's header and in
 Meshmail's own. Messages are signed, never encrypted.
 
@@ -66,13 +67,16 @@ modem73 puts every mode in 2.4 kHz of audio, so it fits a narrow FM voice
 channel. Meshmail sends in a sturdy mode (QPSK, rate 1/2) and cuts a
 long message into pieces of about 450 bytes, each acknowledged by itself.
 Straight to a station in reach it can go faster. Before a long message it
-asks, if it has not heard lately, how well that station hears yours. At
-14 dB or more a piece is up to 1,363 bytes in 8PSK, and at 24 dB or more up
-to 2,728 bytes in 64-QAM, so most messages go in a single piece. If fast
-pieces are not acknowledged twice, the link steps down for ten minutes and
-the message is cut again, smaller. 8PSK and 64-QAM have both worked between
-two stations on the air at about 20 and 27 dB; the thresholds are still
-first guesses.
+asks, if it has not heard lately, how well that station hears yours, and
+picks one of twelve speed steps from the answer (from 0.3.19): 8PSK at 14 dB,
+then 16-QAM, 64-QAM, 256-QAM and 1024-QAM at several code rates, carrying from
+1,360 to 6,808 bytes in a piece. The steps are set from one number on the
+Radio page, the signal 64-QAM 2/3 needs (20 dB unless changed); the top step
+needs 14 dB more than that. If pieces at a step go unanswered twice, that
+step and those above it are left alone for ten minutes, then for longer each
+time it fails again, and the message is cut again to fit the step below.
+Up to 64-QAM 2/3 has worked between two stations on the air; the steps above
+it are set from tests on a wire and are still to be proven on radios.
 
 Routing traffic is signed, never encrypted. Mail was always signed. From
 0.3.9 so is what a station says of itself (repeater, mailbox, home repeater),
