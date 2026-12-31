@@ -340,7 +340,7 @@ func (p *port) transmit(t *txItem) {
 		p.trace("sent", t.f, len(data))
 		p.sending = false
 		p.lastAir = n.L.Now()
-		if unicast {
+		if unicast && !t.f.NoAck {
 			p.waiting = t
 			d := 100*time.Millisecond + p.air(HeaderSize+4, false) + 300*time.Millisecond + p.slack()
 			if t.f.Next != t.f.Dst {
@@ -609,7 +609,9 @@ func (n *Node) probe(to Addr, size int, counts bool, done func(ok, said bool, sn
 	pad := make([]byte, max(0, size-HeaderSize))
 	f := &Frame{Type: TProbe, Hops: 1, Next: to, Src: n.Cfg.Call, Dst: to, ID: n.newID(), Payload: pad}
 	asked := n.L.Now()
-	p.enqueue(&txItem{f: f, prio: prioShort, probe: true, trial: !counts, done: func(ok bool) {
+	// A test frame of the level test goes out at once: the channel is in use
+	// by the test anyway, and each second counts twenty times over.
+	p.enqueue(&txItem{f: f, prio: prioShort, probe: true, trial: !counts, quick: !counts, done: func(ok bool) {
 		lk := n.link(p, to)
 		said := ok && lk != nil && !lk.said.IsZero() && !lk.said.Before(asked)
 		snr := 0.0

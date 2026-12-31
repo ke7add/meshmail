@@ -43,17 +43,26 @@ type Frame struct {
 	ID      uint32
 	Payload []byte
 	Signed  bool // the payload ends in a time stamp and the sender's signature
+	NoAck   bool // one of a run of mail pieces: not to be acknowledged, the last one is
 }
 
 // signedBit in the type byte marks a signed frame. Versions before 0.3.9 do
 // not know the type and leave such a frame alone, apart from passing it on.
 const signedBit = 0x80
 
+// noAckBit marks a piece of mail sent in a run with others. The receiver
+// keeps quiet until the last piece, which is an ordinary frame, and then
+// answers for all of them at once.
+const noAckBit = 0x40
+
 func (f *Frame) Encode() []byte {
 	b := make([]byte, 0, HeaderSize+len(f.Payload))
 	t := byte(f.Type)
 	if f.Signed {
 		t |= signedBit
+	}
+	if f.NoAck {
+		t |= noAckBit
 	}
 	b = append(b, version, t, f.Hops)
 	b = append(b, f.Prev[:]...)
@@ -78,7 +87,7 @@ func Decode(b []byte) (*Frame, error) {
 	if crc32.ChecksumIEEE(b[:37+n]) != binary.BigEndian.Uint32(b[37+n:]) {
 		return nil, errors.New("damaged frame")
 	}
-	f := &Frame{Type: Type(b[1] &^ signedBit), Signed: b[1]&signedBit != 0, Hops: b[2], ID: binary.BigEndian.Uint32(b[31:])}
+	f := &Frame{Type: Type(b[1] &^ (signedBit | noAckBit)), Signed: b[1]&signedBit != 0, NoAck: b[1]&noAckBit != 0, Hops: b[2], ID: binary.BigEndian.Uint32(b[31:])}
 	copy(f.Prev[:], b[3:])
 	copy(f.Next[:], b[10:])
 	copy(f.Src[:], b[17:])

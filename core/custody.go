@@ -196,6 +196,7 @@ type xfer struct {
 	big     bool // cut into full-size pieces for a fast link
 	probes  int  // times the link was measured before cutting
 	cut     int  // the frame size it was cut for, when big
+	ran     bool // the piece before this one went unacknowledged, in a run
 }
 
 func (n *Node) start(it *Item) {
@@ -319,7 +320,14 @@ func (x *xfer) next() {
 	b := append([]byte(nil), x.it.Mail.ID[:]...)
 	b = append(b, byte(i), byte(len(x.frags)))
 	b = append(b, x.frags[i]...)
-	ok := x.n.route(TData, target, b, func(ok bool) {
+	// To a neighbour that takes them so, the pieces go one after another
+	// and only the last is answered: with the receipt if all arrived, or a
+	// list of what is missing. Waiting for an acknowledgement of each piece
+	// took as long as sending it.
+	more := len(x.todo) > 1 && x.n.burstTo(target)
+	follows := x.ran
+	x.ran = more
+	ok := x.n.routeRun(TData, target, b, more, follows, func(ok bool) {
 		if x.over || x.target != target {
 			return
 		}
@@ -667,6 +675,9 @@ func (n *Node) onData(f *Frame) {
 	if missing {
 		if d := 25 * time.Second; i == total-1 || repeat {
 			d = 3 * time.Second
+			if i == total-1 && !repeat {
+				d = 1200 * time.Millisecond // the end of a run: say at once what is missing
+			}
 			m.timer = n.after(d, func() { n.askMissing(k, m) })
 		} else {
 			m.timer = n.after(d, func() { n.askMissing(k, m) })

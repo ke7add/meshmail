@@ -31,8 +31,9 @@ const (
 const (
 	capWide    = 1
 	capMailbox = 2
-	capAsk     = 4 // just started: please say hello back
-	capShort   = 8 // takes a receipt without the key in it, when it has the key already
+	capAsk     = 4  // just started: please say hello back
+	capShort   = 8  // takes a receipt without the key in it, when it has the key already
+	capBurst   = 16 // takes the pieces of a message in a run, answering once at the end
 )
 
 type Config struct {
@@ -271,7 +272,7 @@ func (n *Node) helloBytes(p *port, ask, signed bool) []byte {
 	if n.Cfg.Wide && p.m.CanWide() {
 		caps |= capWide
 	}
-	caps |= capShort
+	caps |= capShort | capBurst
 	b := []byte{byte(n.Cfg.Role), caps}
 	b = append(b, n.home[:]...)
 	b = binary.BigEndian.AppendUint32(b, n.Store.State.HomeSeq)
@@ -503,13 +504,13 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	// What a station says of itself counts only under its signature. An
 	// unsigned hello shows that the station is there, and nothing more: it
 	// cannot make itself a repeater or a mailbox, or move its home.
-	if said := (claims{role, caps &^ (capAsk | capWide | capShort), home, seq}); proven {
+	if said := (claims{role, caps &^ (capAsk | capWide | capShort | capBurst), home, seq}); proven {
 		nb.proved, nb.doubt = &said, false
 	} else if nb.proved == nil || *nb.proved != said {
 		if nb.proved != nil {
-			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&(capAsk|capWide|capShort)
+			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&(capAsk|capWide|capShort|capBurst)
 		} else {
-			role, home, seq, caps = Client, None, 0, caps&(capAsk|capWide|capShort)
+			role, home, seq, caps = Client, None, 0, caps&(capAsk|capWide|capShort|capBurst)
 		}
 		nb.doubt = true
 		n.askIntro(p, f.Prev)
@@ -767,6 +768,13 @@ func (n *Node) receive(p *port, rx Rx) {
 	k := seenKey(f.Src, f.ID)
 	_, dup := n.seen[k]
 	n.seen[k] = now
+	if f.Next == n.Cfg.Call && f.NoAck {
+		// One of a run of pieces. Nothing is sent back until the last one.
+		if !dup && f.Dst == n.Cfg.Call && f.Type == TData {
+			n.handle(p, f, rx.SNR)
+		}
+		return
+	}
 	if f.Next == n.Cfg.Call {
 		if dup {
 			p.ack(f) // our earlier acknowledgement was lost
@@ -898,11 +906,35 @@ func (n *Node) sendVia(f *Frame, nh Addr, out *port, quick bool, done func(bool)
 // route sends a frame of our own. It reports whether a way existed; done says
 // whether the first hop took it.
 func (n *Node) route(t Type, dst Addr, payload []byte, done func(bool)) bool {
+	return n.routeRun(t, dst, payload, false, false, done)
+}
+
+// burstTo reports whether pieces of mail can go to dst in a run: it is in
+// reach directly and has said it takes them that way.
+func (n *Node) burstTo(dst Addr) bool {
+	nh, _, ok := n.nextHop(dst, None)
+	nb := n.nb[dst]
+	return ok && nh == dst && nb != nil && nb.Caps&capBurst != 0
+}
+
+// routeRun is route for the pieces of a run. A piece with more to follow
+// (noAck) is not acknowledged; one that follows another (follows) goes out
+// at once, since the channel is ours.
+func (n *Node) routeRun(t Type, dst Addr, payload []byte, noAck, follows bool, done func(bool)) bool {
 	nh, out, ok := n.nextHop(dst, None)
 	if !ok {
 		return false
 	}
 	f := &Frame{Type: t, Hops: byte(n.Cfg.HopLimit), Src: n.Cfg.Call, Dst: dst, ID: n.newID(), Payload: payload}
+	if noAck || follows {
+		if nh != dst {
+			noAck, follows = false, false
+		}
+		g := *f
+		g.Next, g.NoAck = nh, noAck
+		out.enqueue(&txItem{f: &g, prio: prioFor(&g), quick: follows, done: done})
+		return true
+	}
 	n.seal(f)
 	n.sendVia(f, nh, out, false, func(ok bool) {
 		if ok {
