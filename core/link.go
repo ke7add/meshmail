@@ -457,7 +457,7 @@ func (n *Node) resendFor(ours, f *Frame) bool {
 	i, total := int(f.Payload[8]), int(f.Payload[9])
 	var id MailID
 	copy(id[:], f.Payload)
-	if m := n.rxs[rxKey{f.Src, id}]; m != nil && len(m.parts) != total {
+	if m := n.rxs[rxKey{f.Src, id}]; m != nil && i < total && m.cutAgain(i, total, f.Payload[dataHeader:]) {
 		return true // cut again, smaller, so it all comes afresh
 	}
 	list := ours.Payload[9:]
@@ -660,9 +660,11 @@ func (p *port) overheard(f *Frame) {
 		// the station after next cannot be heard from here.
 		p.hold = p.n.L.Now().Add(2*p.air(p.n.long(), false) + time.Second + 2*p.slack())
 	}
+	p.n.listComes = isList(f)
 	if t.done != nil {
 		t.done(true)
 	}
+	p.n.listComes = false
 	p.kick()
 }
 

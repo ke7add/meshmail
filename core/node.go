@@ -190,6 +190,7 @@ type Node struct {
 	foldPort   *port
 	folded     bool
 	listOnly   bool      // a list of missing pieces is being handled that the re-sent piece may acknowledge
+	listComes  bool      // the piece just acknowledged was answered with such a list, which is handled next
 	resent     bool      // and the piece has been queued
 	introSoft  bool      // the same, for a station already known that asked again
 	signedAt   time.Time // when a signed call last went to everyone

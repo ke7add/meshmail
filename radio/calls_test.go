@@ -366,3 +366,44 @@ func TestMeetingTimes(t *testing.T) {
 		}
 	}
 }
+
+// TestCutAgain makes every piece bigger than 3,500 bytes fail from the third
+// one on, so the sender must go several steps down and cut the message again
+// on the way. What had arrived by then must not be sent a second time.
+func TestCutAgain(t *testing.T) {
+	const chars = 30000
+	for from := 0; from < 2; from++ {
+		var ds []time.Duration
+		var got []int
+		for seed := int64(1); seed <= 60; seed++ {
+			p := settled(t, seed, 240, 1)
+			big := 0
+			p.lose = func(by int, f *core.Frame, size int) bool {
+				if f.Type == core.TData && size > 3500 {
+					big++
+					return big > 2
+				}
+				return false
+			}
+			first := len(p.log)
+			ds = append(ds, p.mail(from, chars))
+			sum := 0
+			for _, x := range p.log[first:] {
+				if x.f.Type == core.TData && !x.lost {
+					sum += x.size - core.HeaderSize - 10
+				}
+			}
+			got = append(got, sum)
+			if to := p.st[1-from]; len(to.List(core.Inbox)) != 1 || len(to.List(core.Inbox)[0].Mail.Body) != chars {
+				t.Fatal("the message did not arrive whole")
+			}
+		}
+		sort.Ints(got)
+		name := [2]string{"laptop", "office"}[from]
+		t.Logf("%s sends: %s; for %d characters, bytes of mail that arrived: median %d, 90%% %d, worst %d",
+			name, spread(ds), chars, got[30], got[54], got[59])
+		if got[30] > chars*115/100 {
+			t.Errorf("%s sends: much of the message arrived twice", name)
+		}
+	}
+}
