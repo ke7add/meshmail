@@ -272,7 +272,7 @@ func (n *Node) linkLost(a Addr) {
 
 func (n *Node) attach(a Addr, seq uint32) {
 	if _, had := n.atch[a]; !had {
-		n.logf("%s now uses this repeater", a)
+		n.logf("%s now uses this cloud", a)
 	}
 	n.atch[a] = n.L.Now()
 	r, ok := n.dir[a]

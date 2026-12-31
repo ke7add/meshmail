@@ -165,7 +165,7 @@ func (u *Updater) get(name string, limit int64) (io.ReadCloser, error) {
 	}
 	if r.Header.Get("Cf-Mitigated") != "" {
 		r.Body.Close()
-		return nil, errors.New("The release site wants proof of a person at a browser, which Meshmail cannot give. The site's owner has to allow these downloads, or keep them somewhere else. You can still install from a file.")
+		return nil, errors.New("The release site wants proof of a person at a browser, which SkyHop73 cannot give. The site's owner has to allow these downloads, or keep them somewhere else. You can still install from a file.")
 	}
 	if r.StatusCode == 401 || r.StatusCode == 403 || r.StatusCode == 429 {
 		r.Body.Close()
@@ -276,11 +276,11 @@ func (u *Updater) InstallFile(r io.ReaderAt, size int64) error {
 	return end(func() error {
 		z, err := zip.NewReader(r, size)
 		if err != nil {
-			return errors.New("This is not a Meshmail update.")
+			return errors.New("This is not a SkyHop73 update.")
 		}
 		m, err := release.FromZip(z, release.ListName)
 		if err != nil {
-			return errors.New("This is not a Meshmail update.")
+			return errors.New("This is not a SkyHop73 update.")
 		}
 		b, err := io.ReadAll(io.LimitReader(m, release.MaxList+1))
 		m.Close()

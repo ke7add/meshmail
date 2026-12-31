@@ -23,7 +23,8 @@ go_build() {
 }
 notices() { if [ "${NOMODEM:-}" != 1 ]; then cp modem/out/THIRD-PARTY.txt "$1"; else : > "$1"; fi; }
 go_build windows amd64 build/win/meshmail.exe
-cp README.md build/win/README.txt; cp LICENSE build/win/LICENSE.txt; notices build/win/THIRD-PARTY.txt
+# The logo at the top of the README is HTML, which Notepad would show as such.
+sed '/<picture>/,/<\/picture>/d' README.md > build/win/README.txt; cp LICENSE build/win/LICENSE.txt; notices build/win/THIRD-PARTY.txt
 (cd build/win && python3 -m zipfile -c ../../dist/meshmail-$V-windows.zip meshmail.exe README.txt LICENSE.txt THIRD-PARTY.txt)
 for A in amd64 arm64; do
   R=build/$A
@@ -38,7 +39,7 @@ Maintainer: Meshmail project <noreply@example.invalid>
 Section: hamradio
 Priority: optional
 Recommends: xdg-utils
-Description: mailbox and mesh router for amateur radio
+Description: SkyHop73, a mailbox and mesh router for amateur radio
  Practices on a simulated radio channel, and can run a real radio through
  the modem73 modem it carries. Transmit is off until its owner turns it on.
 C
@@ -52,7 +53,7 @@ C
   chmod 640 $R/etc/default/meshmail
   cat > $R/usr/lib/systemd/system/meshmail.service <<C
 [Unit]
-Description=Meshmail mailbox and mesh router
+Description=SkyHop73 mailbox and mesh router
 After=network.target
 
 [Service]
@@ -81,7 +82,7 @@ C
   cat > $R/usr/share/applications/meshmail.desktop <<C
 [Desktop Entry]
 Type=Application
-Name=Meshmail
+Name=SkyHop73
 Comment=Mailbox and mesh router for amateur radio
 Exec=xdg-open http://127.0.0.1:8073/
 Categories=Network;HamRadio;

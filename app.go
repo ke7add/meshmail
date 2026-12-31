@@ -411,7 +411,7 @@ func (a *App) Change(b []byte) error {
 			return err
 		}
 		if next.Radio.Kind == "builtin" && !radio.HasBuiltin() {
-			return errors.New("This build of Meshmail has no built-in modem for this kind of computer. Choose “Another modem” and give its address.")
+			return errors.New("This build of SkyHop73 has no built-in modem for this kind of computer. Choose “Another modem” and give its address.")
 		}
 		next.Speed = 1
 		if old.Mode != "radio" {

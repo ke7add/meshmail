@@ -52,7 +52,7 @@ func guidedKey(dir string, ask func(string) string, out io.Writer) error {
 		fmt.Fprintf(out, "You already have a key here, so no new one was made.\n\nPublic key, safe to send:\n\n  %s\n", pub)
 		return nil
 	}
-	fmt.Fprintln(out, "This makes the key that signs new versions of Meshmail.")
+	fmt.Fprintln(out, "This makes the key that signs new versions of SkyHop73.")
 	fmt.Fprintln(out, "Whoever has the private half can release updates, so keep it to yourself.")
 	if !yes(ask("\nMake a key now? Type yes: ")) {
 		return errors.New("nothing was made")
@@ -82,7 +82,7 @@ func guidedSign(dir string, ask func(string) string, out io.Writer) error {
 	if err := json.Unmarshal(e.Signed, &l); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Ready to sign Meshmail %s\n  What is new: %s\n  Good until:  %s\n", l.Version, l.Notes, l.Expires.Format("2 January 2006"))
+	fmt.Fprintf(out, "Ready to sign SkyHop73 %s\n  What is new: %s\n  Good until:  %s\n", l.Version, l.Notes, l.Expires.Format("2 January 2006"))
 	for _, f := range l.Files {
 		p, err := os.Open(filepath.Join(up, f.Name))
 		if err != nil {
@@ -103,7 +103,7 @@ func guidedSign(dir string, ask func(string) string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if !yes(ask("\nSign it, so that Meshmail copies will install it? Type yes: ")) {
+	if !yes(ask("\nSign it, so that SkyHop73 copies will install it? Type yes: ")) {
 		return errors.New("nothing was signed")
 	}
 	e.Sign(key)

@@ -18,7 +18,7 @@ const (
 )
 
 func (r Role) String() string {
-	return [...]string{"station", "area repeater", "backbone repeater"}[min(int(r), 2)]
+	return [...]string{"station", "area cloud", "backbone cloud"}[min(int(r), 2)]
 }
 
 const (
@@ -655,11 +655,11 @@ func (n *Node) chooseHome() {
 	n.Store.State.HomeSeq = max(n.Store.State.HomeSeq+1, uint32(n.L.Now().Unix()))
 	n.Store.SaveState()
 	if best == None {
-		n.logf("No repeater in reach")
+		n.logf("No cloud (repeater) in reach")
 		n.sendHelloIn(max(0, n.lastHello.Add(time.Minute).Sub(n.L.Now()))+n.jitter(5000, 20000), false)
 		return
 	}
-	n.logf("Now using %s as home repeater", best)
+	n.logf("Now using %s as home cloud", best)
 	n.register()
 	n.reportAll()
 	n.kickAll()

@@ -238,7 +238,7 @@ func (n *Node) start(it *Item) {
 	}
 	if n.Cfg.Role == Client && n.home == None && !n.up(it.Mail.To) && n.L.Now().Sub(n.started) < time.Minute {
 		// Just switched on. Finding a repeater starts this again at once.
-		n.step(it, "Waiting for a repeater to answer")
+		n.step(it, "Waiting for a cloud (repeater) to answer")
 		n.startIn(it, 15*time.Second)
 		return
 	}

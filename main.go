@@ -43,7 +43,7 @@ func main() {
 	ver := flag.Bool("version", false, "print the version")
 	flag.Parse()
 	if *ver {
-		fmt.Println("Meshmail", version)
+		fmt.Println("SkyHop73", version)
 		return
 	}
 	if os.Getenv(childEnv) == "" {
@@ -59,7 +59,7 @@ func main() {
 	}
 	password := os.Getenv("MESHMAIL_PASSWORD")
 	if err := run(*data, *listen, password, *quiet); err != nil {
-		fmt.Fprintln(os.Stderr, "Meshmail could not start:", err)
+		fmt.Fprintln(os.Stderr, "SkyHop73 could not start:", err)
 		os.Exit(1)
 	}
 }
@@ -76,7 +76,7 @@ func running(port string, quiet bool) bool {
 	if r.Header.Get("X-Meshmail") == "" {
 		return false
 	}
-	fmt.Println("Meshmail is already running at", url)
+	fmt.Println("SkyHop73 is already running at", url)
 	if !quiet {
 		open(url)
 	}
@@ -102,9 +102,9 @@ func run(data, listen, password string, quiet bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("Meshmail", version, "is running at", url)
+	fmt.Println("SkyHop73", version, "is running at", url)
 	fmt.Println("Messages are kept in", data)
-	fmt.Println("Leave this window open. Closing it stops Meshmail.")
+	fmt.Println("Leave this window open. Closing it stops SkyHop73.")
 	if !quiet {
 		open(url)
 	}
@@ -150,7 +150,7 @@ func guard(next http.Handler, password string) http.Handler {
 		if password != "" {
 			_, p, _ := r.BasicAuth()
 			if subtle.ConstantTimeCompare([]byte(p), []byte(password)) != 1 {
-				h.Set("WWW-Authenticate", `Basic realm="Meshmail"`)
+				h.Set("WWW-Authenticate", `Basic realm="SkyHop73"`)
 				http.Error(w, "Password needed", http.StatusUnauthorized)
 				return
 			}
@@ -188,6 +188,9 @@ func (a *App) routes() http.Handler {
 	page("/{$}", "index.html", "text/html; charset=utf-8")
 	page("/app.js", "app.js", "text/javascript; charset=utf-8")
 	page("/style.css", "style.css", "text/css; charset=utf-8")
+	page("/logo.svg", "logo.svg", "image/svg+xml")
+	page("/favicon.svg", "favicon.svg", "image/svg+xml")
+	page("/apple-touch-icon.png", "apple-touch-icon.png", "image/png")
 	m.HandleFunc("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {})
 	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, a.State(r.URL.Query().Get("view")), nil)

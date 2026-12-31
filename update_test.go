@@ -139,7 +139,7 @@ func TestUpdates(t *testing.T) {
 	refuse("a stranger's key", pack("1.1.0", v2, 9, "key0", "stranger"), "1 of the 2")
 	refuse("expired", pack("1.1.0", v2, -1, "key0", "key1"), "expired")
 	refuse("older", pack("0.9.0", v2, 9, "key0", "key1"), "already running")
-	refuse("not an update", []byte("hello"), "not a Meshmail update")
+	refuse("not an update", []byte("hello"), "not a SkyHop73 update")
 	good := pack("1.1.0", v2, 9, "key0", "key2")
 	refuse("changed program", swap(t, good, func(b []byte) []byte { b[len(b)/2] ^= 1; return b }), "damaged or has been changed")
 	if state().Version != "1.0.0" {

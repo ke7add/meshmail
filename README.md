@@ -1,16 +1,28 @@
-# Meshmail 0.3.22
+# SkyHop73 0.3.22
 
-A mailbox and mesh router for amateur radio in one program. It starts on a
-**simulated** radio channel, which never transmits. New in this version: it
-can also run a **real radio** through the modem73 modem it carries inside.
-On a real radio, transmit is off until you switch it on, every time.
+SkyHop73 brings packet radio up to date, with faster, more resilient modes
+and robust automatic routing. It also gives new hams new things to do on the
+air, across a wide variety of license privileges and skill levels.
+
+It is a mailbox and mesh router for amateur radio in one program. It starts
+on a **simulated** radio channel, which never transmits, so anyone can learn
+on it. It can also run a **real radio** through the modem73 modem it carries
+inside. On a real radio, transmit is off until you switch it on.
+
+SkyHop73 was called Meshmail before. The program file, the packages, the
+service, the data folder and the update address are still named `meshmail`,
+so that stations already running keep their mail and update themselves.
+
+**Clouds** are what hams know as repeaters: stations that pass messages on
+for others. An *area cloud* (area repeater) serves the stations near it. A
+*backbone cloud* (backbone repeater) also keeps the routes between clouds.
 
 ## Start it
 
 **Windows:** unzip, then double-click `meshmail.exe`. Windows will probably
 warn about an unknown publisher, because the program is not code-signed.
 Choose "More info", then "Run anyway". A window opens, then your web browser.
-Closing the window stops Meshmail.
+Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
@@ -49,22 +61,22 @@ DRA, key through the sound chip).
 
 1. Close any other program that uses the interface, such as VARA FM.
 2. In Radio and setup, under Station setup, set "Connect to" to "A real
-   radio, through a modem" and save. Meshmail starts its built-in modem,
+   radio, through a modem" and save. SkyHop73 starts its built-in modem,
    modem73, with transmit off and keying set to "listen only".
 3. Under Modem, choose the interface's sound card for both directions and
    how the radio is keyed, then "Save and restart the modem".
-4. Watch the Stations screen. Other Meshmail stations appear as they are heard.
+4. Watch the Stations screen. Other SkyHop73 stations appear as they are heard.
 5. When you are ready to transmit, tick "Allow transmit on the real radio".
-   From then on Meshmail keys the radio by itself: a hello every ten
+   From then on SkyHop73 keys the radio by itself: a hello every ten
    minutes, answers to other stations, and your mail.
 
-Transmit goes back to off whenever Meshmail starts, except after it has
+Transmit goes back to off whenever SkyHop73 starts, except after it has
 installed an update, when it comes back as it was. You are the control
 operator. Every frame carries your callsign, in the modem's header and in
-Meshmail's own. Messages are signed, never encrypted.
+SkyHop73's own. Messages are signed, never encrypted.
 
 modem73 puts every mode in 2.4 kHz of audio, so it fits a narrow FM voice
-channel. Meshmail sends in a sturdy mode (QPSK, rate 1/2) and cuts a
+channel. SkyHop73 sends in a sturdy mode (QPSK, rate 1/2) and cuts a
 long message into pieces of about 450 bytes, each acknowledged by itself.
 Straight to a station in reach it can go faster. Before a long message it
 asks, if it has not heard lately, how well that station hears yours, and
@@ -103,7 +115,7 @@ From 0.3.22:
 - Small files can go with a message: about 44,000 bytes in all. A file is
   carried inside the message text as a marked block of base64, so it is
   signed with the rest, relayed by any version, and readable by anyone
-  listening. Meshmail never opens a file; it only offers to save it.
+  listening. SkyHop73 never opens a file; it only offers to save it.
 - On the Mailbox page, Ctrl-click adds a message to those chosen and
   Shift-click takes everything from the last one clicked.
 - A message may now be cut into 255 pieces. 0.3.20 and 0.3.21 allowed
@@ -188,7 +200,7 @@ Messages and your signing key are kept in `%AppData%\meshmail` on Windows and
 
 ## Updates
 
-Meshmail checks for a new version once a day, and installs it when you say so,
+SkyHop73 checks for a new version once a day, and installs it when you say so,
 or by itself if you switch that on. Before building, the address and the public
 keys go in `release-keys.json`:
 
@@ -199,7 +211,7 @@ It can be changed on the Updates screen. `threshold` is how
 many different keys must sign. The first version with a key in it has to be
 installed by hand; later ones install from the Updates screen.
 
-Meshmail starts a small launcher, which runs the newest good version. An
+SkyHop73 starts a small launcher, which runs the newest good version. An
 update goes into a spare slot, must be signed, unexpired and newer, and has to
 pass a self-check within 60 seconds. Otherwise the old version comes back and
 the failed one is not tried again. Mail and keys are kept outside the slots. A
