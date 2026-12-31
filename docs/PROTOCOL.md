@@ -25,10 +25,10 @@ in `core/link.go`), both before it is queued and in the queue.
 | Bit | Name | State |
 |---|---|---|
 | 1, 2, 4, 8, 16, 32 | capWide, capMailbox, capAsk, capShort, capBurst, capWide6 | released |
-| 64 | - | free; the last ordinary one, so ask first |
+| 64 | capResend | a piece sent again acknowledges the list that asked for it, and what arrived in an earlier cut is kept; not yet released |
 | 128 | capMore | more bytes follow; read by this version, not yet sent by any |
 
-**When 64 is gone.** With `capMore` set, the byte after "hang" is a length
+**All eight are taken.** For more, with `capMore` set, the byte after "hang" is a length
 and that many bytes follow it, before the key and signature and covered by
 them. The first is to be a second capability byte. Stations up to 0.3.22
 refuse a signed hello with anything extra in it, so nobody may send this until
