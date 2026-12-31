@@ -54,7 +54,7 @@ const clock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute:
 // Sped-up practice time leaves Meshmail's clock ahead until it is restarted.
 function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 1000) / 60) : 0; return m < 2 ? "" : m < 120 ? m + " minutes" : Math.round(m / 60) + " hours"; }
 
-const pages = [["mail", "Mailbox"], ["stations", "Stations"], ["routes", "Routes"], ["positions", "Positions"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
+const pages = [["mail", "Mailbox"], ["board", "Bulletins"], ["stations", "Stations"], ["routes", "Routes"], ["positions", "Positions"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
 
 function draw(force) {
   if (problem && Date.now() - problemAt > 12000) problem = "";
@@ -67,12 +67,13 @@ function draw(force) {
   const need = !S.settings.call;
   const unread = S.ready ? S.mail.inbox.filter(m => !m.read).length : 0;
   incoming(unread);
-  const top = JSON.stringify([need, page, unread, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100)]);
+  const bwait = S.boards ? S.boards.waiting.length : 0;
+  const top = JSON.stringify([need, page, unread, bwait, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100)]);
   if (top !== draw.top) {
     draw.top = top;
     $("who").replaceChildren(...(need ? [] : ["You are ", mono(S.settings.call)]));
     $("nav").replaceChildren(...(need ? [] : pages.filter(p => p[0] !== "region" || S.settings.mode === "practice").map(([id, name]) =>
-      h("button", { type: "button", "aria-current": id === page ? "page" : null, onclick: () => go(id) }, name, id === "mail" && unread ? h("span", {}, String(unread)) : null))));
+      h("button", { type: "button", "aria-current": id === page ? "page" : null, onclick: () => go(id) }, name, id === "mail" && unread ? h("span", {}, String(unread)) : id === "board" && bwait ? h("span", {}, String(bwait)) : null))));
     $("facts").replaceChildren(...(need || !S.me ? [] : [h("div", {}, "Transmit: ", S.settings.txOff ? "off" : "on", real ? " (real radio)" : " (simulated)"),
       h("div", {}, "Home cloud: ", S.me.home || (S.settings.role === 2 ? "not needed" : "looking")), h("div", {}, "Channel use: ", Math.round(S.me.load * 100) + "%"), h("div", {}, "Version ", S.version)]));
   }
@@ -119,7 +120,7 @@ function incoming(unread) {
     h("button", { type: "button", onclick: () => { hushed = m.id; bar.hidden = true; } }, "Close"));
   bar.hidden = false;
 }
-function go(p) { page = p; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
+function go(p) { page = p; bdraft = null; bset = null; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
 
 const show = {};
 
@@ -370,6 +371,113 @@ show.routes = {
 function tables(v) {
   return h("div", { class: "cols" }, h("div", { class: "stack" }, h("h2", {}, "Routes between backbone clouds"), table(["To", "Next hop", "Airtime"], v.routes.map(r => [mono(r.to), r.lost ? "no route" : mono(r.via), r.lost ? "" : r.cost.toFixed(1) + " s"]), "None yet.")),
     h("div", { class: "stack" }, h("h2", {}, "Directory: who uses which cloud"), table(["Callsign", "Cloud"], v.directory.map(d => [mono(d.call), mono(d.home)]), "None yet.")));
+}
+
+// ---- bulletins ----
+// bsel: the cloud, thread and bulletin being looked at. bdraft: a bulletin being
+// written. bset: the owner's settings while they are being changed.
+const bsel = { cloud: "", thread: 0, n: 0 };
+let bdraft = null, bset = null;
+async function bact(o) { pblur(); try { await call("/api/board", o); problem = ""; last = ""; await refresh(); return true; } catch (e) { fail(e); return false; } }
+function clouds() {
+  const all = new Set(S.boards.boards.map(b => b.cloud));
+  if (S.me.home) all.add(S.me.home);
+  for (const n of S.me.neighbors) if (/cloud|repeater/.test(n.role)) all.add(n.call);
+  for (const d of S.me.directory) if (d.home) all.add(d.home);
+  return [...all].filter(Boolean);
+}
+function boardNow() {
+  const l = clouds();
+  if (!bsel.cloud || (bsel.cloud === S.settings.call && !S.boards.boards.some(b => b.own))) bsel.cloud = (S.boards.boards[0] || {}).cloud || S.me.home || l[0] || "";
+  return S.boards.boards.find(b => b.cloud === bsel.cloud);
+}
+const kb = n => n < 1000 ? n + " characters" : (n / 1000).toFixed(1) + " thousand characters";
+function bstatus(m) {
+  if (m.withdrawn) return "Being taken back";
+  return { waiting: "Waiting on this computer", sending: "On its way", held: "Waiting in the mailbox at " + m.heldAt, delivered: "Taken by " + m.cloud, expired: "Not put up" }[m.status] || "";
+}
+show.board = {
+  key: () => [S.boards, S.settings.board, S.settings.role, S.settings.txOff, S.me.home, clouds(), bsel, bdraft && bdraft.id, arm].map((x, i) => i ? x : { ...x, boards: x.boards.map(b => ({ ...b, ago: Math.floor(b.ago / 60) })) }),
+  draw(root) {
+    const B = S.boards, cur = boardNow(), own = cur && cur.own, here = bsel.cloud;
+    const asking = B.asking && B.asking === here, note = B.notes[here];
+    if (cur && bsel.thread && !cur.threads.some(t => t.id === bsel.thread)) bsel.thread = 0;
+    const posts = cur ? cur.posts.filter(p => !bsel.thread || p.thread === bsel.thread) : [];
+    const post = cur && cur.posts.find(p => p.n === bsel.n);
+    const tname = id => ((cur && cur.threads.find(t => t.id === id)) || {}).name || "Thread " + id;
+    const sel = h("select", { "data-k": "bcloud", "aria-label": "Cloud", onchange: () => {
+      if (sel.value === "+") { bsel.other = true; } else { bsel.cloud = sel.value; bsel.other = false; }
+      bsel.thread = bsel.n = 0; bdraft = null; pblur(); draw(true);
+    } }, [...new Set([...(here ? [here] : []), ...clouds()])].map(c => h("option", { value: c }, c === S.settings.call ? c + " (this station)" : c)), h("option", { value: "+" }, "Another cloud…"));
+    sel.value = bsel.other ? "+" : here;
+    const other = bsel.other ? h("form", { class: "row", onsubmit: async e => { e.preventDefault(); const c = oi.value.trim().toUpperCase(); if (await bact({ action: "get", cloud: c })) { bsel.cloud = c; bsel.other = false; draw(true); } } }) : null;
+    const oi = h("input", { maxlength: 12, spellcheck: "false", autocomplete: "off", "aria-label": "Callsign of the cloud", placeholder: "Callsign", "data-k": "bother" });
+    if (other) other.append(oi, h("button", { type: "submit", class: "b main" }, "Get titles"));
+    const line = asking ? (B.titles ? "Asking " + here + " for its titles. " : "Fetching the bulletin from " + here + ". ") + (B.sent ? "Waiting for the answer." : "Waiting for a quiet moment on the channel.")
+      : note ? note.text : own ? "" : cur ? "" : here ? "The titles on " + here + " have not been fetched yet." : "No cloud has been heard yet.";
+    const left = h("div", { class: "stack" },
+      h("div", { class: "row pickcloud" }, sel, own || bsel.other || !here ? null : btn(cur ? "Get new titles" : "Get titles", () => bact({ action: "get", cloud: here }), { main: !cur, disabled: !!asking || S.settings.txOff })),
+      other,
+      line || cur && !own ? h("p", { class: note && note.bad && !asking ? "err" : "note", role: "status" }, line, cur && !own ? (line ? " " : "") + "Titles last checked " + ago(cur.ago) + "." : "") : null,
+      S.settings.txOff && !own ? h("p", { class: "note" }, "Transmit is off, so a cloud cannot be asked. Titles and bulletins already fetched can be read.") : null,
+      cur && cur.threads.length > 1 ? h("div", { class: "row", role: "group", "aria-label": "Threads" }, btn("All", () => { bsel.thread = 0; draw(true); }, { on: !bsel.thread }), cur.threads.map(t => btn(t.name, () => { bsel.thread = t.id; draw(true); }, { on: bsel.thread === t.id }))) : null,
+      cur ? posts.length ? h("div", { class: "list" }, posts.map(p => h("button", { type: "button", "data-k": "b" + p.n, "aria-pressed": String(p.n === bsel.n), onclick: () => { bsel.n = p.n; bdraft = null; draw(true); } },
+        h("span", { class: "top" }, mono(p.from), h("span", {}, when(p.time))), h("span", { class: "subj" }, p.title),
+        h("span", { class: "st" }, [tname(p.thread), p.asked ? "being fetched" : p.have ? "" : kb(p.size) + ", not fetched"].filter(Boolean).join(" · "))))) : h("p", {}, "No bulletins here.") : null);
+    let right = $("bwrite");
+    if (bdraft) { if (!right || right.dataset.id !== String(bdraft.id)) right = bcompose(cur); }
+    else if (post) right = h("article", { class: "stack" }, h("h2", {}, post.title),
+      h("p", { class: "note" }, "From ", mono(post.from), " in " + tname(post.thread) + ", " + new Date(post.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) + ". Comes down in " + post.days + (post.days === 1 ? " day." : " days.")),
+      post.have ? h("p", { class: "body" }, post.body) : h("div", { class: "stack" }, h("p", {}, post.asked ? "The bulletin is being fetched. It appears here when it arrives." : "Only the title has been fetched so far. The bulletin is " + kb(post.size) + " long."),
+        btn("Fetch it", () => bact({ action: "read", cloud: here, n: post.n }), { main: true, disabled: post.asked || S.settings.txOff })),
+      post.have ? h("p", { class: post.key === "changed" ? "err" : "note" }, { same: "Signed with the key this station knows for " + post.from + ".", new: "Signed. This station has not had mail from " + post.from + " yet, so it cannot say whether the key is the usual one.", changed: "Warning: signed with a different key than the one this station knows for " + post.from + "." }[post.key]) : null,
+      h("div", { class: "row" }, post.from !== S.settings.call ? btn("Write to " + post.from, () => write(post.from, [..."Re: " + post.title].slice(0, 60).join(""))) : null,
+        own ? btn(arm === "rm" + post.n ? "Press again to remove it" : "Remove from the board", () => { if (confirmOnce("rm" + post.n)) { bsel.n = 0; bact({ action: "remove", n: post.n }); } }) : null,
+        own && post.from !== S.settings.call ? btn(arm === "bl" + post.n ? "Press again to block " + post.from : "Block " + post.from, () => { if (confirmOnce("bl" + post.n)) bact({ action: "block", call: post.from }); }) : null));
+    else right = h("p", { class: "note" }, posts.length ? "Pick a title to read the bulletin." : "");
+    root.replaceChildren(h("div", { class: "row between" }, h("h1", {}, "Bulletins"), btn("Write a bulletin", () => { bdraft = { id: Date.now() }; draw(true); }, { main: true, disabled: !cur || !cur.threads.length })),
+      h("p", {}, "A cloud (repeater) can keep a board of bulletins that anyone may read. Your station fetches the titles first, then only the bulletins you pick."),
+      h("div", { class: "cols" }, left, h("div", { class: "wide" }, right)),
+      B.mine.length ? h("div", { class: "stack" }, h("h2", {}, "Bulletins you sent"), table(["Title", "Cloud", "Where it is", ""], B.mine.map(m => [m.title, mono(m.cloud), h("span", {}, bstatus(m), m.status === "delivered" && !m.withdrawn ? h("span", { class: "note" }, " If its owner checks new stations first, it shows after that.") : m.status === "expired" && !m.withdrawn && m.step ? h("span", { class: "note" }, " " + m.step + ".") : null),
+        m.withdrawn ? "" : btn(m.status === "expired" ? "Clear" : arm === "w" + m.id ? "Press again to take it back" : "Take it back", () => { if (m.status === "expired" || confirmOnce("w" + m.id)) bact({ action: "withdraw", id: m.id }); })]), "")) : "",
+      S.settings.role ? bowner() : "");
+  }
+};
+function bcompose(cur) {
+  const err = h("p", { class: "err", role: "alert", hidden: true }), size = h("p", { class: "note" });
+  const thread = h("select", {}, cur.threads.map(t => h("option", { value: t.id }, t.name))); if (bsel.thread) thread.value = bsel.thread;
+  const days = h("select", {}, [[1, "1 day"], [3, "3 days"], [7, "1 week"], [14, "2 weeks"], [30, "30 days"]].map(([d, t]) => h("option", { value: d }, t))); days.value = 14;
+  const title = h("input", { maxlength: 60, required: true }), body = h("textarea", { rows: 8, required: true });
+  const go = h("button", { type: "submit", class: "b main" }, cur.own ? "Put it up" : "Send to " + cur.cloud);
+  const count = () => { const n = [...body.value].length; size.textContent = n.toLocaleString() + " of 2,000 characters."; go.disabled = n > 2000; }; body.addEventListener("input", count); count();
+  const f = h("form", { id: "bwrite", class: "stack", "data-id": bdraft.id, onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; err.hidden = true;
+    try { await call("/api/board", { action: "post", cloud: cur.cloud, thread: +thread.value, days: +days.value, title: title.value, body: body.value }); bdraft = null; f.remove(); bsel.n = 0; last = ""; await refresh(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; go.disabled = false; }
+  } }, h("h2", {}, "New bulletin on " + cur.cloud),
+    h("label", { class: "f" }, "Thread", thread), h("label", { class: "f" }, "Title", title), h("label", { class: "f" }, "Bulletin", body), size,
+    h("label", { class: "f" }, "Take it down after", days),
+    h("p", { class: "note" }, "Anyone can read a bulletin. Keep it to things of interest to radio amateurs. You may offer your own ham gear for sale, but not on a regular basis."), err,
+    h("div", { class: "row" }, go, btn("Cancel", () => { bdraft = null; f.remove(); draw(true); })));
+  return f;
+}
+// bowner is what only the owner of a cloud sees.
+function bowner() {
+  const B = S.boards, c = S.settings.board, d = bset || (bset = JSON.parse(JSON.stringify(c)));
+  const save = async o => { pblur(); try { await call("/api/settings", { board: { ...d, ...o } }); bset = null; problem = ""; } catch (e) { fail(e); return; } last = ""; await refresh(); };
+  const tname = id => c.threads[id - 1] && c.threads[id - 1].name || "thread " + id;
+  return h("div", { class: "stack" }, h("h2", {}, "The board on this cloud"),
+    h("p", { class: "box" }, h("strong", {}, c.on ? "Your board is on. " : "Your board is off. "), "You answer for what your cloud sends on the air. You can remove any bulletin and block any station."),
+    B.waiting.length ? h("div", { class: "stack" }, h("h3", {}, "Waiting for your approval"), B.waiting.map(m => h("div", { class: "box stack" },
+      h("p", {}, h("strong", {}, m.title), " from ", mono(m.from), " for " + tname(m.thread) + ", " + when(m.time)), h("p", { class: "body" }, m.body),
+      m.why === "changed" ? h("p", { class: "err" }, "Signed with a different key than when you last approved " + m.from + ".") : null,
+      h("div", { class: "row" }, btn("Approve", () => bact({ action: "approve", id: m.id }), { main: true }), btn("Reject", () => bact({ action: "reject", id: m.id })), btn("Block " + m.from, () => bact({ action: "block", call: m.from })))))) : null,
+    h("form", { class: "stack threads", onsubmit: e => { e.preventDefault(); save({}); } },
+      h("h3", {}, "Threads"), h("p", { class: "note" }, "Name each one as you like. One is enough. A thread that is off is hidden, and its bulletins come back if you switch it on again before they expire."),
+      d.threads.map((t, i) => h("div", { class: "row" }, h("input", { value: t.name, maxlength: 24, "aria-label": "Name of thread " + (i + 1), placeholder: "Thread " + (i + 1), "data-k": "bt" + i, oninput: e => { t.name = e.target.value; } }), check("On", t.on, v => { t.on = v; }, "bo" + i))),
+      check("Check a new station’s first bulletin before it goes up", d.approve, v => { d.approve = v; }, "bappr"),
+      h("div", { class: "row" }, c.on ? [h("button", { type: "submit", class: "b main" }, "Save"), btn("Switch the board off", () => save({ on: false }))] : [btn("Switch the board on", () => save({ on: true }), { main: true }), h("button", { type: "submit", class: "b" }, "Save without switching on")])),
+    B.blocked.length ? h("div", { class: "row" }, h("h3", {}, "Blocked"), B.blocked.map(x => btn("Unblock " + x, () => bact({ action: "unblock", call: x })))) : null);
 }
 
 // ---- positions ----

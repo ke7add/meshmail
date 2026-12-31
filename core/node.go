@@ -203,6 +203,8 @@ type Node struct {
 	posSent  time.Time
 	pos      map[Addr]*heardPos
 
+	bd board // the bulletin board, see board.go
+
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
 	KeyChanged    map[Addr]time.Time // stations heard signing with a different key than the one on file
@@ -224,6 +226,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
+	n.loadCopies()
 	for i, p := range ports {
 		pt := &port{n: n, i: i, name: p.Name, m: p.Modem}
 		n.ports = append(n.ports, pt)
@@ -783,6 +786,7 @@ func (n *Node) housekeep() {
 	n.chooseHome()
 	n.expireMail()
 	n.expirePositions()
+	n.expireBoard()
 }
 
 // ---- receiving and forwarding ----
@@ -939,6 +943,8 @@ func (n *Node) handle(p *port, f *Frame, snr float64) {
 		n.onStatus(f)
 	case TUnreach:
 		n.onUnreach(f)
+	case TBoard:
+		n.onBoard(f)
 	}
 }
 
@@ -971,6 +977,12 @@ func (n *Node) forward(p *port, f *Frame) {
 	if !ok {
 		p.ack(f)
 		n.unreach(f, n.whyNot(f.Dst))
+		return
+	}
+	if f.Type == TBoard && n.privateMoving() {
+		p.ack(f)
+		n.Relayed++
+		n.holdRelay(&g, n.L.Now().Add(jobLife))
 		return
 	}
 	// The previous station will hear us pass this on, which saves an

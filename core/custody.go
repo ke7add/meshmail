@@ -51,7 +51,8 @@ type Item struct {
 	Read      bool      `json:"read"`
 	KeyState  string    `json:"keyState,omitempty"` // first, same or changed
 	Receipted bool      `json:"receipted,omitempty"`
-	N         uint64    `json:"n,omitempty"` // order of arrival here, whatever any clock says
+	Withdrawn bool      `json:"withdrawn,omitempty"` // a bulletin its author has taken back
+	N         uint64    `json:"n,omitempty"`         // order of arrival here, whatever any clock says
 	retry     *Timer
 	lastTry   time.Time
 }
@@ -202,6 +203,8 @@ type xfer struct {
 	runAir   time.Duration // time on the air of the run of pieces now going
 	yield    bool          // the run was ended to let others in
 	hi       int           // one more than the highest piece sent so far
+	board    func(bool)    // set for what a bulletin board sends: called once, at the end, and nothing is kept or tried again
+	took     bool          // the far station has it all
 }
 
 // stumbles counts the pieces lost so far on the links to a neighbour.
@@ -341,6 +344,12 @@ func (x *xfer) next() {
 		x.wait()
 		return
 	}
+	if x.board != nil && !x.ran && x.n.mailUnderWay() {
+		// Private mail goes first. A run already on the air is finished.
+		x.timer.Stop()
+		x.timer = x.n.after(x.n.jitter(2000, 4000), x.next)
+		return
+	}
 	i := x.todo[0]
 	x.hi = max(x.hi, i+1)
 	target := x.target
@@ -426,6 +435,10 @@ func (x *xfer) end() {
 	x.over = true
 	x.timer.Stop()
 	delete(x.n.xfers, x.it.Mail.ID)
+	if f := x.board; f != nil {
+		x.board = nil
+		x.n.after(0, func() { f(x.took) })
+	}
 }
 
 // failed moves on: to a mailbox that can hold the message, or to a later try.
@@ -434,6 +447,10 @@ func (x *xfer) failed(why byte, home Addr) {
 		return
 	}
 	n, it := x.n, x.it
+	if x.board != nil {
+		x.end()
+		return
+	}
 	if x.target == it.Mail.To {
 		switch why {
 		case whyHops:
@@ -495,6 +512,7 @@ func (n *Node) onUnreach(f *Frame) {
 		return
 	}
 	delete(n.learn, dst)
+	n.boardUnreach(dst)
 	for _, x := range n.sortedXfers() {
 		if x.target != dst || x.over {
 			continue
@@ -643,6 +661,11 @@ func (n *Node) onStatus(f *Frame) {
 				}
 			}
 		}
+		if x.board != nil {
+			x.took = true
+			x.end()
+			return
+		}
 		if x.target != it.Mail.To {
 			x.end()
 			if it.Box == Held {
@@ -676,12 +699,26 @@ func (n *Node) onStatus(f *Frame) {
 		n.delivered(it, n.checkKey(it.Mail.To, key))
 	case stRefused:
 		x.end()
+		if n.Store.Items[id] != it {
+			return // a bulletin board's, kept in no box
+		}
 		if it.Box == Held {
+			n.Store.Remove(id)
+			if it.Mail.Kind == KindBulletin && x.target == it.Mail.To {
+				n.post(&Mail{Kind: KindBounce, To: it.Mail.From, Ref: id})
+			}
+			return
+		}
+		if it.Mail.Kind == KindWithdraw {
 			n.Store.Remove(id)
 			return
 		}
 		it.Status = Expired
-		n.step(it, x.target.String()+" refused this message")
+		if it.Mail.Kind == KindBulletin {
+			n.step(it, x.target.String()+" did not take this bulletin. The thread or the board is switched off, or its owner has blocked this station")
+		} else {
+			n.step(it, x.target.String()+" refused this message")
+		}
 		n.Store.Save(it)
 	default:
 		x.failed(whySilent, None)
@@ -694,7 +731,10 @@ func (n *Node) delivered(it *Item, keyState string) {
 	if keyState == "changed" {
 		n.step(it, "Warning: the receipt was signed with a different key than before")
 	}
-	if it.Mail.Kind != KindMail {
+	if it.Mail.Kind == KindWithdraw {
+		n.Store.Remove(it.Mail.Ref) // the bulletin is gone, so our own note of it can go
+	}
+	if it.Mail.Kind != KindMail && it.Mail.Kind != KindBulletin {
 		n.Store.Remove(it.Mail.ID)
 		return
 	}
@@ -847,6 +887,9 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 		return
 	}
 	now := n.L.Now()
+	if n.boardMail(from, m) {
+		return
+	}
 	if m.To != n.Cfg.Call {
 		if !n.Cfg.Mailbox {
 			n.sendStatus(from, id, stNotHere, nil)
@@ -904,7 +947,11 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 			n.delivered(it, n.checkKey(m.From, m.Key))
 		} else if m.Kind == KindBounce && m.From == it.HeldAt {
 			it.Status = Expired
-			n.step(it, "Not delivered: "+m.From.String()+" kept it for 14 days without hearing "+it.Mail.To.String())
+			if it.Mail.Kind == KindBulletin {
+				n.step(it, "Not put up: "+m.From.String()+" held it, but "+it.Mail.To.String()+" did not answer for 14 days or did not take it")
+			} else {
+				n.step(it, "Not delivered: "+m.From.String()+" kept it for 14 days without hearing "+it.Mail.To.String())
+			}
 			n.Store.Save(it)
 		}
 	default:
@@ -955,7 +1002,7 @@ func (n *Node) expireMail() {
 			}
 			n.Store.Remove(id)
 			n.logf("Mail for %s expired after 14 days", it.Mail.To)
-			if it.Mail.Kind == KindMail {
+			if it.Mail.Kind == KindMail || it.Mail.Kind == KindBulletin {
 				n.post(&Mail{Kind: KindBounce, To: it.Mail.From, Ref: id})
 			}
 		case it.Box == Sent && it.Status != Delivered && it.Status != Expired &&
@@ -963,7 +1010,7 @@ func (n *Node) expireMail() {
 			if x := n.xfers[id]; x != nil {
 				x.end()
 			}
-			if it.Mail.Kind != KindMail {
+			if it.Mail.Kind != KindMail && it.Mail.Kind != KindBulletin {
 				n.Store.Remove(id)
 				continue
 			}

@@ -23,23 +23,24 @@ import (
 )
 
 type Settings struct {
-	Call       string          `json:"call"`
-	Mode       string          `json:"mode"` // practice, join or radio
-	Role       int             `json:"role"`
-	Place      int             `json:"place"`
-	Join       string          `json:"join"`  // address of the hosting computer
-	Share      bool            `json:"share"` // let other computers join
-	Speed      float64         `json:"speed"`
-	Loss       float64         `json:"loss"`
-	TxOff      bool            `json:"txOff"`
-	Narrow     bool            `json:"narrow"`
-	HopLimit   int             `json:"hopLimit"`
-	Hold       bool            `json:"hold"` // keep mail for other stations
-	Off        map[string]bool `json:"off"`  // simulated stations switched off
-	AutoUpdate bool            `json:"autoUpdate"`
-	UpdateURL  string          `json:"updateUrl"` // empty means the built-in address
-	Radio      radio.Config    `json:"radio"`     // for mode radio
-	APRS       aprsSettings    `json:"aprs"`
+	Call       string           `json:"call"`
+	Mode       string           `json:"mode"` // practice, join or radio
+	Role       int              `json:"role"`
+	Place      int              `json:"place"`
+	Join       string           `json:"join"`  // address of the hosting computer
+	Share      bool             `json:"share"` // let other computers join
+	Speed      float64          `json:"speed"`
+	Loss       float64          `json:"loss"`
+	TxOff      bool             `json:"txOff"`
+	Narrow     bool             `json:"narrow"`
+	HopLimit   int              `json:"hopLimit"`
+	Hold       bool             `json:"hold"` // keep mail for other stations
+	Off        map[string]bool  `json:"off"`  // simulated stations switched off
+	AutoUpdate bool             `json:"autoUpdate"`
+	UpdateURL  string           `json:"updateUrl"` // empty means the built-in address
+	Radio      radio.Config     `json:"radio"`     // for mode radio
+	APRS       aprsSettings     `json:"aprs"`
+	Board      core.BoardConfig `json:"board"` // the bulletin board, if this station is a cloud
 }
 
 type practiceStation struct {
@@ -76,7 +77,7 @@ type App struct {
 }
 
 func OpenApp(dir string) (*App, error) {
-	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}, APRS: aprsDefaults}}
+	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}, APRS: aprsDefaults, Board: core.DefaultBoard()}}
 	for _, s := range sim.Practice {
 		a.set.Off[s.Call] = s.Off
 	}
@@ -219,8 +220,12 @@ func (a *App) start() error {
 		}
 	}
 	a.sharePosition(e.node)
+	boardErr := e.node.SetBoard(s.Board)
 	go e.loop.Run()
 	a.eng, a.err = e, ""
+	if boardErr != nil {
+		a.err = boardErr.Error()
+	}
 	a.startGate()
 	return nil
 }
@@ -263,6 +268,7 @@ func (e *engine) powerOn(p *practiceStation, seed int64) {
 			Source: core.Fixed{Lat: cfg.Lat, Lon: cfg.Lon, Symbol: symbol, Comment: "made up"}})
 	}
 	p.node.Start()
+	e.practiceBoard(p)
 }
 
 // answer makes the practice friend reply to real people, never to itself or
@@ -443,6 +449,11 @@ func (a *App) Change(b []byte) error {
 			return err
 		}
 	}
+	if next.Board != old.Board {
+		if err := next.Board.Check(); err != nil {
+			return err
+		}
+	}
 	if next.Role != old.Role && next.Hold == old.Hold {
 		next.Hold = next.Role != 0 // repeaters hold mail unless told not to
 	}
@@ -488,6 +499,11 @@ func (a *App) Change(b []byte) error {
 		}
 		if next.Narrow != old.Narrow {
 			e.node.SetWide(!next.Narrow)
+		}
+		if next.Board != old.Board {
+			if err := e.node.SetBoard(next.Board); err != nil {
+				return err
+			}
 		}
 		e.node.SetHopLimit(next.HopLimit)
 		if e.air != nil {
@@ -619,6 +635,7 @@ type State struct {
 	Update   UpdateView             `json:"update"`
 	Radio    radioView              `json:"radio"`
 	APRS     aprsView               `json:"aprs"`
+	Boards   *core.BoardsView       `json:"boards"`
 }
 
 // radioView is what the screens show about a real modem.
@@ -657,6 +674,8 @@ func (a *App) State(view string) *State {
 		s.Me = &me
 		s.Lat, s.Lon = e.node.Cfg.Lat, e.node.Cfg.Lon
 		s.APRS = a.aprsView(e)
+		b := e.node.Boards()
+		s.Boards = &b
 		if err := e.node.Store.Err; err != nil {
 			s.Error = "Messages cannot be saved on this computer: " + err.Error()
 		}

@@ -63,3 +63,4 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 .meter span{display:block;height:100%;background:var(--deep)}.meter .mid{background:#b8860b}.meter .low{background:#b3261e}
 .sig{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--soft)}.sigone{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
 .bulk{flex-wrap:wrap;align-items:center}
+.pickcloud select{flex:1 1 180px;width:auto}.threads .row>input{flex:1 1 220px;width:auto}.threads{max-width:560px}

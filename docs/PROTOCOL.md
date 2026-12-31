@@ -14,7 +14,7 @@ follows", so a type must be below 64.
 |---|---|---|---|
 | 1-11 | THello to TProbe | see `core/frame.go` | released |
 | 12 | TPos | position report, always signed | positions and iGate, not yet released |
-| 13 | - | board questions and lists | reserved for the bulletin board |
+| 13 | TBoard | questions to a bulletin board, and its short answers | bulletin board, not yet released |
 | 14-63 | - | | free |
 
 A new type that is not urgent must wait while mail is moving (`mailMoving`
@@ -40,7 +40,9 @@ a new frame type needs none if older stations can simply ignore it.
 | Kind | Use | State |
 |---|---|---|
 | 0, 1, 2 | mail, receipt, bounce | released |
-| 3 | bulletin | reserved for the bulletin board |
+| 3 | bulletin; Ref holds the thread (byte 0) and days to keep it (byte 1) | bulletin board, not yet released |
+| 4 | list of titles, from a cloud to a station that asked; the body is not text | bulletin board, not yet released |
+| 5 | an author takes back bulletin Ref | bulletin board, not yet released |
 
 Attached files are text blocks in an ordinary message and use no number.
 
@@ -50,6 +52,8 @@ Attached files are text blocks in an ordinary message and use no number.
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
 | TUnreach reasons | 1-5 | 6-255 |
+| TBoard first byte | 1-5 | 6-255 |
+| Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
 | TPos flags | 1 "for the mesh only" | 2, 4, 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows | |
