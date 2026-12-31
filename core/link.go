@@ -26,6 +26,7 @@ func prioFor(f *Frame) int {
 }
 
 type txItem struct {
+	wide6     bool // sent in the wide layout on this try
 	fastSmall bool // a small frame sent in a quick mode on this try
 	fewer     int  // tries to leave out: mail passed on for others is given up sooner, so its sender hears of it
 	f         *Frame
@@ -120,6 +121,23 @@ func (n *Node) rung(p *port, to Addr) int {
 		k = min(k, 1)
 	}
 	return k
+}
+
+// Wide6er is an extra a real modem offers: a second, wider layout that both
+// ends must have. It carries the fastest step's frames in less than half the
+// time. Everything a station without it must hear still goes the standard way.
+type Wide6er interface {
+	Wide6(snr float64) bool // may be used to a station that hears us at snr
+	Send6(data []byte, done func())
+}
+
+// wide6 reports whether a full-size frame to a neighbour may go in the wide
+// layout now: both ends have it, the link is at the fastest step with room to
+// spare, and it has not just failed.
+func (n *Node) wide6(p *port, to Addr) bool {
+	w, ok := p.m.(Wide6er)
+	nb, lk := n.nb[to], n.link(p, to)
+	return ok && nb != nil && lk != nil && nb.Caps&capWide6 != 0 && n.L.Now().After(lk.NoWide6) && n.rung(p, to) >= 2 && w.Wide6(lk.theirAvg)
 }
 
 // Sized is an extra a real modem offers: the largest frame it carries well.
@@ -333,7 +351,12 @@ func (p *port) transmit(t *txItem) {
 	n.Sent++
 	n.seen[seenKey(t.f.Src, t.f.ID)] = n.L.Now()
 	p.trace("sending", t.f, len(data))
-	p.m.Send(data, t.wide, func() {
+	t.wide6 = t.big && t.wide && n.wide6(p, t.f.Next)
+	send := func(done func()) { p.m.Send(data, t.wide, done) }
+	if t.wide6 {
+		send = func(done func()) { p.m.(Wide6er).Send6(data, done) }
+	}
+	send(func() {
 		if n.stopped {
 			return
 		}
@@ -424,6 +447,16 @@ func (p *port) noAnswer(t *txItem, checks int) {
 			t.done(false)
 		}
 		p.kick()
+		return
+	}
+	if t.wide6 {
+		// The wide layout did not get through. Back to the standard one for
+		// ten minutes; this frame goes again at once, the standard way.
+		if lk := p.n.link(p, t.f.Next); lk != nil {
+			lk.NoWide6 = p.n.L.Now().Add(10 * time.Minute)
+			p.n.logf("The wide mode to %s is failing, using the standard one for 10 minutes", t.f.Next)
+		}
+		p.enqueue(t)
 		return
 	}
 	if t.big && t.wide {
