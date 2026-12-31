@@ -27,6 +27,7 @@ func prioFor(f *Frame) int {
 
 type txItem struct {
 	wide6     bool // sent in the wide layout on this try
+	six       int  // and at which wide step
 	fastSmall bool // a small frame sent in a quick mode on this try
 	fewer     int  // tries to leave out: mail passed on for others is given up sooner, so its sender hears of it
 	f         *Frame
@@ -62,6 +63,7 @@ type port struct {
 	use      []airUse
 	lastMail time.Time // mail or an answer to it was last on this channel
 	rxSNR    float64   // signal of the frame now being handled
+	rxSix    bool      // and whether it came in the wide layout
 	quiet    time.Time // the station just heard is still letting go of its transmitter until then
 	lastAir  time.Time // when a frame was last heard or sent
 }
@@ -127,17 +129,44 @@ func (n *Node) rung(p *port, to Addr) int {
 // ends must have. It carries the fastest step's frames in less than half the
 // time. Everything a station without it must hear still goes the standard way.
 type Wide6er interface {
-	Wide6(snr float64) bool // may be used to a station that hears us at snr
-	Send6(data []byte, done func())
+	Wide6() bool           // switched on for this radio
+	Step6(snr float64) int // the wide step for a station that hears our wide frames at snr; 0 for none
+	Send6(data []byte, step int, done func())
 }
 
-// wide6 reports whether a full-size frame to a neighbour may go in the wide
-// layout now: both ends have it, the link is at the fastest step with room to
-// spare, and it has not just failed.
-func (n *Node) wide6(p *port, to Addr) bool {
+// wide6 gives the wide step for a full-size frame to a neighbour now, or 0
+// for the standard layout. Both ends must have the wide layout and the link
+// must be at the fastest standard step. The step comes from what the far
+// station says it measured on our wide frames. Until it has said, the
+// sturdiest wide step is used, and its answer brings the first measurement.
+func (n *Node) wide6(p *port, to Addr) int {
 	w, ok := p.m.(Wide6er)
 	nb, lk := n.nb[to], n.link(p, to)
-	return ok && nb != nil && lk != nil && nb.Caps&capWide6 != 0 && n.L.Now().After(lk.NoWide6) && n.rung(p, to) >= 2 && w.Wide6(lk.theirAvg)
+	now := n.L.Now()
+	if !ok || nb == nil || lk == nil || nb.Caps&capWide6 == 0 || !w.Wide6() || now.Before(lk.NoWide6) || n.rung(p, to) < 2 {
+		return 0
+	}
+	step := 1
+	if !lk.Their6At.IsZero() && now.Sub(lk.Their6At) < reportAge {
+		step = w.Step6(lk.Their6)
+	}
+	if now.Before(lk.cap6Until) {
+		step = min(step, lk.cap6)
+	}
+	return step
+}
+
+// wide6Failed notes that a wide frame at a step did not arrive: the next
+// lower wide step for ten minutes, or the standard layout if it was the lowest.
+func (n *Node) wide6Failed(lk *Link, to Addr, step int) {
+	until := n.L.Now().Add(10 * time.Minute)
+	if step <= 1 {
+		lk.NoWide6 = until
+		n.logf("The wide mode to %s is failing, using the standard one for 10 minutes", to)
+		return
+	}
+	lk.cap6, lk.cap6Until = step-1, until
+	n.logf("Wide step %d to %s is failing, one step down for 10 minutes", step, to)
 }
 
 // Sized is an extra a real modem offers: the largest frame it carries well.
@@ -219,9 +248,24 @@ func snrByte(snr float64) byte {
 
 func byteSNR(b byte) float64 { return float64(b-1)/2 - 20 }
 
+// heardAs is the two bytes an answer ends with: how well the frame being
+// answered was heard if it came the standard way (0 if it came wide), and how
+// well the last wide frame from that station was heard (0 if none lately).
+// The two are told apart because the wide layout reads lower on the same path.
+func (p *port) heardAs(from Addr) []byte {
+	b := []byte{0, 0}
+	if !p.rxSix {
+		b[0] = snrByte(p.rxSNR)
+	}
+	if lk := p.n.link(p, from); lk != nil && !lk.Heard6.IsZero() && p.n.L.Now().Sub(lk.Heard6) < reportAge {
+		b[1] = snrByte(lk.SNR6)
+	}
+	return b
+}
+
 func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
-	b = append(b, snrByte(p.rxSNR))
+	b = append(b, p.heardAs(f.Prev)...)
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
 }
@@ -351,10 +395,17 @@ func (p *port) transmit(t *txItem) {
 	n.Sent++
 	n.seen[seenKey(t.f.Src, t.f.ID)] = n.L.Now()
 	p.trace("sending", t.f, len(data))
-	t.wide6 = t.big && t.wide && n.wide6(p, t.f.Next)
+	t.six = 0
+	if t.big && t.wide {
+		t.six = n.wide6(p, t.f.Next)
+	}
+	t.wide6 = t.six > 0
+	if lk := n.link(p, t.f.Next); lk != nil && t.wide6 && t.f.NoAck {
+		lk.sent6, lk.sent6At = t.six, n.L.Now()
+	}
 	send := func(done func()) { p.m.Send(data, t.wide, done) }
 	if t.wide6 {
-		send = func(done func()) { p.m.(Wide6er).Send6(data, done) }
+		send = func(done func()) { p.m.(Wide6er).Send6(data, t.six, done) }
 	}
 	send(func() {
 		if n.stopped {
@@ -395,11 +446,17 @@ func (p *port) overheard(f *Frame) {
 	}
 	p.waitTm.Stop()
 	p.waiting = nil
-	report := byte(0)
+	report, report6 := byte(0), byte(0)
 	if f.Type == TAck && len(f.Payload) >= 5 {
 		report = f.Payload[4]
-	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+1 || k == 8+1+64+1 || k == 8+1+32+64+1) {
-		report = f.Payload[k-1]
+		if len(f.Payload) >= 6 {
+			report6 = f.Payload[5]
+		}
+	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+2 || k == 8+1+64+2 || k == 8+1+32+64+2) {
+		report, report6 = f.Payload[k-2], f.Payload[k-1]
+	}
+	if lk := p.n.link(p, t.f.Next); lk != nil && report6 != 0 {
+		lk.Their6, lk.Their6At = byteSNR(report6), p.n.L.Now()
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && report != 0 {
 		now := p.n.L.Now()
@@ -453,8 +510,7 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		// The wide layout did not get through. Back to the standard one for
 		// ten minutes; this frame goes again at once, the standard way.
 		if lk := p.n.link(p, t.f.Next); lk != nil {
-			lk.NoWide6 = p.n.L.Now().Add(10 * time.Minute)
-			p.n.logf("The wide mode to %s is failing, using the standard one for 10 minutes", t.f.Next)
+			p.n.wide6Failed(lk, t.f.Next, t.six)
 		}
 		p.enqueue(t)
 		return

@@ -28,9 +28,11 @@ type NeighborView struct {
 	Role    string  `json:"role"`
 	Band    string  `json:"band"`
 	SNR     float64 `json:"snr"`
-	Their   float64 `json:"their"` // how well it hears us
-	Said    bool    `json:"said"`  // it has told us
-	Rate    int     `json:"rate"`  // speed step for mail to it now: 0 sturdy, 1, 2
+	Their   float64 `json:"their"`  // how well it hears us
+	Their6  float64 `json:"their6"` // how well it hears our wide frames; 0 if it has not said lately
+	Step6   int     `json:"step6"`  // the wide step a full-size frame to it would use now; 0 for the standard layout
+	Said    bool    `json:"said"`   // it has told us
+	Rate    int     `json:"rate"`   // speed step for mail to it now: 0 sturdy, 1, 2
 	Quality float64 `json:"quality"`
 	Ago     int     `json:"ago"`
 	Down    bool    `json:"down"`
@@ -73,7 +75,7 @@ func (n *Node) Snapshot() Snapshot {
 			if lk == nil {
 				continue
 			}
-			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
+			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Their6: their6(lk, n.L.Now()), Step6: n.wide6(p, nb.Addr), Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
 				Quality: lk.Quality, Ago: ago(lk.Heard), Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
 				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Signed: nb.proved != nil && !nb.doubt, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
 		}
@@ -105,4 +107,11 @@ func (n *Node) Snapshot() Snapshot {
 	}
 	sort.Slice(s.KeyChanged, func(i, j int) bool { return s.KeyChanged[i].String() < s.KeyChanged[j].String() })
 	return s
+}
+
+func their6(lk *Link, now time.Time) float64 {
+	if lk.Their6At.IsZero() || now.Sub(lk.Their6At) > reportAge {
+		return 0
+	}
+	return lk.Their6
 }

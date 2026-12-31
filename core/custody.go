@@ -513,7 +513,7 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 		// number so that the sender takes it as one.
 		// Like an acknowledgement it ends by saying how well the piece was heard.
 		n.folded = true
-		g := &Frame{Type: TStatus, Hops: byte(n.Cfg.HopLimit), Next: to, Src: n.Cfg.Call, Dst: to, ID: f.ID, Payload: append(append([]byte(nil), b...), snrByte(p.rxSNR))}
+		g := &Frame{Type: TStatus, Hops: byte(n.Cfg.HopLimit), Next: to, Src: n.Cfg.Call, Dst: to, ID: f.ID, Payload: append(append([]byte(nil), b...), p.heardAs(to)...)}
 		p.enqueue(&txItem{f: g, prio: prioAck, done: func(ok bool) {
 			if !ok && !n.stopped {
 				try(3)
@@ -544,6 +544,16 @@ func (n *Node) onStatus(f *Frame) {
 			}
 		}
 		x.timer.Stop()
+		if nb := n.nb[x.target]; nb != nil && len(x.todo) > 0 {
+			// Pieces sent wide in a run are not answered one by one, so
+			// this list is the only word that some did not arrive.
+			for _, lk := range nb.Links {
+				if lk != nil && lk.sent6 > 0 && n.L.Now().Sub(lk.sent6At) < time.Minute {
+					n.wide6Failed(lk, x.target, lk.sent6)
+					lk.sent6 = 0
+				}
+			}
+		}
 		if len(x.todo) == 0 || x.polls > 6 {
 			x.wait()
 			return

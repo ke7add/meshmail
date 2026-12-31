@@ -104,6 +104,7 @@ type Rx struct {
 	Data []byte
 	SNR  float64
 	Wide bool
+	Six  bool // arrived in the wide layout; its signal reading is not comparable with a standard frame's
 }
 
 // Modem is the slot a real modem plugs into. All calls happen on the Loop.

@@ -83,6 +83,14 @@ type Link struct {
 	NoFast     time.Time // big, fast frames failed: sturdy pieces only until then
 	NoQuick    time.Time // small frames go the sturdy way until then
 	NoWide6    time.Time // the wide layout is not used until then
+	SNR6       float64   // the last wide frame heard from it, as measured here
+	Heard6     time.Time
+	Their6     float64 // how well it heard our last wide frames, by its own account
+	Their6At   time.Time
+	cap6       int // the highest wide step to use until cap6Until
+	sent6      int // the wide step of the last piece sent without its own acknowledgement
+	sent6At    time.Time
+	cap6Until  time.Time
 	quickFails int
 	theirAvg   float64 // the same reading, evened out, for choosing a speed
 	fastFails  int
@@ -275,7 +283,7 @@ func (n *Node) helloBytes(p *port, ask, signed bool) []byte {
 		caps |= capWide
 	}
 	caps |= capShort | capBurst
-	if w, ok := p.m.(Wide6er); ok && w.Wide6(99) {
+	if w, ok := p.m.(Wide6er); ok && w.Wide6() {
 		caps |= capWide6
 	}
 	b := []byte{byte(n.Cfg.Role), caps}
@@ -731,7 +739,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		return
 	}
 	now := n.L.Now()
-	p.rxSNR = rx.SNR
+	p.rxSNR, p.rxSix = rx.SNR, rx.Six
 	p.lastAir = now
 	p.trace("heard", f, len(rx.Data))
 	if k, ok := p.m.(Keyed); ok {
@@ -750,7 +758,13 @@ func (n *Node) receive(p *port, rx Rx) {
 	if nb := n.nb[f.Prev]; nb != nil {
 		if lk := nb.Links[p.i]; lk != nil {
 			lk.Heard = now
-			lk.SNR += (rx.SNR - lk.SNR) * 0.3
+			if rx.Six {
+				// A wide frame reads several dB lower than a standard one on the
+				// same path. Kept apart, so it does not pull the speed steps down.
+				lk.SNR6, lk.Heard6 = rx.SNR, now
+			} else {
+				lk.SNR += (rx.SNR - lk.SNR) * 0.3
+			}
 		}
 	}
 	if f.Type != THello && n.link(p, f.Prev) == nil && !(n.Cfg.Role == Client && f.Type == TAck) {
