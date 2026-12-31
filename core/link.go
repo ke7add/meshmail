@@ -233,6 +233,23 @@ func (p *port) setNav(until time.Time) {
 	}
 }
 
+// StepTimed is an extra a real modem offers: how long a full-size piece at a
+// speed step holds the channel.
+type StepTimed interface {
+	StepAirtime(n, step int) time.Duration
+}
+
+// pieceTo is the size of a full-size piece of mail to a neighbour now, headers
+// left out, and how long it holds the channel. It is for the screens.
+func (n *Node) pieceTo(p *port, to Addr) (bytes int, air time.Duration) {
+	f := n.frameFor(p, to)
+	air = p.air(f, false)
+	if t, ok := p.m.(StepTimed); ok {
+		air = t.StepAirtime(f, n.rung(p, to))
+	}
+	return f - HeaderSize - dataHeader, air
+}
+
 func (p *port) slack() time.Duration {
 	if t, ok := p.m.(Timed); ok {
 		return t.Slack()

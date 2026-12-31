@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"meshmail/core"
 	"meshmail/release"
 )
 
@@ -199,9 +200,9 @@ func (a *App) routes() http.Handler {
 		d, err := a.Devices()
 		reply(w, d, err)
 	})
-	post := func(path string, f func([]byte) (any, error)) {
+	postUpTo := func(most int64, path string, f func([]byte) (any, error)) {
 		m.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, most))
 			if err != nil {
 				reply(w, nil, errors.New("That is too large."))
 				return
@@ -210,6 +211,7 @@ func (a *App) routes() http.Handler {
 			reply(w, v, err)
 		})
 	}
+	post := func(path string, f func([]byte) (any, error)) { postUpTo(64<<10, path, f) }
 	post("/api/settings", func(b []byte) (any, error) { return nil, a.Change(b) })
 	m.HandleFunc("GET /api/trace", func(w http.ResponseWriter, r *http.Request) { reply(w, a.Trace(), nil) })
 	post("/api/aprs/passcode", func(b []byte) (any, error) {
@@ -240,7 +242,8 @@ func (a *App) routes() http.Handler {
 		json.Unmarshal(b, &q)
 		return nil, a.LevelTest(q.With)
 	})
-	post("/api/send", func(b []byte) (any, error) {
+	// Room for the longest message even if JSON writes every character as six.
+	postUpTo(6*core.MaxBody+4096, "/api/send", func(b []byte) (any, error) {
 		var q struct{ To, Subject, Body string }
 		if json.Unmarshal(b, &q) != nil {
 			return nil, errors.New("The message could not be read.")

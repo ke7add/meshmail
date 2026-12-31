@@ -21,6 +21,10 @@ type Snapshot struct {
 	Held       int             `json:"held"`
 	Unproven   int             `json:"unproven"`   // routing frames refused for want of a good signature
 	KeyChanged []Addr          `json:"keyChanged"` // stations signing with a different key than the one on file
+	Piece      int             `json:"piece"`      // bytes of mail in a full-size piece the sturdy way
+	PieceSecs  float64         `json:"pieceSecs"`  // airtime of that piece on this station's slowest radio
+	ShortSecs  float64         `json:"shortSecs"`  // of the smallest frame that holds a short message
+	AckSecs    float64         `json:"ackSecs"`    // of an acknowledgement
 }
 
 type NeighborView struct {
@@ -35,6 +39,8 @@ type NeighborView struct {
 	Step6   int     `json:"step6"`  // the wide step a full-size frame to it would use now; 0 for the standard layout
 	Said    bool    `json:"said"`   // it has told us
 	Rate    int     `json:"rate"`   // speed step for mail to it now: 0 sturdy, 1, 2
+	Piece   int     `json:"piece"`  // bytes of mail in a full-size piece to it now
+	Secs    float64 `json:"secs"`   // airtime of that piece
 	Quality float64 `json:"quality"`
 	Ago     int     `json:"ago"`
 	Down    bool    `json:"down"`
@@ -77,7 +83,9 @@ func (n *Node) Snapshot() Snapshot {
 			if lk == nil {
 				continue
 			}
+			piece, air := n.pieceTo(p, nb.Addr)
 			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Their6: their6(lk, n.L.Now()), Step6: n.wide6(p, nb.Addr), Steps: steps(p), Mode: stepName(p, n.rung(p, nb.Addr)), Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
+				Piece: piece, Secs: air.Seconds(),
 				Quality: lk.Quality, Ago: ago(lk.Heard), Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
 				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Signed: nb.proved != nil && !nb.doubt, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
 		}
@@ -99,8 +107,12 @@ func (n *Node) Snapshot() Snapshot {
 	for i := len(n.Log) - 1; i >= 0 && len(s.Log) < 60; i-- {
 		s.Log = append(s.Log, LogView{int(n.L.Stamp().Sub(n.Log[i].At).Seconds()), n.Log[i].Text})
 	}
+	s.Piece = n.long() - HeaderSize - dataHeader
 	for _, p := range n.ports {
 		s.Load = max(s.Load, p.load())
+		s.PieceSecs = max(s.PieceSecs, p.air(n.long(), false).Seconds())
+		s.ShortSecs = max(s.ShortSecs, p.air(ShortFrame, false).Seconds())
+		s.AckSecs = max(s.AckSecs, p.air(HeaderSize+6, false).Seconds())
 	}
 	s.Held = len(n.Store.List(Held))
 	s.Unproven, s.KeyChanged = n.Unproven, []Addr{}
