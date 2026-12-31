@@ -177,8 +177,8 @@ show.mail = {
         btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => bulk("delete"), { disabled: !sel.size }),
         btn("Done", () => { sel = null; arm = null; draw(true); }),
         arm === "bulk" ? h("span", { class: "note" }, "This cannot be undone. Press again to remove them.") : null)
-        : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }))) : null,
-      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: () => { if (sel) { sel.has(m.id) ? sel.delete(m.id) : sel.add(m.id); arm = null; draw(true); } else pick(m); } },
+        : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }), h("span", { class: "note" }, "or Ctrl-click to add one, Shift-click to take a run"))) : null,
+      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: e => choose(e, m, list) },
         h("span", { class: "top" }, mono((sel ? (sel.has(m.id) ? "\u2611 " : "\u2610 ") : "") + (folder === "sent" ? m.to : m.from)), h("span", {}, when(m.time))),
         h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, "Nothing here yet."));
     let right = $("compose");
@@ -200,13 +200,50 @@ show.mail = {
     if (draft) { const c = $("compose"); $("right").replaceWith(c); c.classList.add("wide"); }
   }
 };
+let anchor = null; // the message last clicked, where a Shift-click range starts
+function choose(e, m, list) {
+  const many = e.ctrlKey || e.metaKey;
+  if (e.shiftKey) { // everything from the last one clicked to this one
+    const from = list.findIndex(x => x.id === (anchor ?? open)), to = list.indexOf(m);
+    if (!sel) sel = new Set();
+    const a = from < 0 ? to : Math.min(from, to), b = Math.max(from, to);
+    for (let i = a; i <= b; i++) sel.add(list[i].id);
+    open = null; arm = null; getSelection().removeAllRanges(); draw(true);
+    return;
+  }
+  anchor = m.id;
+  if (!sel && many) { sel = new Set(open !== null && list.some(x => x.id === open) ? [open] : []); open = null; }
+  if (sel) { sel.has(m.id) ? sel.delete(m.id) : sel.add(m.id); arm = null; draw(true); } else pick(m);
+}
+// A file rides inside the message text as a marked block, so stations and
+// repeaters carry it like any other message and it is signed with the rest.
+const FILE = /\n?----- file: ([^\n]{1,120}) \((\d+) bytes\), base64 -----\n([A-Za-z0-9+\/=\n]*)\n----- end of file -----/g;
+function parts(body) {
+  const files = [];
+  const text = (body || "").replace(FILE, (all, name, n, b64) => {
+    try { const raw = atob(b64.replace(/\n/g, "")), u = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) u[i] = raw.charCodeAt(i); files.push({ name, bytes: u }); return ""; } catch (x) { return all; }
+  });
+  return { text, files };
+}
+function safeName(n) { return (n.replace(/[^\p{L}\p{N} ._-]/gu, "_").replace(/^\.+/, "").slice(0, 80) || "file"); }
+function fileLink(x) {
+  const a = h("a", { href: "#", class: "b" }, "Save " + safeName(x.name) + " (" + x.bytes.length.toLocaleString() + " bytes)");
+  a.addEventListener("click", e => { // made only when asked for, and always saved, never opened in the page
+    e.preventDefault();
+    const u = URL.createObjectURL(new Blob([x.bytes], { type: "application/octet-stream" })), d = h("a", { href: u, download: safeName(x.name) });
+    document.body.append(d); d.click(); d.remove(); setTimeout(() => URL.revokeObjectURL(u), 5000);
+  });
+  return a;
+}
 async function act(action, id) { try { await call("/api/mail", { action, id }); } catch (e) { fail(e); } await refresh(); }
 function pick(m) { open = m.id; draft = null; undo = null; if (folder === "inbox" && !m.read) act("read", m.id); draw(true); }
 function reader(m) {
   const key = { first: "Signed. This is the first message seen from this callsign, so its key is now remembered.", same: "Signed with the same key as before.", changed: "Warning: this callsign used a different key before. Someone else may be using the callsign, or the sender set up a new computer." }[m.keyState];
+  const P = parts(m.body);
   return h("article", { class: "stack" }, h("h2", {}, m.subject || (m.kind ? "Receipt" : "(no subject)")),
     h("p", { class: "note" }, "From ", mono(m.from), " to ", mono(m.to), ", " + new Date(m.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
-    m.body ? h("p", { class: "body" }, m.body) : null, key ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
+    P.text ? h("p", { class: "body" }, P.text) : null,
+    P.files.length ? h("div", { class: "box" }, h("h3", {}, P.files.length > 1 ? "Files sent with this message" : "File sent with this message"), h("div", { class: "row" }, P.files.map(fileLink)), h("p", { class: "note" }, "Meshmail cannot tell what is in a file. Open it only if you trust ", mono(m.from), ".")) : null, key ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
     m.steps && m.steps.length ? h("div", { class: "box" }, h("h3", {}, folder === "inbox" ? "How it got here" : "Where this message is"), h("ol", { class: "steps", "aria-live": "polite" }, m.steps.map(x => h("li", {}, x.text, h("time", {}, clock(x.at)))))) : null,
     h("div", { class: "row" }, folder === "inbox" ? btn("Reply", () => write(m.from, /^Re: /.test(m.subject) ? m.subject : [..."Re: " + m.subject].slice(0, 60).join("")), { main: true }) : null,
       folder === "trash" ? btn("Put back", () => { open = null; act("restore", m.id); }) : null,
@@ -232,7 +269,7 @@ function compose() {
   const f = h("form", { id: "compose", class: "stack", "data-id": draft.id, onsubmit: async e => {
     e.preventDefault(); go.disabled = true; err.hidden = true;
     try {
-      const r = await call("/api/send", { to: to.value, subject: subj.value, body: body.value });
+      const r = await call("/api/send", { to: to.value, subject: subj.value, body: whole() });
       draft = null; f.remove(); folder = "sent"; open = r.id; await refresh();
     } catch (x) { err.textContent = x.message; err.hidden = false; go.disabled = false; }
   } }, h("h2", {}, "New message"));
@@ -240,14 +277,28 @@ function compose() {
   const subj = h("input", { value: draft.subject, maxlength: 60 });
   const body = h("textarea", { rows: 7 });
   const go = h("button", { type: "submit", class: "b main" }, "Send");
+  let att = []; // files to go with the message: { name, b64, size }
+  const block = a => "\n----- file: " + a.name + " (" + a.size + " bytes), base64 -----\n" + a.b64 + "\n----- end of file -----";
+  const whole = () => body.value + att.map(block).join("");
+  const files = h("div", { class: "stack" });
+  const pickFile = h("input", { type: "file", multiple: true });
+  pickFile.addEventListener("change", async () => {
+    for (const x of pickFile.files) {
+      const u = new Uint8Array(await x.arrayBuffer()); let t = "";
+      for (let i = 0; i < u.length; i += 3000) t += String.fromCharCode.apply(null, u.subarray(i, i + 3000));
+      att.push({ name: safeName(x.name), size: u.length, b64: btoa(t) });
+    }
+    pickFile.value = ""; count();
+  });
   const count = () => {
-    const n = 130 + bytes(subj.value) + bytes(body.value), one = n <= 205, k = one ? 1 : Math.ceil(n / 973);
-    const sec = k * ((one ? 1.33 : 1.84) + 1.28), over = bytes(body.value) > 60000;
-    size.textContent = over ? "Too long: 60,000 characters is the most." : `About ${sec.toFixed(0)} seconds of airtime for each hop. Anyone listening can read this: messages are signed, not hidden.`;
+    files.replaceChildren(...att.map((a, i) => h("div", { class: "row" }, h("span", {}, a.name + " (" + a.size.toLocaleString() + " bytes)"), btn("Remove", () => { att.splice(i, 1); count(); }))));
+    const all = bytes(whole()), n = 130 + bytes(subj.value) + all, one = n <= 205, k = one ? 1 : Math.ceil(n / 973);
+    const sec = k * ((one ? 1.33 : 1.84) + 1.28), over = all > 60000;
+    size.textContent = over ? (att.length ? "Too big: the message and its files can be 60,000 characters in all, which is about 44,000 bytes of file. This is " + all.toLocaleString() + "." : "Too long: 60,000 characters is the most.") : `About ${sec.toFixed(0)} seconds of airtime for each hop at the sturdy speed, less on a good link. Anyone listening can read this: messages are signed, not hidden.`;
     go.disabled = over;
   };
   subj.addEventListener("input", count); body.addEventListener("input", count); count();
-  f.append(h("label", { class: "f" }, "To (callsign)", to), h("datalist", { id: "calls" }, known().map(c => h("option", { value: c }))), h("label", { class: "f" }, "Subject", subj), h("label", { class: "f" }, "Message", body), size, err,
+  f.append(h("label", { class: "f" }, "To (callsign)", to), h("datalist", { id: "calls" }, known().map(c => h("option", { value: c }))), h("label", { class: "f" }, "Subject", subj), h("label", { class: "f" }, "Message", body), h("label", { class: "f" }, "Attach small files (about 44,000 bytes in all)", pickFile), files, size, err,
     h("div", { class: "row" }, go, btn("Cancel", () => { draft = null; f.remove(); draw(true); })));
   return f;
 }
@@ -337,14 +388,14 @@ async function loadDevices() {
 }
 function radioForm() {
   const c = S.settings.radio || {};
-  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6 };
+  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense };
   const d = rdraft, err = h("p", { class: "err", role: "alert", hidden: true });
   const sel = (k, opts) => { const e = h("select", { "data-k": "r" + k, onchange: () => { d[k] = e.value; last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
   const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
   const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
   const builtin = d.kind === "builtin";
   if (builtin && !rdev) loadDevices();
-  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6 });
+  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense });
   const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save" : "Restart the modem");
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault(); rsaving = true; err.hidden = true;
@@ -366,6 +417,7 @@ function radioForm() {
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone after each frame, 50 to 2000 ms", txt("voxTail", "500", true)) : null,
       h("label", { class: "f" }, "Signal the other station must report before 64-QAM 2/3 (speed step 5 of 12) is used, 15 to 40 dB. The other steps are set from this one. Lower is faster, but frames are lost more often; a step that fails is left alone for a while", txt("fastAt", "20", true)),
       h("label", { class: "f" }, "Where the signal sits in the audio. Every station must use the same, or they cannot hear each other", sel("center", [["1500", "Centre 1500 Hz (Meshmail before 0.3.17)"], ["1800", "Centre 1800 Hz"], ["2100", "Centre 2100 Hz"], ["2400", "Centre 2400 Hz (usual)"], ["2700", "Centre 2700 Hz"], ["3000", "Centre 3000 Hz"], ["3300", "Centre 3300 Hz"]])),
+      check("Hold off while the receiver passes any sound. A station then knows within a quarter of a second that another has keyed up, not after a second, so far fewer transmissions meet. Only for a radio whose squelch is set so that an empty channel is silent" + (S.radio && S.radio.live && S.radio.stuck ? ". Right now the sound never stops, so the squelch looks open and this is not being used" : ""), d.sense, v => { d.sense = v; last = ""; draw(true); }, "rsense"),
       check("Wide mode, a trial: long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way", d.wide6, v => { d.wide6 = v; last = ""; draw(true); }, "rwide6"),
     ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
       h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. Meshmail cannot tell when its channel is busy, and sends everything at one speed.")],
