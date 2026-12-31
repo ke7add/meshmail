@@ -457,6 +457,14 @@ type heldFrame struct {
 	m    mode
 }
 
+// StepAirtime is how long a full-size piece at a speed step holds the channel.
+func (k *Link) StepAirtime(n, step int) time.Duration {
+	if m, ok := stepMode(n, step); ok && k.cfg.Kind == "builtin" {
+		return k.onAir(m)
+	}
+	return k.Airtime(n, false)
+}
+
 // Hang is how long this station's transmitter stays on the air after the
 // end of a frame, which other stations must let pass before they answer. An
 // interface that keys from the audio holds on for modem73's 500 ms tail and

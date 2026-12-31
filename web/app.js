@@ -212,7 +212,7 @@ function choose(e, m, list) {
     return;
   }
   anchor = m.id;
-  if (!sel && many) { sel = new Set(open !== null && list.some(x => x.id === open) ? [open] : []); open = null; }
+  if (!sel && many) { sel = new Set(open !== null && open !== m.id && list.some(x => x.id === open) ? [open] : []); open = null; }
   if (sel) { sel.has(m.id) ? sel.delete(m.id) : sel.add(m.id); arm = null; draw(true); } else pick(m);
 }
 // A file rides inside the message text as a marked block, so stations and
@@ -282,22 +282,36 @@ function compose() {
   const whole = () => body.value + att.map(block).join("");
   const files = h("div", { class: "stack" });
   const pickFile = h("input", { type: "file", multiple: true });
+  let reading = 0; // Send waits until the files chosen have been read
   pickFile.addEventListener("change", async () => {
-    for (const x of pickFile.files) {
-      const u = new Uint8Array(await x.arrayBuffer()); let t = "";
-      for (let i = 0; i < u.length; i += 3000) t += String.fromCharCode.apply(null, u.subarray(i, i + 3000));
-      att.push({ name: safeName(x.name), size: u.length, b64: btoa(t) });
+    const chosen = [...pickFile.files];
+    pickFile.value = ""; err.hidden = true; reading++; count();
+    for (const x of chosen) {
+      const name = safeName(x.name);
+      // One that can never fit is not read at all: it could be a film.
+      if (x.size > 45000) { err.textContent = name + " is too big (" + x.size.toLocaleString() + " bytes). About 44,000 bytes of files is the most."; err.hidden = false; continue; }
+      try {
+        const u = new Uint8Array(await x.arrayBuffer()); let t = "";
+        for (let i = 0; i < u.length; i += 3000) t += String.fromCharCode.apply(null, u.subarray(i, i + 3000));
+        att.push({ name, size: u.length, b64: btoa(t) });
+      } catch (e) { err.textContent = name + " could not be read."; err.hidden = false; }
     }
-    pickFile.value = ""; count();
+    reading--; count();
   });
   const count = () => {
     files.replaceChildren(...att.map((a, i) => h("div", { class: "row" }, h("span", {}, a.name + " (" + a.size.toLocaleString() + " bytes)"), btn("Remove", () => { att.splice(i, 1); count(); }))));
-    const all = bytes(whole()), n = 130 + bytes(subj.value) + all, one = n <= 205, k = one ? 1 : Math.ceil(n / 973);
-    const sec = k * ((one ? 1.33 : 1.84) + 1.28), over = all > 60000;
-    size.textContent = over ? (att.length ? "Too big: the message and its files can be 60,000 characters in all, which is about 44,000 bytes of file. This is " + all.toLocaleString() + "." : "Too long: 60,000 characters is the most.") : `About ${sec.toFixed(0)} seconds of airtime for each hop at the sturdy speed, less on a good link. Anyone listening can read this: messages are signed, not hidden.`;
-    go.disabled = over;
+    const all = bytes(whole()), n = 130 + bytes(subj.value) + all, one = n <= 205, me = S.me, over = all > 60000;
+    // From this station's own radio. A repeater answers every piece; a station
+    // in reach answers once for a run of about twelve seconds of them.
+    const nb = me.neighbors.find(x => x.call === to.value.trim().toUpperCase() && !x.down);
+    const run = nb ? Math.ceil(n / nb.piece) * nb.secs : 0;
+    const sec = one ? me.shortSecs + me.ackSecs : nb ? run + Math.ceil(run / 12) * me.ackSecs : Math.ceil(n / me.piece) * (me.pieceSecs + me.ackSecs);
+    const time = sec < 90 ? sec.toFixed(0) + " seconds" : (sec / 60).toFixed(sec < 600 ? 1 : 0) + " minutes";
+    const how = one ? " for each hop" : nb ? " straight to " + nb.call + " at the speed it takes now" + (nb.rate ? "" : " (the sturdy one)") : " for each hop at the sturdy speed, less on a good link";
+    size.textContent = over ? (att.length ? "Too big: the message and its files can be 60,000 characters in all, which is about 44,000 bytes of file. This is " + all.toLocaleString() + "." : "Too long: 60,000 characters is the most.") : `About ${time} of airtime${how}.${sec > 120 ? " Others on the channel will mostly have to wait." : ""} Anyone listening can read this: messages are signed, not hidden.`;
+    go.disabled = over || reading > 0;
   };
-  subj.addEventListener("input", count); body.addEventListener("input", count); count();
+  to.addEventListener("input", count); subj.addEventListener("input", count); body.addEventListener("input", count); count();
   f.append(h("label", { class: "f" }, "To (callsign)", to), h("datalist", { id: "calls" }, known().map(c => h("option", { value: c }))), h("label", { class: "f" }, "Subject", subj), h("label", { class: "f" }, "Message", body), h("label", { class: "f" }, "Attach small files (about 44,000 bytes in all)", pickFile), files, size, err,
     h("div", { class: "row" }, go, btn("Cancel", () => { draft = null; f.remove(); draw(true); })));
   return f;
