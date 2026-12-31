@@ -282,13 +282,22 @@ var rungs = []rung{
 const fastStep = 5
 
 // Short frames for the last piece of a message, which is seldom full: half
-// the load in less time. Each may be used from the step whose mode it shares.
+// the load in less time. Each may be used from the step whose mode it shares
+// (256-QAM 5/6 has no step of its own: it needs what step 10 needs).
 var shorts = []struct {
 	m    mode
 	from int
 }{
+	{mode{"8PSK 2/3 short", 2<<4 | 1<<1, 676, 11, 0}, 1},
 	{modeFast, fastStep},
+	{mode{"QAM64 3/4 short", 4<<4 | 2<<1, 1528, 11, 0}, 6},
+	{mode{"QAM64 5/6 short", 4<<4 | 3<<1, 1696, 11, 0}, 7},
 	{mode{"QAM256 2/3 short", 5<<4 | 1<<1, 1360, 8, 0}, 8},
+	{mode{"QAM256 3/4 short", 5<<4 | 2<<1, 1528, 8, 0}, 9},
+	{mode{"QAM256 5/6 short", 5<<4 | 3<<1, 1696, 8, 0}, 10},
+	{mode{"QAM1024 2/3 short", 6<<4 | 1<<1, 2728, 13, 0}, 10},
+	{mode{"QAM1024 3/4 short", 6<<4 | 2<<1, 3064, 13, 0}, 11},
+	{mode{"QAM1024 5/6 short", 6<<4 | 3<<1, 3400, 13, 0}, 12},
 }
 
 // needs gives, for each step from 1, the signal the far station must report.
@@ -316,6 +325,14 @@ func (k *Link) Steps() int {
 
 // FastStep is the step that small frames' quick modes and the wide layout wait for.
 func (k *Link) FastStep() int { return fastStep }
+
+// Need is the report from the far station that the table asks for before a step.
+func (k *Link) Need(step int) float64 {
+	if step < 1 || step > k.Steps() {
+		return 0
+	}
+	return k.cfg.needs()[step-1]
+}
 
 // StepName is a step's mode, for the screen.
 func (k *Link) StepName(step int) string {
