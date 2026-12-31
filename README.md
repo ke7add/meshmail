@@ -1,4 +1,4 @@
-# Meshmail 0.3.15
+# Meshmail 0.3.16
 
 A mailbox and mesh router for amateur radio in one program. It starts on a
 **simulated** radio channel, which never transmits. New in this version: it
@@ -14,8 +14,8 @@ Closing the window stops Meshmail.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.15_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.15_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.16_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.16_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -82,6 +82,15 @@ itself; a different key later is refused until the operator accepts it on the
 Stations page. An unsigned call only shows that a station is there. Versions
 before 0.3.9 do not sign, so they can exchange mail directly with 0.3.9 but
 are not believed as repeaters or mailboxes: update every station together.
+
+A wider, faster layout is being tried (0.3.16). With `wide6` switched on in a
+station's radio settings, its modem also sends and hears a layout about
+6 kHz wide (300 to 6300 Hz of audio), taken from the modem73fm project. It
+needs a radio connection that passes audio that high, such as a 9600 data
+port; microphone and speaker audio does not. It is used only for full-size
+pieces of mail between two stations that both have it and hear each other
+well. Everything else, and everything to or from a station without it, goes
+the standard way, so both kinds of station work together.
 
 Every station says in its call how long its transmitter hangs on after a
 frame: about 0.7 s for an interface that keys from the audio (VOX), hardly
