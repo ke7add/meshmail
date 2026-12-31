@@ -58,3 +58,8 @@ thead th{font-size:14px;font-weight:600;color:var(--soft);border-bottom:2px soli
 @media(max-width:760px){body{flex-direction:column}#side{flex:none;gap:12px;padding:14px}nav{flex-direction:row;flex-wrap:wrap}#facts{display:none}#page{padding:20px 16px 48px}#banner,#alert{padding:9px 16px}}
 pre.log{margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;background:var(--pale);border-radius:8px;padding:12px 14px}
 details summary{cursor:pointer;font-weight:600;min-height:32px}
+
+.meter{display:inline-block;width:70px;height:9px;border:1px solid var(--line);border-radius:5px;background:#fff;vertical-align:middle;overflow:hidden}
+.meter span{display:block;height:100%;background:var(--deep)}.meter .mid{background:#b8860b}.meter .low{background:#b3261e}
+.sig{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--soft)}.sigone{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+.bulk{flex-wrap:wrap;align-items:center}

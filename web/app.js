@@ -129,17 +129,57 @@ const notes = { inbox: "Mail for you, saved on this computer.", sent: "Mail you 
 function status(m) {
   if (folder === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
   if (folder === "held") return "For " + m.to + (m.kind === 1 ? ", a receipt" : m.kind === 2 ? ", a delivery notice" : "");
-  return { waiting: "Waiting on this computer", sending: "On its way", held: "Waiting in the mailbox at " + m.heldAt, delivered: "Delivered", expired: "Not delivered", received: "" }[m.status];
+  return { waiting: "Waiting on this computer", sending: "On its way", held: "Waiting in the mailbox at " + m.heldAt, delivered: "Delivered" + took(m), expired: "Not delivered", received: "" }[m.status];
+}
+// took says how long a delivered message was on its way, from its own steps.
+function took(m) {
+  const s = m.steps || [];
+  if (s.length < 2) return "";
+  const d = (new Date(s[s.length - 1].at) - new Date(s[0].at)) / 1000;
+  if (!(d >= 0)) return "";
+  return d < 90 ? " in " + Math.max(1, Math.round(d)) + " s" : d < 5400 ? " in " + Math.round(d / 60) + " min" : " in " + Math.round(d / 3600) + " h";
+}
+// meter draws a signal reading as a bar: 0 to 35 dB, the range these modes work over.
+function meter(db, label) {
+  const w = Math.max(0, Math.min(100, db / 35 * 100));
+  return h("span", { class: "meter", role: "img", "aria-label": label + " " + Math.round(db) + " dB" }, h("span", { style: "width:" + w.toFixed(0) + "%", class: db >= 20 ? "good" : db >= 14 ? "mid" : "low" }));
+}
+// signals is a strip of the stations heard by radio, with how well each way.
+function signals() {
+  const ns = (S.me.neighbors || []).filter(n => n.band === "radio" && !n.down).slice(0, 3);
+  if (!ns.length) return null;
+  return h("div", { class: "sig" }, ns.map(n => h("span", { class: "sigone" }, mono(n.call),
+    h("span", {}, "you hear it ", meter(n.snr, "You hear " + n.call + " at"), " " + Math.round(n.snr) + " dB"),
+    n.said ? h("span", {}, "it hears you ", meter(n.their, n.call + " hears you at"), " " + Math.round(n.their) + " dB") : h("span", { class: "note" }, "it has not yet said how it hears you"),
+    h("span", { class: "note" }, ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0]))));
+}
+let sel = null; // the messages ticked, while choosing several; null when not choosing
+async function bulk(action) {
+  const ids = [...sel];
+  if (!ids.length) return;
+  if ((folder === "held" || folder === "trash") && action === "delete" && !confirmOnce("bulk")) return;
+  sel = null; open = null;
+  try { await call("/api/mail", { action, ids }); } catch (e) { fail(e); }
+  await refresh();
 }
 show.mail = {
-  key: () => [S.mail[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate()],
+  key: () => [S.mail[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm, (S.me.neighbors || []).map(n => [n.call, n.down, n.said, n.rate, Math.round(n.snr), Math.round(n.their)])],
   draw(root) {
     const list = S.mail[folder], cur = list.find(m => m.id === open);
     const left = h("div", { class: "stack" },
       h("p", { class: "note" }, notes[folder]),
       folder === "inbox" ? check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound") : null,
-      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(m.id === open), onclick: () => pick(m) },
-        h("span", { class: "top" }, mono(folder === "sent" ? m.to : m.from), h("span", {}, when(m.time))),
+      list.length ? (sel ? h("div", { class: "row bulk" },
+        h("span", { class: "note" }, sel.size + " chosen"),
+        btn("All", () => { sel = new Set(list.map(m => m.id)); draw(true); }), btn("None", () => { sel = new Set(); draw(true); }),
+        folder === "inbox" ? btn("Mark as read", () => bulk("read"), { disabled: !sel.size }) : null,
+        folder === "trash" ? btn("Put back", () => bulk("restore"), { disabled: !sel.size }) : null,
+        btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => bulk("delete"), { disabled: !sel.size }),
+        btn("Done", () => { sel = null; arm = null; draw(true); }),
+        arm === "bulk" ? h("span", { class: "note" }, "This cannot be undone. Press again to remove them.") : null)
+        : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }))) : null,
+      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: () => { if (sel) { sel.has(m.id) ? sel.delete(m.id) : sel.add(m.id); arm = null; draw(true); } else pick(m); } },
+        h("span", { class: "top" }, mono((sel ? (sel.has(m.id) ? "\u2611 " : "\u2610 ") : "") + (folder === "sent" ? m.to : m.from)), h("span", {}, when(m.time))),
         h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, "Nothing here yet."));
     let right = $("compose");
     if (!draft) right = cur ? reader(cur) : h("p", { class: "note" }, list.length ? "Pick a message to read it." : "");
@@ -147,8 +187,8 @@ show.mail = {
     const heads = [h("div", { class: "row between" }, h("h1", {}, "Mailbox"), btn("Write a message", () => write(""), { main: true })),
       h("div", { class: "row", role: "group", "aria-label": "Folders" }, folders.filter(f => f[0] !== "held" || S.settings.hold || S.mail.held.length).map(([id, name]) => {
         const n = id === "inbox" ? S.mail.inbox.filter(m => !m.read).length : id === "held" ? S.mail.held.length : 0;
-        return btn(name + (n ? " (" + n + ")" : ""), () => { folder = id; open = null; draft = null; undo = null; draw(true); }, { on: folder === id });
-      })), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
+        return btn(name + (n ? " (" + n + ")" : ""), () => { folder = id; open = null; draft = null; undo = null; sel = null; arm = null; draw(true); }, { on: folder === id });
+      })), signals(), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
     if (draft && right.isConnected) { // keep the form, with its cursor, where it is
       const cols = right.parentNode;
       cols.firstChild.replaceWith(left);
@@ -351,8 +391,9 @@ function tuneBox() {
       table(["Level", "Frames answered", t.with + " heard you at"], (t.steps || []).map(x => [String(x.level) + (x.level === t.best ? " (chosen)" : ""), x.heard + " of " + x.sent, x.heard ? x.snr.toFixed(1) + " dB" : "not heard"]), "No level tried yet."),
       t.note ? h("p", {}, h("strong", {}, t.note)) : null] : null];
 }
+function liveText() { const r = S.radio || {}; return r.live ? "Sound from the receiver right now: " + Math.round(r.now) + " dB. " + (r.keyed ? "Transmitting." : "") : ""; }
 show.radio = {
-  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, S.radio, rdev, rdevErr, rsaving, S.me && S.me.neighbors.map(n => [n.call, n.band, n.down, n.said, Math.round(n.their), Math.round(n.snr)])],
+  key: () => { const e = $("livelv"); if (e && S.radio) e.textContent = liveText(); return [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, { ...S.radio, now: 0, quiet: 0, level: 0 }, rdev, rdevErr, rsaving, S.me && S.me.neighbors.map(n => [n.call, n.band, n.down, n.said, Math.round(n.their), Math.round(n.snr)])]; },
   draw(root) {
     const c = S.settings, real = c.mode === "radio", r = S.radio;
     root.replaceChildren(h("h1", {}, "Radio and setup"), h("div", { class: "cols" },
@@ -362,7 +403,7 @@ show.radio = {
         check(real ? "Allow transmit on the real radio" : "Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"),
         check(real ? "Use faster modes for long messages to stations that report hearing this one strongly" : "Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide"),
         check("Hold mail here for stations that are off the air", c.hold, v => change({ hold: v }), "hold"),
-        real ? [h("h2", {}, "Modem"), h("p", { class: r.ok ? "" : "err" }, r.status, r.keyed ? " Transmitting now." : ""),
+        real ? [h("h2", {}, "Modem"), h("p", { class: r.ok ? "" : "err" }, r.status, r.keyed ? " Transmitting now." : ""), r.live ? h("p", { class: "note", id: "livelv" }, liveText()) : null,
           radioForm(),
           r.builtin && c.radio && c.radio.kind === "builtin" ? tuneBox() : null,
           h("details", {}, h("summary", {}, "What the modem last said"), h("pre", { class: "note log" }, (r.lines || []).join("\n") || "Nothing yet."))]
