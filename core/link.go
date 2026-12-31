@@ -88,6 +88,7 @@ type Rated interface {
 	Room(step int) int  // the largest frame that can go at a step or below it
 	FastStep() int      // the step from which small frames have quick modes too
 	StepName(step int) string
+	Need(step int) float64 // the report the modem's table asks for before a step
 	SendStep(data []byte, step int, done func())
 	Quick() int // the largest small frame that has a quick mode of its own
 }
@@ -129,7 +130,11 @@ func (n *Node) rung(p *port, to Addr) int {
 	if !ok || lk == nil || !n.Cfg.Wide || lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge || now.Before(lk.NoFast) {
 		return 0
 	}
-	k := r.Rate(lk.theirAvg)
+	// The modem's table says where to start from the far station's report.
+	// From there the link finds its own level: lk.boost is how many steps
+	// above or below the table it has settled, one step up after each long
+	// message that went through clean, down when pieces are lost.
+	k := max(0, min(r.Steps(), r.Rate(lk.theirAvg)+lk.boost))
 	for step, until := range lk.bans {
 		// A step that failed lately is left alone for a while, and so is
 		// everything above it.
@@ -547,11 +552,14 @@ func (p *port) noAnswer(t *txItem, checks int) {
 	}
 	if t.big {
 		// A full-size piece went unanswered. Twice at one step, and the link
-		// goes one step down for ten minutes. The piece goes again if it
+		// goes one step down for a while. The piece goes again if it
 		// fits the lower step; if not, the sender cuts the message again.
+		if lk := p.n.link(p, t.f.Next); lk != nil {
+			lk.stumbles++
+		}
 		if t.stepTries++; t.stepTries >= 2 {
 			t.stepTries = 0
-			if lk := p.n.link(p, t.f.Next); lk != nil && p.n.stepDown(lk, t.f.Next, t.step) == 0 {
+			if lk := p.n.link(p, t.f.Next); lk != nil && p.n.stepDown(p, lk, t.f.Next, t.step) == 0 {
 				if t.done != nil {
 					t.done(false)
 				}
@@ -742,28 +750,54 @@ func (n *Node) LevelChanged() {
 	}
 }
 
-// stepDown notes that full-size pieces at a speed step are not arriving:
-// that step and those above it are left alone for ten minutes, and the link
-// uses the one below, or the sturdy way if it was the lowest. A step that
-// fails again when it is next tried is left for three times as long, up to
-// two hours, so a link settles where it works and is not made to prove the
-// same failure every ten minutes. It gives the step now in use.
-func (n *Node) stepDown(lk *Link, to Addr, step int) int {
+// stepDown notes that full-size pieces at a speed step are not arriving: the
+// link goes to the step below, or the sturdy way if it was the lowest, and
+// the failed step is left alone for 20 seconds. A long message that then
+// goes through clean takes the link up a step again, so a step that failed
+// is soon tried once more; if it fails again it is left for twice as long,
+// up to five minutes. It gives the step now in use.
+func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	now := n.L.Now()
-	hold := 10 * time.Minute
+	hold := 20 * time.Second
 	if h := lk.holds[step]; h > 0 {
-		hold = min(3*h, 2*time.Hour)
+		hold = min(2*h, 5*time.Minute)
 	}
 	if lk.holds == nil {
 		lk.holds, lk.bans = map[int]time.Duration{}, map[int]time.Time{}
 	}
 	lk.holds[step] = hold
+	lk.stumbles++
+	if r, ok := p.m.(Rated); ok {
+		lk.boost = step - 1 - r.Rate(lk.theirAvg)
+	}
 	if step <= 1 {
 		lk.NoFast = now.Add(hold)
-		n.logf("Fast data to %s is failing, using the sturdy mode for %d minutes", to, int(hold.Minutes()))
+		n.logf("Fast data to %s is failing, using the sturdy mode for %d seconds", to, int(hold.Seconds()))
 		return 0
 	}
 	lk.bans[step] = now.Add(hold)
-	n.logf("Speed step %d to %s is failing, one step down for %d minutes", step, to, int(hold.Minutes()))
+	n.logf("Speed step %d to %s is failing, one step down for %d seconds", step, to, int(hold.Seconds()))
 	return step - 1
+}
+
+// climbSlack is how far below the table's figure for a step, in dB, the far
+// station's report may be for that step still to be tried.
+const climbSlack = 6
+
+// stepUp is called when a long message has been taken whole by a neighbour
+// with no piece lost on the way: the next one is tried a step faster.
+func (n *Node) stepUp(p *port, lk *Link, to Addr) {
+	r, ok := p.m.(Rated)
+	if !ok || lk == nil {
+		return
+	}
+	table := r.Rate(lk.theirAvg)
+	now := n.rung(p, to)
+	if now != max(0, min(r.Steps(), table+lk.boost)) || now >= r.Steps() {
+		return // held down by a step that failed lately, or at the top
+	}
+	if lk.theirAvg < r.Need(now+1)-climbSlack {
+		return // the far station hears too little for the next step to be worth a try
+	}
+	lk.boost = now + 1 - table
 }

@@ -36,7 +36,10 @@ const (
 )
 
 const MaxSubject = 60
-const MaxBody = 8000
+
+// MaxBody was 8,000 while mail went in pieces of 450 bytes. The length is
+// carried in two bytes, and a message this long is 134 pieces the sturdy way.
+const MaxBody = 60000
 
 // Mail is signed by its author and never encrypted: amateur rules do not
 // allow messages whose meaning is hidden.

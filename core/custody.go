@@ -183,20 +183,32 @@ func (n *Node) stationHeard(a Addr) {
 // ---- sending ----
 
 type xfer struct {
-	n       *Node
-	it      *Item
-	target  Addr
-	frags   [][]byte
-	todo    []int
-	polls   int
-	timer   *Timer
-	places  []Addr // mailboxes to try if the addressee cannot be reached
-	started bool
-	over    bool
-	big     bool // cut into full-size pieces for a fast link
-	probes  int  // times the link was measured before cutting
-	cut     int  // the frame size it was cut for, when big
-	ran     bool // the piece before this one went unacknowledged, in a run
+	n        *Node
+	it       *Item
+	target   Addr
+	frags    [][]byte
+	todo     []int
+	polls    int
+	timer    *Timer
+	places   []Addr // mailboxes to try if the addressee cannot be reached
+	started  bool
+	over     bool
+	big      bool // cut into full-size pieces for a fast link
+	probes   int  // times the link was measured before cutting
+	cut      int  // the frame size it was cut for, when big
+	ran      bool // the piece before this one went unacknowledged, in a run
+	stumbled int  // lost pieces on the links to the target when it was cut
+}
+
+// stumbles counts the pieces lost so far on the links to a neighbour.
+func (x *xfer) stumbles(nb *Neighbor) int {
+	k := 0
+	for _, lk := range nb.Links {
+		if lk != nil {
+			k += lk.stumbles
+		}
+	}
+	return k
 }
 
 func (n *Node) start(it *Item) {
@@ -258,6 +270,9 @@ func (x *xfer) begin() {
 	}
 	b = append(b, it.Mail.Encode()...)
 	n := x.n
+	if nb := n.nb[x.target]; nb != nil {
+		x.stumbled = x.stumbles(nb)
+	}
 	size := n.long() - HeaderSize - dataHeader
 	x.big = false
 	if nh, p, ok := n.nextHop(x.target, None); ok && nh == x.target && len(b) > size {
@@ -547,7 +562,7 @@ func (n *Node) onStatus(f *Frame) {
 		if nb := n.nb[x.target]; nb != nil && len(x.todo) > 0 {
 			// Pieces sent wide in a run are not answered one by one, so
 			// this list is the only word that some did not arrive.
-			for _, lk := range nb.Links {
+			for pi, lk := range nb.Links {
 				if lk == nil {
 					continue
 				}
@@ -557,9 +572,10 @@ func (n *Node) onStatus(f *Frame) {
 				} else if lk.sentStep > 0 && n.L.Now().Sub(lk.sentAt) < time.Minute {
 					// The same for the standard layout, but one lost piece is
 					// only bad luck: the second list in a message steps down.
+					lk.stumbles++
 					if lk.missed++; lk.missed >= 2 {
 						lk.missed = 0
-						n.stepDown(lk, x.target, lk.sentStep)
+						n.stepDown(n.ports[pi], lk, x.target, lk.sentStep)
 					}
 				}
 			}
@@ -572,9 +588,13 @@ func (n *Node) onStatus(f *Frame) {
 		x.next()
 	case stAccepted:
 		if nb := n.nb[x.target]; nb != nil {
-			for _, lk := range nb.Links {
-				if lk != nil {
-					lk.missed = 0
+			for pi, lk := range nb.Links {
+				if lk == nil {
+					continue
+				}
+				lk.missed = 0
+				if len(x.frags) >= 2 && x.stumbles(nb) == x.stumbled {
+					n.stepUp(n.ports[pi], lk, x.target) // every piece arrived first time: a step faster next time
 				}
 			}
 		}

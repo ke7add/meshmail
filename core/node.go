@@ -90,6 +90,8 @@ type Link struct {
 	cap6       int                   // the highest wide step to use until cap6Until
 	bans       map[int]time.Time     // speed steps not to be used, nor any above them, until then
 	holds      map[int]time.Duration // how long each was last left alone, while it keeps failing
+	boost      int                   // speed steps above (or below) what the modem's table gives for the far station's report
+	stumbles   int                   // pieces unanswered and lists of missing pieces, ever: a message during which it does not grow went clean
 	sentStep   int                   // the speed step of the last full-size piece sent
 	sentAt     time.Time
 	missed     int // lists of missing pieces since the last whole message
