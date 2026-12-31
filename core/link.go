@@ -438,6 +438,57 @@ func (p *port) attempt() {
 	p.transmit(t)
 }
 
+// isList says whether a frame is an answer listing the missing pieces of a message.
+func isList(f *Frame) bool {
+	return f.Type == TStatus && len(f.Payload) >= 8+1+8 && f.Payload[8] == stPartial
+}
+
+// resendFor reports whether f is a piece sent again because of the list in
+// ours, which shows that the list arrived. The piece must be one that was
+// missing: the sender repeats the last piece of a run when it has heard no
+// answer to it, and that shows the opposite.
+func (n *Node) resendFor(ours, f *Frame) bool {
+	if !isList(ours) || f.Type != TData || f.Src != ours.Next || f.Prev != ours.Next || f.Next != n.Cfg.Call || len(f.Payload) < dataHeader {
+		return false
+	}
+	if string(ours.Payload[:8]) != string(f.Payload[:8]) {
+		return false
+	}
+	i, total := int(f.Payload[8]), int(f.Payload[9])
+	var id MailID
+	copy(id[:], f.Payload)
+	if m := n.rxs[rxKey{f.Src, id}]; m != nil && len(m.parts) != total {
+		return true // cut again, smaller, so it all comes afresh
+	}
+	list := ours.Payload[9:]
+	return i < total && len(list) >= listBytes(total) && list[i/8]&(1<<(i%8)) == 0
+}
+
+// resendTime is how much longer to wait for a piece sent again than for an
+// acknowledgement: until its sender, if the piece is lost, has begun to send
+// it once more. Repeating the list before then would run into that.
+func (p *port) resendTime() time.Duration {
+	size := p.n.long()
+	if r, ok := p.m.(Rated); ok {
+		size = r.Room(r.Steps())
+	}
+	return p.air(size, false) + 5*time.Second
+}
+
+// sayAgain repeats an answer that was sent in place of an acknowledgement,
+// when its piece comes again: the sender has not heard it. A plain
+// acknowledgement would leave the sender waiting for the answer.
+func (p *port) sayAgain(f *Frame) bool {
+	t := p.waiting
+	if t == nil || t.f.Type != TStatus || t.f.ID != f.ID || t.f.Next != f.Prev {
+		return false
+	}
+	p.waitTm.Stop()
+	p.waiting = nil
+	p.enqueue(t)
+	return true
+}
+
 func (p *port) transmit(t *txItem) {
 	n := p.n
 	t.f.Prev = n.Cfg.Call
@@ -530,6 +581,9 @@ func (p *port) transmit(t *txItem) {
 			if t.f.Next != t.f.Dst {
 				d = max(d, 300*time.Millisecond+p.air(len(data), false)+300*time.Millisecond+p.slack())
 			}
+			if nb := n.nb[t.f.Next]; isList(t.f) && t.f.Next == t.f.Dst && nb != nil && nb.Caps&capResend != 0 {
+				d += p.resendTime()
+			}
 			p.waitTm = n.after(d, func() { p.noAnswer(t, 0) })
 		} else if t.done != nil {
 			t.done(true)
@@ -542,6 +596,17 @@ func (p *port) transmit(t *txItem) {
 // or the next station passing it on.
 func (p *port) overheard(f *Frame) {
 	t := p.waiting
+	if t != nil && p.n.resendFor(t.f, f) {
+		p.waitTm.Stop()
+		p.waiting = nil
+		p.lost = 0
+		p.n.linkResult(p, t.f.Next, true, t.wide)
+		if t.done != nil {
+			t.done(true)
+		}
+		p.kick()
+		return
+	}
 	if t == nil || f.Prev != t.f.Next || f.ID != t.f.ID {
 		return
 	}

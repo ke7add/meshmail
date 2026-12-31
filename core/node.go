@@ -31,15 +31,16 @@ const (
 const (
 	capWide    = 1
 	capMailbox = 2
-	capAsk     = 4  // just started: please say hello back
-	capShort   = 8  // takes a receipt without the key in it, when it has the key already
-	capBurst   = 16 // takes the pieces of a message in a run, answering once at the end
-	capWide6   = 32 // has the wide layout
-	// 64 is free. docs/PROTOCOL.md lists who uses what.
-	capMore = 128 // a length and that many more bytes follow the fixed part of the hello
+	capAsk     = 4   // just started: please say hello back
+	capShort   = 8   // takes a receipt without the key in it, when it has the key already
+	capBurst   = 16  // takes the pieces of a message in a run, answering once at the end
+	capWide6   = 32  // has the wide layout
+	capResend  = 64  // a piece sent again stands for the acknowledgement of the list that asked for it
+	capMore    = 128 // a length and that many more bytes follow the fixed part of the hello
 
-	// What a station can do, as against what it says it is. Never part of its claims.
-	capCan = capAsk | capWide | capShort | capBurst | capWide6 | capMore
+	// What a station can do, as against what it says it is. Never part of its
+	// claims. docs/PROTOCOL.md lists who uses what.
+	capCan = capAsk | capWide | capShort | capBurst | capWide6 | capResend | capMore
 )
 
 type Config struct {
@@ -188,6 +189,8 @@ type Node struct {
 	fold       *Frame // the mail piece being handled, which a receipt may acknowledge
 	foldPort   *port
 	folded     bool
+	listOnly   bool      // a list of missing pieces is being handled that the re-sent piece may acknowledge
+	resent     bool      // and the piece has been queued
 	introSoft  bool      // the same, for a station already known that asked again
 	signedAt   time.Time // when a signed call last went to everyone
 	regHome    Addr      // the home repeater last told that we use it, and when
@@ -321,7 +324,7 @@ func (n *Node) helloBytes(p *port, ask, signed bool) []byte {
 	if n.Cfg.Wide && p.m.CanWide() {
 		caps |= capWide
 	}
-	caps |= capShort | capBurst
+	caps |= capShort | capBurst | capResend
 	if w, ok := p.m.(Wide6er); ok && w.Wide6() {
 		caps |= capWide6
 	}
@@ -886,6 +889,9 @@ func (n *Node) receive(p *port, rx Rx) {
 	}
 	if f.Next == n.Cfg.Call {
 		if dup {
+			if p.sayAgain(f) {
+				return
+			}
 			p.ack(f) // our earlier acknowledgement was lost
 			return
 		}
@@ -901,6 +907,17 @@ func (n *Node) receive(p *port, rx Rx) {
 			n.handle(p, f, rx.SNR)
 			n.fold = nil
 			if !n.folded {
+				p.ack(f)
+			}
+			return
+		}
+		if nb := n.nb[f.Prev]; f.Type == TStatus && f.Src == f.Prev && nb != nil && nb.Caps&capResend != 0 {
+			// If this is a list of missing pieces, the first of them goes at
+			// once and tells the far station that its list arrived.
+			n.listOnly, n.resent = true, false
+			n.handle(p, f, rx.SNR)
+			n.listOnly = false
+			if !n.resent {
 				p.ack(f)
 			}
 			return

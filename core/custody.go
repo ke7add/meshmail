@@ -166,6 +166,9 @@ func (n *Node) kickAll() {
 
 // stationHeard offers waiting mail to a station that has just shown up.
 func (n *Node) stationHeard(a Addr) {
+	if n.up(a) {
+		n.findDone(a, true) // no need to wait for the answer to a search
+	}
 	var due []*Item
 	for _, it := range n.Store.Items {
 		if it.Mail.To == a && it.pending() && n.xfers[it.Mail.ID] == nil && n.L.Now().Sub(it.lastTry) > 20*time.Second {
@@ -630,7 +633,11 @@ func (n *Node) onStatus(f *Frame) {
 			return
 		}
 		x.polls++
+		if n.listOnly {
+			x.ran = true // it answers the list, so it goes without taking a turn
+		}
 		x.next()
+		n.resent = !x.over
 	case stAccepted:
 		if nb := n.nb[x.target]; nb != nil {
 			for pi, lk := range nb.Links {
