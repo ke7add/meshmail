@@ -35,6 +35,11 @@ const (
 	capShort   = 8  // takes a receipt without the key in it, when it has the key already
 	capBurst   = 16 // takes the pieces of a message in a run, answering once at the end
 	capWide6   = 32 // has the wide layout
+	// 64 is free. docs/PROTOCOL.md lists who uses what.
+	capMore = 128 // a length and that many more bytes follow the fixed part of the hello
+
+	// What a station can do, as against what it says it is. Never part of its claims.
+	capCan = capAsk | capWide | capShort | capBurst | capWide6 | capMore
 )
 
 type Config struct {
@@ -527,6 +532,16 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	if len(r.b) > 0 {
 		hang = time.Duration(r.u8()) * 20 * time.Millisecond
 	}
+	if caps&capMore != 0 {
+		// Room for what the capability byte has no bits left for. Nothing is
+		// sent here yet and what comes is skipped, but it is under the
+		// signature. A station of 0.3.22 or older refuses such a hello, so
+		// send one only when every station can be expected to read it.
+		r.take(int(r.u8()))
+		if r.bad {
+			return
+		}
+	}
 	proven, drop := n.checkIntro(f.Prev, f.Payload[:len(f.Payload)-len(r.b)], r.b)
 	if drop {
 		return
@@ -551,13 +566,13 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	// What a station says of itself counts only under its signature. An
 	// unsigned hello shows that the station is there, and nothing more: it
 	// cannot make itself a repeater or a mailbox, or move its home.
-	if said := (claims{role, caps &^ (capAsk | capWide | capShort | capBurst | capWide6), home, seq}); proven {
+	if said := (claims{role, caps &^ capCan, home, seq}); proven {
 		nb.proved, nb.doubt = &said, false
 	} else if nb.proved == nil || *nb.proved != said {
 		if nb.proved != nil {
-			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&(capAsk|capWide|capShort|capBurst|capWide6)
+			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&capCan
 		} else {
-			role, home, seq, caps = Client, None, 0, caps&(capAsk|capWide|capShort|capBurst|capWide6)
+			role, home, seq, caps = Client, None, 0, caps&capCan
 		}
 		nb.doubt = true
 		n.askIntro(p, f.Prev)

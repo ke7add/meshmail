@@ -1,0 +1,55 @@
+# Who uses what on the air
+
+Numbers that two pieces of work must not both take. Add a line here before
+using one. A number that has been in a release keeps its meaning for good.
+The signed text begins with `meshmail` and must stay so: changing it would
+make stations refuse each other.
+
+## Frame types (low 6 bits of the type byte, `core/frame.go`)
+
+`0x80` in that byte means signed and `0x40` means "not acknowledged, more
+follows", so a type must be below 64.
+
+| Type | Name | Use | State |
+|---|---|---|---|
+| 1-11 | THello to TProbe | see `core/frame.go` | released |
+| 12 | TPos | position report, always signed | positions and iGate, not yet released |
+| 13 | - | board questions and lists | reserved for the bulletin board |
+| 14-63 | - | | free |
+
+A new type that is not urgent must wait while mail is moving (`mailMoving`
+in `core/link.go`), both before it is queued and in the queue.
+
+## Capability bits (second byte of the hello, `core/node.go`)
+
+| Bit | Name | State |
+|---|---|---|
+| 1, 2, 4, 8, 16, 32 | capWide, capMailbox, capAsk, capShort, capBurst, capWide6 | released |
+| 64 | - | free; the last ordinary one, so ask first |
+| 128 | capMore | more bytes follow; read by this version, not yet sent by any |
+
+**When 64 is gone.** With `capMore` set, the byte after "hang" is a length
+and that many bytes follow it, before the key and signature and covered by
+them. The first is to be a second capability byte. Stations up to 0.3.22
+refuse a signed hello with anything extra in it, so nobody may send this until
+every station reads it. Use a bit only when the sender must know beforehand:
+a new frame type needs none if older stations can simply ignore it.
+
+## Mail kinds (`core/mail.go`)
+
+| Kind | Use | State |
+|---|---|---|
+| 0, 1, 2 | mail, receipt, bounce | released |
+| 3 | bulletin | reserved for the bulletin board |
+
+Attached files are text blocks in an ordinary message and use no number.
+
+## Inside other payloads
+
+| Where | Taken | Free |
+|---|---|---|
+| TStatus codes | 0-5 | 6-255 |
+| TUnreach reasons | 1-5 | 6-255 |
+| TPos format | 1 | |
+| TPos flags | 1 "for the mesh only" | 2, 4, 8, 16, 32, 64, 128 |
+| modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows | |
