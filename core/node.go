@@ -135,6 +135,7 @@ type Node struct {
 	L     *Loop
 	Cfg   Config
 	Store *Store
+	kept  time.Time // when the neighbours were last written down
 	Log   []LogLine
 
 	// OnMail is called when a message for this station has been saved.
@@ -221,7 +222,11 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 
 func (n *Node) Start() {
 	n.started = n.L.Now()
-	n.sendHelloIn(n.jitter(500, 3000), true)
+	n.recall()
+	// A station that remembers its neighbours has no need to ask them all to
+	// call back: those answers used to land on top of the first message sent
+	// after a restart.
+	n.sendHelloIn(n.jitter(500, 3000), len(n.nb) == 0)
 	n.after(time.Minute, n.housekeep)
 	if n.Cfg.Role == Backbone {
 		n.after(15*time.Minute, n.routeTick)
@@ -236,7 +241,12 @@ func (n *Node) Reconnected() {
 }
 
 // Stop switches the station off. Everything not on disk is gone.
-func (n *Node) Stop() { n.stopped = true }
+func (n *Node) Stop() {
+	if !n.stopped && !n.started.IsZero() {
+		n.remember()
+	}
+	n.stopped = true
+}
 
 func (n *Node) after(d time.Duration, f func()) *Timer {
 	return n.L.After(d, func() {
@@ -338,7 +348,7 @@ func (n *Node) hello(ask bool) {
 	for _, p := range n.ports {
 		// Do not call into the middle of a message: wait until the channel
 		// has carried no mail for a little while.
-		if !p.lastMail.IsZero() && n.L.Now().Sub(p.lastMail) < 8*time.Second {
+		if n.mailMoving(p) {
 			n.sendHelloIn(n.jitter(8000, 15000), ask)
 			return
 		}
@@ -693,6 +703,10 @@ func (n *Node) up(a Addr) bool {
 func (n *Node) housekeep() {
 	now := n.L.Now()
 	n.after(time.Minute, n.housekeep)
+	if now.Sub(n.kept) >= 5*time.Minute {
+		n.kept = now
+		n.remember() // in case the station is closed without being stopped
+	}
 	for k, t := range n.seen {
 		if now.Sub(t) > seenExpiry {
 			delete(n.seen, k)
@@ -791,6 +805,35 @@ func (n *Node) receive(p *port, rx Rx) {
 		n.stranger(p, f.Prev)
 	}
 	p.overheard(f)
+	if f.Next != Everyone && f.Next != n.Cfg.Call {
+		// Between two other stations. What comes next on the channel is
+		// theirs, and this station cannot tell that a frame has begun until
+		// most of a second into it: so it reckons the time instead.
+		if f.Type != TAck && f.Type != THello {
+			p.otherAt = now
+		}
+		switch {
+		case f.NoAck:
+			// One of a run of pieces: the next follows at once.
+			p.setNav(now.Add(1500 * time.Millisecond))
+			p.navFrom, p.navTo = f.Prev, f.Next
+		case f.Type != TAck:
+			// The station it is for now acknowledges it.
+			p.setNav(now.Add(unknownHang + p.air(HeaderSize+20, false) + 400*time.Millisecond))
+			if f.Type == TData {
+				p.navFrom, p.navTo = f.Prev, f.Next
+			}
+		case f.Prev == p.navTo && f.Next == p.navFrom:
+			// The acknowledgement of a run of pieces ends that station's
+			// turn. Whoever is waiting takes a turn now, at a well-spread
+			// time; the station that had the channel leaves room for that
+			// (see maxRun).
+			if t := p.next(); t != nil && p.tryTm != nil && t.prio != prioAck && p.waiting == nil {
+				p.tryTm.Stop()
+				p.tryTm = n.after(n.jitter(100, 1500), p.attempt)
+			}
+		}
+	}
 	if f.Type == TAck {
 		return
 	}
@@ -800,6 +843,13 @@ func (n *Node) receive(p *port, rx Rx) {
 	k := seenKey(f.Src, f.ID)
 	_, dup := n.seen[k]
 	n.seen[k] = now
+	if f.NoAck {
+		// One of a run of pieces to this station: the next follows at once,
+		// so nothing of ours goes out for a moment.
+		if hold := now.Add(1500 * time.Millisecond); hold.After(p.quiet) {
+			p.quiet = hold
+		}
+	}
 	if f.Next == n.Cfg.Call && f.NoAck {
 		// One of a run of pieces. Nothing is sent back until the last one.
 		if !dup && f.Dst == n.Cfg.Call && f.Type == TData {

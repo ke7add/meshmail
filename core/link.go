@@ -67,6 +67,12 @@ type port struct {
 	rxSNR    float64   // signal of the frame now being handled
 	rxSix    bool      // and whether it came in the wide layout
 	quiet    time.Time // the station just heard is still letting go of its transmitter until then
+	nav      time.Time // two other stations are in the middle of an exchange until then
+	otherAt  time.Time // when two other stations were last heard exchanging frames
+	navFrom  Addr      // the station whose pieces were last overheard, and the one they were for
+	navTo    Addr
+	lost     int // frames in a row that went unanswered
+	lostAt   time.Time
 	lastAir  time.Time // when a frame was last heard or sent
 }
 
@@ -89,7 +95,9 @@ type Rated interface {
 	FastStep() int      // the step from which small frames have quick modes too
 	StepName(step int) string
 	Need(step int) float64 // the report the modem's table asks for before a step
-	SendStep(data []byte, step int, done func())
+	// SendStep sends a full-size piece at a step. more says another frame
+	// follows at once, so the transmitter need not be let go in between.
+	SendStep(data []byte, step int, more bool, done func())
 	Quick() int // the largest small frame that has a quick mode of its own
 }
 
@@ -218,6 +226,12 @@ func (p *port) air(n int, wide bool) time.Duration {
 	return Airtime(n, wide)
 }
 
+func (p *port) setNav(until time.Time) {
+	if until.After(p.nav) {
+		p.nav = until
+	}
+}
+
 func (p *port) slack() time.Duration {
 	if t, ok := p.m.(Timed); ok {
 		return t.Slack()
@@ -313,6 +327,13 @@ func (p *port) kick() {
 	switch {
 	case t.prio == prioAck:
 		gap = 50 * time.Millisecond
+	case t.tries == 0 && p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && p.n.othersNear(t.f.Next):
+		// The last frame from here went unanswered, most likely because
+		// another station sent at the same moment. A new frame, such as the
+		// next try at a run of pieces, would otherwise go out at once, and
+		// so would the other station's: again and again. (With no third
+		// station about it was noise, and waiting would gain nothing.)
+		gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
 	case t.quick && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
@@ -344,7 +365,17 @@ func (p *port) attempt() {
 	if t == nil {
 		return
 	}
-	if now := p.n.L.Now(); t.f.Type == THello && t.f.Next == Everyone && !p.lastMail.IsZero() && now.Sub(p.lastMail) < 8*time.Second {
+	if t.f.Type == THello && t.f.Next != Everyone && p.n.mailMoving(p) {
+		// The same for a call to one station (a signed introduction, an
+		// answer to a call): on the air, 31 Dec 2026, three of them went out
+		// in the middle of a message and cost it 20 seconds. It goes when
+		// the mail has stopped.
+		p.q = p.q[1:]
+		p.n.after(p.n.jitter(6000, 10000), func() { p.enqueue(t) })
+		p.kick()
+		return
+	}
+	if t.f.Type == THello && t.f.Next == Everyone && p.n.mailMoving(p) {
 		// A call that has waited in the queue must not go out into the middle
 		// of an exchange of mail: the other station's next frame is about to
 		// start, and neither can hear the other in its first second. Put it off.
@@ -358,6 +389,13 @@ func (p *port) attempt() {
 	}
 	if now := p.n.L.Now(); now.Before(p.quiet) {
 		p.tryTm = p.n.after(p.quiet.Sub(now)+p.n.jitter(10, 40), p.attempt)
+		return
+	}
+	if now := p.n.L.Now(); now.Before(p.nav) && t.prio != prioAck {
+		// Another station is owed an acknowledgement, or has more pieces
+		// coming. Everyone who is waiting sees the end of that at the same
+		// moment, so each takes a turn at a well-spread time after it.
+		p.tryTm = p.n.after(p.nav.Sub(now)+p.n.jitter(100, 1500), p.attempt)
 		return
 	}
 	if p.m.Busy() {
@@ -443,9 +481,11 @@ func (p *port) transmit(t *txItem) {
 		lk.sent6, lk.sent6At = t.six, n.L.Now()
 	}
 	send := func(done func()) { p.m.Send(data, t.wide, done) }
-	if r, ok := p.m.(Rated); ok && t.big && t.step > 0 {
-		send = func(done func()) { r.SendStep(data, t.step, done) }
-		if lk := n.link(p, t.f.Next); lk != nil {
+	if r, ok := p.m.(Rated); ok && (t.big && t.step > 0 || t.f.NoAck && t.f.Type == TData) {
+		// Sturdy pieces of a run take this way too, so that they leave in
+		// one transmission like the fast ones.
+		send = func(done func()) { r.SendStep(data, t.step, t.f.NoAck, done) }
+		if lk := n.link(p, t.f.Next); lk != nil && t.step > 0 {
 			lk.sentStep, lk.sentAt = t.step, n.L.Now()
 		}
 	}
@@ -491,13 +531,15 @@ func (p *port) overheard(f *Frame) {
 	}
 	p.waitTm.Stop()
 	p.waiting = nil
+	p.lost = 0
 	report, report6 := byte(0), byte(0)
 	if f.Type == TAck && len(f.Payload) >= 5 {
 		report = f.Payload[4]
 		if len(f.Payload) >= 6 {
 			report6 = f.Payload[5]
 		}
-	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+2 || k == 8+1+8+2 || k == 8+1+64+2 || k == 8+1+32+64+2) {
+	} else if k := len(f.Payload); f.Type == TStatus && (k == 8+1+2 || k == 8+1+8+2 || k == 8+1+64+2 || k == 8+1+32+64+2 ||
+		k > 8+1+8+2 && k <= 8+1+listBytes(maxPieces)+2 && f.Payload[8] == stPartial) {
 		report, report6 = f.Payload[k-2], f.Payload[k-1]
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && report6 != 0 {
@@ -544,6 +586,7 @@ func (p *port) noAnswer(t *txItem, checks int) {
 	}
 	p.trace("unanswered", t.f, t.tries)
 	p.waiting = nil
+	p.lost, p.lostAt = p.lost+1, p.n.L.Now()
 	if t.probe {
 		if t.done != nil {
 			t.done(false)
@@ -784,6 +827,12 @@ func table(r Rated, lk *Link) int {
 func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
 	lk.stumbles++
 	lk.cleanRun = 0
+	if n.L.Now().Sub(p.otherAt) < 30*time.Second {
+		// Other stations are using the channel. A piece lost now most
+		// likely met one of their frames, which says nothing about the
+		// speed: sending slower would only hold the channel longer.
+		return false
+	}
 	if lk.loss == nil {
 		lk.loss = map[int]float64{}
 	}
@@ -807,6 +856,9 @@ func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
 // step now in use.
 func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	now := n.L.Now()
+	if now.Sub(p.otherAt) < 30*time.Second {
+		return n.rung(p, to)
+	}
 	if now.Before(lk.bans[step]) {
 		return n.rung(p, to) // already left alone
 	}
@@ -878,4 +930,27 @@ func (n *Node) cleanMessage(p *port, lk *Link, to Addr, pieces int) {
 		return // the far station hears too little for the next step to be worth a try
 	}
 	lk.boost, lk.cleanRun = now+1-table, 0
+}
+
+// mailMoving says whether mail is on its way over a channel: a frame of it in
+// the last eight seconds, a message this station is sending that has not been
+// answered yet, or one it has part of. Calls wait for it to stop. Eight
+// seconds alone was not enough: when a piece is lost, the gap before it is
+// sent again is longer than that.
+func (n *Node) mailMoving(p *port) bool {
+	now := n.L.Now()
+	if !p.lastMail.IsZero() && now.Sub(p.lastMail) < 8*time.Second {
+		return true
+	}
+	for _, x := range n.xfers {
+		if !x.over && !x.began.IsZero() && now.Sub(x.began) < 3*time.Minute {
+			return true
+		}
+	}
+	for _, m := range n.rxs {
+		if now.Sub(m.at) < 40*time.Second {
+			return true
+		}
+	}
+	return false
 }
