@@ -726,6 +726,23 @@ type rxMail struct {
 	parts [][]byte
 	at    time.Time
 	timer *Timer
+	again bool // it was put together once, did not come out right, and was asked for again
+}
+
+// otherCut says whether a piece belongs to a different cutting of the message
+// than the pieces already here. A sender that changes speed on the way cuts
+// what it is sending again, and that can make as many pieces as before. All
+// the pieces of one cut are the same size but the last, which is no bigger.
+func (m *rxMail) otherCut(i int, b []byte) bool {
+	last := len(m.parts) - 1
+	for j, p := range m.parts {
+		switch {
+		case p == nil:
+		case (j == last) == (i == last) && len(p) != len(b), j == last && len(p) > len(b), i == last && len(b) > len(p):
+			return true
+		}
+	}
+	return false
 }
 
 func (n *Node) onData(f *Frame) {
@@ -747,11 +764,11 @@ func (n *Node) onData(f *Frame) {
 	}
 	k := rxKey{f.Src, id}
 	m := n.rxs[k]
-	if m == nil || len(m.parts) != total {
+	if m == nil || len(m.parts) != total || m.otherCut(i, r.b) {
 		if len(n.rxs) > 100 {
 			return
 		}
-		m = &rxMail{parts: make([][]byte, total)}
+		m = &rxMail{parts: make([][]byte, total), again: m != nil && m.again}
 		n.rxs[k] = m
 	}
 	m.at = n.L.Now()
@@ -788,6 +805,18 @@ func (n *Node) onData(f *Frame) {
 			}
 		}
 		m.timer = n.after(d, func() { n.askWhenFree(k, m, 0) })
+		return
+	}
+	if _, _, err := openBlob(blob, id); err != nil && total > 1 && !m.again {
+		// Most likely the last piece is of a new cut and the rest of an old
+		// one, which their sizes do not always show. Keep the newest piece
+		// and ask for the others, once, before calling the message damaged.
+		n.logf("Pieces of mail from %s do not fit together, asking for them again", f.Src)
+		m = &rxMail{parts: make([][]byte, total), at: m.at, again: true}
+		m.parts[i] = r.b
+		n.rxs[k] = m
+		m.timer = n.after(25*time.Second, func() { n.askWhenFree(k, m, 0) })
+		n.askMissing(k, m)
 		return
 	}
 	delete(n.rxs, k)
@@ -834,14 +863,25 @@ func (n *Node) askMissing(k rxKey, m *rxMail) {
 	n.sendStatus(k.from, k.id, stPartial, bits)
 }
 
-func (n *Node) complete(from Addr, id MailID, blob []byte) {
+// openBlob reads a message put together from its pieces: the mailboxes it has
+// been through, then the message itself, whose signature it checks.
+func openBlob(blob []byte, id MailID) (trail []Addr, m *Mail, err error) {
 	r := reader{b: blob}
-	var trail []Addr
 	for k := int(r.u8()); k > 0 && !r.bad; k-- {
 		trail = append(trail, r.addr())
 	}
-	m, err := DecodeMail(r.b)
-	if r.bad || err != nil || m.ID != id {
+	if r.bad {
+		return nil, nil, errMail
+	}
+	if m, err = DecodeMail(r.b); err == nil && m.ID != id {
+		err = errMail
+	}
+	return trail, m, err
+}
+
+func (n *Node) complete(from Addr, id MailID, blob []byte) {
+	trail, m, err := openBlob(blob, id)
+	if err != nil {
 		n.logf("Refused mail from %s: %v", from, err)
 		n.sendStatus(from, id, stDamaged, nil)
 		return
