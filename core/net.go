@@ -43,6 +43,7 @@ const (
 	netIdle  = 9 * time.Second         // when nobody has said anything for this long, there is time for receipts
 	netFirst = 6 * time.Second         // what the leader is given to answer a line before receipts of the old kind
 	netAsk   = 12 * time.Second        // and for this long, for the leader to ask for them where not all hear each other
+	netSure  = netIdle + 4*time.Second // by now one of the others has said that the leader's own line came
 	netMany  = 5                       // with more others than this nobody gives receipts in a pause
 	netTell  = 2100 * time.Millisecond // and they come this far apart
 	netEased = 3 * time.Minute         // one who led within this long still does
@@ -845,7 +846,10 @@ func (n *Node) netStep() {
 		now := n.L.Now()
 		if over {
 			k.leading, k.slots, k.until = false, nil, now
-			if calm && n.netSplit() && len(n.chatOthers()) <= chatFew {
+			if num := k.num; !n.netAsks() {
+				n.after(netSure, func() { n.netSureOf(num, now, 0) })
+			}
+			if calm && n.netAsks() {
 				// Receipts that nobody asks for would meet, as those who send
 				// them do not all hear each other. So a pause brings turns.
 				n.after(netAsk, func() {
@@ -875,6 +879,41 @@ func (n *Node) netStep() {
 		p.setNav(k.until)
 		n.netStepIn(d)
 	}})
+}
+
+// netTells says whether the chat is small enough for receipts in a pause.
+func (n *Node) netTells() bool {
+	o := len(n.chatOthers())
+	return o <= chatFew || o <= netMany && n.netAll()
+}
+
+// netAsks says whether the leader asks for receipts after a pause, as those who
+// send them do not all hear each other and would meet.
+func (n *Node) netAsks() bool {
+	o := len(n.chatOthers())
+	return o > 1 && o <= chatFew && n.netSplit()
+}
+
+// netSureOf sends a line of the leader's own again when nobody has said that it
+// came. For the others' lines its packs are the answer, for its own there is
+// none but this. Once somebody has spoken, whoever lacks it will say so.
+func (n *Node) netSureOf(num byte, sent time.Time, looks int) {
+	k := &n.ct.net
+	i := slices.IndexFunc(k.recs, func(r *packRec) bool { return r.l != nil && slices.Contains(r.packs, num) })
+	if i < 0 || k.host != n.Cfg.Call || k.leading || k.talkAt.After(sent) || slices.ContainsFunc(n.chatOthers(), func(a Addr) bool { return n.netFresh(k.acked[a][num]) }) {
+		return
+	}
+	r, p := k.recs[i], n.netPort()
+	if p == nil || r.sent >= 3 || r.sent >= 2 && !n.netTells() || slices.Contains(k.pend, r) {
+		return
+	}
+	if (p.m.Busy() || n.netMail(p)) && looks < 20 { // that may be it
+		n.after(n.jitter(1500, 2500), func() { n.netSureOf(num, sent, looks+1) })
+		return
+	}
+	r.brief = false
+	k.pend = append(k.pend, r)
+	n.netStepIn(0)
 }
 
 // netCalm says whether people speak one at a time, as in most chats. Turns
@@ -1147,7 +1186,7 @@ func (n *Node) netTellIn(d time.Duration) {
 	k.tellTm.Stop()
 	k.telling = false
 	pause := d >= netIdle
-	if o := len(n.chatOthers()); pause && !k.lacks && (o > chatFew && (o > netMany || !n.netAll()) || o > 1 && n.netSplit()) {
+	if o := len(n.chatOthers()); pause && !k.lacks && (!n.netTells() || o > 1 && n.netSplit()) {
 		return // along with our own next line only
 	}
 	for _, a := range n.chatOthers() {

@@ -126,7 +126,9 @@ second and the leader sends the line in full. With up to three others in the
 chat, or five when everyone hears everyone, the rest give their receipts once
 nobody has said anything for 9 s, in order of callsign, 2.1 s apart. Where not
 all hear each other they wait, and with up to three others the leader gives one
-round of turns for them after 12 s. A pack with no line in it needs no receipt.
+round of turns for them after 12 s. A pack with no line in it needs no receipt. If
+the leader wrote the line itself and nobody has spoken or given a receipt 13 s
+after the pack, it sends the line again.
 
 **Receipts to the leader.** They take the form of the others, a station and four
 bytes. With the leader's call, `0xFF`, the number of its last pack, and two bytes

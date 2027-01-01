@@ -1,7 +1,9 @@
 package radio
 
 import (
+	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -235,5 +237,41 @@ func TestShortLineStaysShort(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestLeaderLine: the one who leads is told that its own line came, and sends
+// it again if not. Nobody else speaks after it, so nobody could miss it.
+func TestLeaderLine(t *testing.T) {
+	lines, lost := 0, 0
+	for seed := int64(1); seed <= 12; seed++ {
+		a := newTrio(t, seed, 1200*time.Millisecond, "QK1AAA", "QK2BBB-1", "QK3CCC")
+		for _, n := range a.node {
+			n.OnChat = func(core.Addr, string) {}
+			n.ChatJoin(false)
+			a.run(15 * time.Second)
+		}
+		a.run(time.Minute)
+		for round := range 6 {
+			// The cloud answers while the receipts for a line are on their way.
+			a.node[0].ChatSend(fmt.Sprintf("a question from the first station, number %d", round))
+			a.run(time.Duration(4000+a.rng.Intn(16000)) * time.Millisecond)
+			text := fmt.Sprintf("and the answer of the cloud to that, number %d", round)
+			if err := a.node[1].ChatSend(text); err != nil {
+				t.Fatal(err)
+			}
+			a.run(75 * time.Second)
+			lines++
+			for _, i := range []int{0, 2} {
+				if !slices.ContainsFunc(a.node[i].Chat().Lines, func(l *core.ChatLine) bool { return l.Text == text }) {
+					lost++
+					break
+				}
+			}
+		}
+	}
+	t.Logf("%d of %d lines of the leader did not reach everyone", lost, lines)
+	if lost > 0 {
+		t.Error("too many")
 	}
 }
