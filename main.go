@@ -191,6 +191,7 @@ func (a *App) routes() http.Handler {
 	page("/{$}", "index.html", "text/html; charset=utf-8")
 	page("/app.js", "app.js", "text/javascript; charset=utf-8")
 	page("/dashboard.js", "dashboard.js", "text/javascript; charset=utf-8")
+	page("/chat.js", "chat.js", "text/javascript; charset=utf-8")
 	page("/style.css", "style.css", "text/css; charset=utf-8")
 	page("/logo.svg", "logo.svg", "image/svg+xml")
 	page("/favicon.svg", "favicon.svg", "image/svg+xml")
@@ -282,6 +283,13 @@ func (a *App) routes() http.Handler {
 			return nil, nil
 		}
 		return nil, a.Mail(q.Action, q.ID)
+	})
+	post("/api/chat", func(b []byte) (any, error) {
+		var q struct{ Action, Text string }
+		if json.Unmarshal(b, &q) != nil {
+			return nil, errors.New("That could not be read.")
+		}
+		return nil, a.Chat(q.Action, q.Text)
 	})
 	post("/api/board", func(b []byte) (any, error) {
 		var q boardAction

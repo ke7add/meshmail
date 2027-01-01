@@ -110,3 +110,5 @@ tbody tr.on{background:var(--pale)}
 .note a{color:inherit}
 .pickcloud select{flex:1 1 180px;width:auto}.threads .row>input{flex:1 1 220px;width:auto}.threads{max-width:560px}
 .whose{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.whose select{flex:0 1 300px;width:auto}
+.thread.chat{flex:none;height:clamp(260px,52vh,560px);max-height:none;padding:14px;border:1px solid var(--line);border-radius:8px}
+.present{border-top:2px solid var(--deep)}.present>div{padding:8px 0;border-bottom:1px solid var(--line)}

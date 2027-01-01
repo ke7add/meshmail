@@ -160,6 +160,10 @@ type Node struct {
 	// signature is good, and with this station's own.
 	OnPosition func(Addr, Position)
 
+	// OnChat is called, on the Loop, with each new line of chat from another
+	// station. Having it counts as someone reading.
+	OnChat func(from Addr, text string)
+
 	rng      *rand.Rand
 	ports    []*port
 	nextID   uint32
@@ -220,6 +224,7 @@ type Node struct {
 	pos      map[Addr]*heardPos
 
 	bd board // the bulletin board, see board.go
+	ct chat  // live chat, see chat.go
 
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
@@ -870,6 +875,7 @@ func (n *Node) housekeep() {
 	n.expireMail()
 	n.expirePositions()
 	n.expireBoard()
+	n.expireChat()
 }
 
 // ---- receiving and forwarding ----
@@ -957,6 +963,9 @@ func (n *Node) receive(p *port, rx Rx) {
 	if f.Next != Everyone && f.Next != n.Cfg.Call {
 		return
 	}
+	if f.Type == TChat {
+		n.chatEcho(f)
+	}
 	k := seenKey(f.Src, f.ID)
 	_, dup := n.seen[k]
 	n.seen[k] = now
@@ -1019,6 +1028,10 @@ func (n *Node) receive(p *port, rx Rx) {
 func (n *Node) handle(p *port, f *Frame, snr float64) {
 	if f.Type == TPos {
 		n.onPosition(f) // checks the signature itself, on a copy
+		return
+	}
+	if f.Type == TChat {
+		n.onChat(p, f) // so does this, since a line from a stranger is shown too
 		return
 	}
 	if !n.proven(f) {

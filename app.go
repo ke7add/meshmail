@@ -46,6 +46,7 @@ type Settings struct {
 	More       []radio.Config   `json:"moreRadios,omitempty"` // and any others
 	APRS       aprsSettings     `json:"aprs"`
 	Board      core.BoardConfig `json:"board"` // the bulletin board, if this station is a cloud
+	Chat       core.ChatConfig  `json:"chat"`  // live chat
 }
 
 type practiceStation struct {
@@ -81,11 +82,14 @@ type App struct {
 	tune  tuneView // the last transmit level test
 	maps  *maps.Store
 	gps   *gps.Receiver // nil unless the owner has chosen one
-	old   []string      // earlier callsigns with mail on this computer
+	// chatting is whether the owner is in the live chat. It is not kept: after
+	// a start they come in again themselves.
+	chatting bool
+	old      []string // earlier callsigns with mail on this computer
 }
 
 func OpenApp(dir string) (*App, error) {
-	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}, APRS: aprsDefaults, Board: core.DefaultBoard()}}
+	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}, APRS: aprsDefaults, Board: core.DefaultBoard(), Chat: core.ChatConfig{Hops: core.ChatHops}}}
 	for _, s := range sim.Practice {
 		a.set.Off[s.Call] = s.Off
 	}
@@ -226,6 +230,7 @@ func (a *App) start() error {
 	}
 	a.sharePosition(e.node)
 	boardErr := e.node.SetBoard(s.Board)
+	a.startChat(e.node)
 	go e.loop.Run()
 	a.eng, a.err = e, ""
 	if boardErr != nil {
@@ -274,6 +279,7 @@ func (e *engine) powerOn(p *practiceStation, seed int64) {
 	}
 	p.node.Start()
 	e.practiceBoard(p)
+	e.practiceChat(p)
 }
 
 // answer makes the practice friend reply to real people, never to itself or
@@ -475,6 +481,11 @@ func (a *App) Change(b []byte) error {
 			return err
 		}
 	}
+	if next.Chat != old.Chat {
+		if err := next.Chat.Check(); err != nil {
+			return err
+		}
+	}
 	if next.Role != old.Role && next.Hold == old.Hold {
 		next.Hold = next.Role != 0 // repeaters hold mail unless told not to
 	}
@@ -530,6 +541,7 @@ func (a *App) Change(b []byte) error {
 				return err
 			}
 		}
+		e.node.SetChat(next.Chat)
 		e.node.SetHopLimit(next.HopLimit)
 		if e.air != nil {
 			e.air.Loss = next.Loss
@@ -677,6 +689,7 @@ type State struct {
 	APRS     aprsView               `json:"aprs"`
 	Map      mapView                `json:"map"`
 	Boards   *core.BoardsView       `json:"boards"`
+	Chat     *core.ChatView         `json:"chat"`
 	Boxes    []string               `json:"boxes"` // earlier callsigns with mail here
 }
 
@@ -724,6 +737,9 @@ func (a *App) State(view string) *State {
 		s.Map = a.here(s.Lat, s.Lon)
 		b := e.node.Boards()
 		s.Boards = &b
+		e.node.ChatLook() // the screens ask once a second while one is open
+		c := e.node.Chat()
+		s.Chat = &c
 		if err := e.node.Store.Err; err != nil {
 			s.Error = "Messages cannot be saved on this computer: " + err.Error()
 		}

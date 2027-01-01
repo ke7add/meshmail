@@ -54,6 +54,9 @@ crosses your network unencrypted, so use this only on a network you trust.
 3. Switch off QB2MID, the middle mountain top, and write to QK7PAL again.
    After a delay the backbone finds the way round through QB4STH.
 
+4. Open Chat, join, and say hello. QK7ANN, a made-up station near the west
+   valley, answers, and you see under your line who got it.
+
 Under Practice region you can run time up to 20 times faster.
 
 ## A real radio
@@ -413,6 +416,41 @@ another station read bulletins one after another took about 4 seconds longer on
 average. Clouds up to 0.3.23 pass questions and bulletins on but cannot keep a
 board.
 
+## Chat
+
+On the Chat screen everyone in reach types to everyone at once, like a net or
+a round table. A Technician with one VHF radio can take part. It is live: a
+line is up to 200 characters, and nobody keeps it for a station that is off.
+For that, write a message. **It has been tried only in software so far, not
+yet on the air.**
+
+**How far.** Your own transmission and one cloud, unless you choose otherwise
+(1 to 4 hops). Every cloud sends the line again, at most 12 frames a minute for
+one station. Clouds up to 0.3.25 do not pass chat on, and stations up to 0.3.25
+do not show it.
+
+**Who got it.** Under your own line you see which cloud passed it on and which
+stations say they got it. With up to three others in the chat each says so by
+itself, and a line that somebody missed is sent once more. In a larger company
+that would fill the channel, so a station says it only along with its own next
+line. A station says it only while it is in the chat and a screen has been open
+in the last ten minutes. You can read along without joining, and then yours
+sends nothing.
+
+**Mail goes first.** A line waits up to 8 seconds for mail to stop moving, then
+goes in between the pieces as a short message does. One still waiting after two
+minutes is not sent, and the screen says so. Transmit has to be on: a line
+typed with it off is refused, not kept.
+
+**HF.** A line takes about 4 to 7 seconds on HF. A station that also has another
+radio keeps chat off HF until "Chat on HF too" is ticked, and so does a cloud
+with what it passes on. What a cloud hears on HF it does pass on to VHF. A
+station with HF alone uses it.
+
+Lines are signed, never encrypted, and anyone can read them. One from a station
+whose key is not known yet is shown and marked. The last 200 lines are in
+`chat.json` in the station's folder until you clear them.
+
 ## Two computers
 
 On the first, open Radio and setup and tick "Let other computers join". On
@@ -488,6 +526,7 @@ lost, everyone has to install the next version by hand.
 - `core/` mesh frames, links, routing, mail. The `Modem` interface in
   `frame.go` is the slot for a real modem.
 - `core/board.go`, `board.go` the bulletin board.
+- `core/chat.go`, `chat.go`, `web/chat.js` live chat.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
 - `aprs/`, `aprs.go` the one-way gateway to APRS-IS.

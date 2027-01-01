@@ -38,6 +38,7 @@ type txItem struct {
 	f         *Frame
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
+	timed     bool // it starts at a time that was picked to follow the others
 	tries     int
 	probe     bool // a link test: sent once, and no blame if it is not answered
 	trial     bool // a link test whose reading is not how the link is
@@ -453,7 +454,7 @@ func (p *port) kick() {
 		} else {
 			gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
 		}
-	case t.quick && t.tries == 0:
+	case (t.quick || t.timed) && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
 		// Leave room for someone else's acknowledgement, then take a random
