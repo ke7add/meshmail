@@ -75,6 +75,10 @@ type port struct {
 	lost     int // frames in a row that went unanswered
 	lostAt   time.Time
 	lastAir  time.Time // when a frame was last heard or sent
+	idAt     time.Time // when the callsign was last sent in Morse
+	idWait   bool      // it is to be sent when the channel is free
+	idSince  time.Time // and has been since then
+	idTm     *Timer    // for what was sent since the last time
 }
 
 // Timed is an extra a real modem offers: how long its own frames take, and
@@ -575,6 +579,7 @@ func (p *port) transmit(t *txItem) {
 		p.trace("sent", t.f, len(data))
 		p.sending = false
 		p.lastAir = n.L.Now()
+		p.sentOne()
 		if unicast && !t.f.NoAck {
 			p.waiting = t
 			d := 100*time.Millisecond + p.air(HeaderSize+4, false) + 300*time.Millisecond + p.slack()
