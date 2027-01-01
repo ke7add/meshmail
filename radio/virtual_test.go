@@ -128,6 +128,7 @@ func TestVirtual(t *testing.T) {
 
 type tally struct {
 	lines, missed, again, told int
+	half                       float64 // seconds until everyone had the middle line
 	row                        string
 }
 
@@ -370,7 +371,7 @@ func (s talk) run(t *testing.T, seeds int) tally {
 	}
 	t.Logf("%-70s %3d lines, %2d missed someone; all had it after %.1f s, 90%% %.1f, worst %.1f; sent once %d, twice %d, more %d; writer told of all %d, after %.1f; %d of %d frames hit; mail %d/%d; refused %d",
 		s.name(), lines, missed, q(came, 50), q(came, 90), q(came, 100), sends[0], sends[1], sends[2], toldAll, q(knew, 50), met, frames, mailIn, mailOut, refused)
-	return tally{lines, missed, lines - sends[0], toldAll, fmt.Sprintf("%q,%d,%d,%.1f,%.1f,%d,%d,%d,%d,%.1f,%d,%d,%d,%d,%d\n", s.name(), lines, missed, q(came, 50), q(came, 90), sends[0], sends[1], sends[2], toldAll, q(knew, 50), met, frames, mailOut, mailIn, refused)}
+	return tally{lines, missed, lines - sends[0], toldAll, q(came, 50), fmt.Sprintf("%q,%d,%d,%.1f,%.1f,%d,%d,%d,%d,%.1f,%d,%d,%d,%d,%d\n", s.name(), lines, missed, q(came, 50), q(came, 90), sends[0], sends[1], sends[2], toldAll, q(knew, 50), met, frames, mailOut, mailIn, refused)}
 }
 
 func (s talk) absent(i int) bool { return s.quiet && strings.Contains(s.calls[i], "-") }

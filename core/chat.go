@@ -353,7 +353,11 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 	got, hops, _ := n.chatOwing(chatListed)
 	if n.netPort() != nil {
 		got[0]++
-		got = binary.BigEndian.AppendUint32(append(got, n.Cfg.Call[:]...), n.netSelf(false))
+		self := n.netSelf(false)
+		if again {
+			self |= selfOnce
+		}
+		got = binary.BigEndian.AppendUint32(append(got, n.Cfg.Call[:]...), self)
 	}
 	c.owed = map[chatRef]chatOwed{} // they go along with this line
 	c.owedTm.Stop()
@@ -512,7 +516,7 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 			c.noRelay++
 		}
 	}
-	if len(n.chatOthers()) >= 2 && n.netAble() && l.tries < 4 && !n.netSpares() && n.netPort().lastMail.Before(l.wrote.Add(-40*time.Second)) {
+	if len(n.chatOthers()) >= 2 && n.netAble() && l.tries < 4 && n.netPort().lastMail.Before(l.wrote.Add(-40*time.Second)) {
 		n.chatTransmit(l, true) // whoever leads would have said that it has the line
 		return
 	}

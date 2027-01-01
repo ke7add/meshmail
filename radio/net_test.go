@@ -113,6 +113,22 @@ func TestChatGroup(t *testing.T) {
 	}
 }
 
+// TestChatGroupQuick has people in a group answer each other as they do in a
+// live chat. The middle line must be there in little more than its own time on
+// the air and the modem's: turns, which make people wait, are for when lines meet.
+func TestChatGroupQuick(t *testing.T) {
+	c, a, b, d, e := "QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD", "QK4EEE"
+	for _, calls := range [][]string{{c, a, b}, {c, a, b, d}, {c, a, b, d, e}, {a, b, d, e}} {
+		s := talk{calls: calls, writer: "all", pace: "live", lines: 12, settle: 30 * time.Minute}
+		t.Run(s.name(), func(t *testing.T) {
+			t.Parallel()
+			if n := s.run(t, 20); n.half > 6 || n.missed*100 > 4*n.lines {
+				t.Errorf("the middle line took %.1f s, and %d of %d missed someone", n.half, n.missed, n.lines)
+			}
+		})
+	}
+}
+
 // TestChatGroupOld has one station on a version that does not read a frame of
 // several lines. The chat must be no worse than when
 // all are on that version.

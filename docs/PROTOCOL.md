@@ -112,19 +112,26 @@ after that, anyone may speak. In a pack with no turns and without flag 2, anothe
 pack follows at once.
 
 **Who leads.** A cloud before others, then by callsign, each 4 s after the one
-before. A station leads only when it can hear everyone it chats with, and one
+before; one that led within the last 3 minutes does not wait. A station leads only when it can hear everyone it chats with, and one
 that is not a cloud leads beside its cloud only when that one led before and has
 twice left a line unanswered. It gives the lead up to one that comes before it. After two
 rounds in which nobody at all answered it stops, and begins again 1 to 9 s later.
 
-With up to three others in the chat, no cloud, and everyone hearing everyone,
-nobody leads until a line has had to be sent again, and then for 3 minutes after
-the last time that happened. Ordinary receipts are quicker in such a chat.
+**One at a time.** Turns make people wait, so they are given only when lines meet:
+for 45 s after one had to be sent again, while someone has more to say, or when
+more than one line waits. They are also given when somebody in the chat does not
+hear everyone. Otherwise the leader sends a pack with flag 2, within a second
+of each line, which says that it has it. Anyone may speak after that. A station
+that misses a line named there, or the pack before, says so within about a
+second and the leader sends the line in full. With up to three others in the
+chat the rest give their receipts once nobody has said anything for 9 s, in
+order of callsign, 2.1 s apart.
 
 **Receipts to the leader.** They take the form of the others, a station and four
 bytes. With the leader's call, `0xFF`, the number of its last pack, and two bytes
 for that one and the 15 before, lowest bit for the newest. With the sender's own
-call, `0xFE`, then flags, 1 it has more to say and 2 it hears everyone itself,
+call, `0xFE`, then flags, 1 it has more to say, 2 it hears everyone itself and 4 this line
+has gone before,
 then two bytes for how many others it chats with. Versions before 0.3.28 take
 them for lines they do not know and leave them alone.
 
