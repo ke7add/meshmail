@@ -421,11 +421,11 @@ func (x *xfer) begin() {
 // finish first. With their runs in turn, the far station grew tired of waiting
 // for the one that stood still, and its reminders ran into others' frames.
 func (x *xfer) afterAnother() bool {
-	if x.hi > 0 || len(x.frags) < longPieces {
+	if !x.moved.IsZero() || len(x.frags) < longPieces {
 		return false
 	}
 	for _, y := range x.n.xfers {
-		if y != x && y.target == x.target && !y.over && y.hi > 0 && len(y.frags) >= longPieces && x.n.L.Now().Sub(y.moved) < time.Minute {
+		if y != x && y.target == x.target && !y.over && !y.moved.IsZero() && len(y.frags) >= longPieces && x.n.L.Now().Sub(y.moved) < time.Minute {
 			return true
 		}
 	}
