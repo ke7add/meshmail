@@ -471,6 +471,8 @@ func (p *port) kick() {
 		} else {
 			gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
 		}
+	case t.f.Type == TChat && t.tries == 0 && p.between():
+		gap = p.n.jitter(0, p.n.chatSpread()) // it still has to find a gap
 	case (t.quick || t.timed) && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
@@ -561,6 +563,10 @@ func (p *port) attempt() {
 		p.kick()
 		return
 	}
+	if d := p.n.roomTill.Sub(p.n.L.Now()); d > 0 && t.f.Type == TData && t.f.Src == p.n.Cfg.Call && !t.quick && p.n.burstTo(t.f.Next) {
+		p.tryTm = p.n.after(d+p.n.jitter(10, 100), p.attempt)
+		return
+	}
 	if d := p.chatWaits(t); d > 0 {
 		p.tryTm = p.n.after(d, p.attempt)
 		return
@@ -581,7 +587,7 @@ func (p *port) attempt() {
 		// moment. Looking again at well-spread times keeps them from all
 		// starting together.
 		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
-		if t.prio == prioAck {
+		if t.prio == prioAck || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
 			gap = p.n.jitter(60, 200)
 		} else if t.quick && t.tries == 0 && t.looks < 8 {
 			// The channel was handed to this station, and what it hears is
@@ -758,6 +764,12 @@ func (p *port) transmit(t *txItem) {
 		p.sending = false
 		p.lastAir = n.L.Now()
 		p.runTill = time.Time{}
+		if p.lastAir.Before(n.roomTill) && t.f.Type == TAck {
+			// Others start after this one.
+			if d := p.lastAir.Add(n.jitter(2900, 3100)); d.After(n.roomTill) {
+				n.roomTill = d
+			}
+		}
 		if t.f.NoAck {
 			// The modem may have been handed the piece and not sent it yet.
 			p.runTill = p.lastAir.Add(p.air(len(data), t.wide) + time.Second)

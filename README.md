@@ -565,7 +565,7 @@ clicked on the page once.
 out in the same transmission as its next piece or answer. In simulation with
 strong signals half the lines arrived within about 11 seconds, where they took
 20 to 50 before. A third station speaks in the gaps left for it and waits
-longer, about 16 to 23 seconds. While people are talking, mail goes in shorter
+longer, about 10 to 15 seconds. While people are talking, mail goes in shorter
 runs: one line makes a message of 56,000 characters about 8 seconds slower in
 the same simulation, and a line every 17 seconds makes it about a third slower,
 or half with a third station. When three stations chat and mail keeps going
