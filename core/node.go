@@ -75,6 +75,7 @@ type Neighbor struct {
 	Addr       Addr
 	Role       Role
 	Caps       byte
+	rides      bool // it takes chat in front of an answer: see ride.go
 	Home       Addr
 	HomeSeq    uint32
 	Lat, Lon   float64
@@ -928,7 +929,9 @@ func (n *Node) receive(p *port, rx Rx) {
 		}
 		n.stranger(p, f.Prev)
 	}
+	p.noteRides(f)
 	p.overheard(f)
+	p.notePair(f)
 	if f.Next != Everyone && f.Next != n.Cfg.Call {
 		// Between two other stations. What comes next on the channel is
 		// theirs, and this station cannot tell that a frame has begun until
@@ -952,10 +955,15 @@ func (n *Node) receive(p *port, rx Rx) {
 			// turn. Whoever is waiting takes a turn now, at a well-spread
 			// time; the station that had the channel leaves room for that
 			// (see maxRun).
+			p.gap = now.Add(gapOpen)
 			if t := p.next(); t != nil && p.tryTm != nil && t.prio != prioAck && p.waiting == nil {
 				p.tryTm.Stop()
 				p.tryTm = n.after(n.jitter(100, 1500), p.attempt)
 			}
+		case f.Prev == p.navFrom && f.Next == p.navTo:
+			// The sender has acknowledged a list of missing pieces instead of
+			// following it with one: it too leaves a moment now.
+			p.gap = now.Add(gapOpen)
 		}
 	}
 	if f.Type == TAck {
