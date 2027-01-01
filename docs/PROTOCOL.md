@@ -70,12 +70,12 @@ line feed between them. The `aprs` may become the name of another network later.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
-| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); after 0.3.27 a byte of flags: 1 "takes chat ahead of an answer" | flags 2-128 |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); after 0.3.27 a byte of flags: 1 "takes chat ahead of an answer"; after 0.3.28: 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4) | flags 2 and 4 are spoken for, 16-128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
-| TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left" | 5-255 |
+| TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is and, after 0.3.28, flag 2 "reads in acknowledgements which lines have come"; 4 "I have left" | 5-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |

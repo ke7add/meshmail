@@ -73,6 +73,7 @@ type port struct {
 	tryTm    *Timer
 	hold     time.Time // no long frames before this
 	use      []airUse
+	mailEnd  time.Time // the same, if that answer ended a message
 	lastMail time.Time // mail or an answer to it was last on this channel
 	rxSNR    float64   // signal of the frame now being handled
 	rxSix    bool      // and whether it came in the wide layout
@@ -191,7 +192,8 @@ type Rated interface {
 	// SendStep sends a full-size piece at a step. more says another frame
 	// follows at once, so the transmitter need not be let go in between.
 	SendStep(data []byte, step int, more bool, done func())
-	Quick() int // the largest small frame that has a quick mode of its own
+	Short(step int) int // the largest piece that goes in a frame of half the length at a speed step
+	Quick() int         // the largest small frame that has a quick mode of its own
 }
 
 // Keyed is an extra a real modem offers: how long its transmitter hangs on
@@ -418,6 +420,7 @@ func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
 	b = append(b, p.heardAs(f.Prev)...)
 	b = append(b, ackRides)
+	b = p.n.ackGot(b)
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
 }
@@ -751,7 +754,14 @@ func (p *port) transmit(t *txItem) {
 		}
 	}
 	if r, ok := p.m.(Rated); ok && t.f.Type == TChat && t.f.NoAck {
-		send = func(done func()) { r.SendStep(data, 0, true, done) }
+		step := 0
+		if t.tries == 0 && p.chatQuick() {
+			step = -1
+		}
+		send = func(done func()) { r.SendStep(data, step, true, done) }
+	}
+	if t.f.Type == TChat && !t.f.NoAck && t.tries == 0 && p.between() && p.chatQuick() {
+		send = func(done func()) { p.m.Send(data, true, done) }
 	}
 	if t.wide6 {
 		send = func(done func()) { p.m.(Wide6er).Send6(data, t.six, done) }
@@ -1046,6 +1056,9 @@ func (p *port) used(d time.Duration) {
 func (p *port) sawMail(f *Frame) {
 	if f.Type == TData || f.Type == TStatus || f.Type == TProbe {
 		p.lastMail = p.n.L.Now()
+		if p.mailEnd = (time.Time{}); f.Type == TStatus && len(f.Payload) > 8 && f.Payload[8] != stPartial {
+			p.mailEnd = p.lastMail
+		}
 	}
 }
 

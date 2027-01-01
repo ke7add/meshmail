@@ -257,6 +257,8 @@ type xfer struct {
 	// when each piece of this cut last went out in a run
 	sent map[int]time.Time
 
+	short bool        // cut into short pieces, for a chat
+	left  bool        // others have just had their moment: the next piece goes at once
 	gave  time.Time   // when others last had a moment to send
 	ask   bool        // the next piece goes alone, to hear what has arrived
 	cuts  map[int]int // the piece sizes used so far, by the number of pieces
@@ -368,7 +370,13 @@ func (x *xfer) begin() {
 				})
 				return
 			}
-			if f := n.frameFor(p, nh); f > n.long() {
+			f := n.frameFor(p, nh)
+			if x.short = n.shortCut(p, nh); x.short {
+				if g := n.cutFor(p, nh, true); len(b)/(g-HeaderSize-dataHeader) < maxPieces-1 {
+					f = g
+				}
+			}
+			if f > n.long() {
 				x.big, x.wasBig, x.cut = true, true, f
 				size = f - HeaderSize - dataHeader
 			}
@@ -462,6 +470,10 @@ func (x *xfer) next() {
 		x.begin() // also when it now goes through a cloud, in pieces any link takes
 		return
 	}
+	if hop0 && nh0 == x.target && x.big && !x.ran && len(x.todo) > 1 && x.short != x.n.shortCut(p0, nh0) {
+		x.begin() // a chat has begun or ended
+		return
+	}
 	i := x.todo[0]
 	x.hi = max(x.hi, i+1)
 	x.moved = x.n.L.Now()
@@ -489,7 +501,8 @@ func (x *xfer) next() {
 	if x.ask {
 		more, x.ask, x.runAir = false, false, 0
 	}
-	follows := x.ran
+	follows := x.ran || x.left
+	x.left = false
 	x.ran = more
 	round := x.round
 	ok := x.n.routeRun(TData, target, b, more, follows, func(ok bool) {
@@ -501,7 +514,7 @@ func (x *xfer) next() {
 		}
 		x.sent[i] = x.n.L.Now()
 		if !ok {
-			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.frameFor(p, nh) != x.cut {
+			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.cutFor(p, nh, x.short) != x.cut && x.n.frameFor(p, nh) != x.cut {
 				// The fast pieces did not get through, and the link has
 				// stepped down. Cut it again, smaller.
 				x.begin()
@@ -531,10 +544,11 @@ func (x *xfer) next() {
 					x.timer.Stop()
 					// Longer than the latest moment a waiting station starts
 					// (see receive), plus the time it takes to hear that it has.
-					wait := x.n.jitter(2800, 3000)
+					wait, quick := x.n.jitter(2800, 3000), x.n.chatting()
 					x.n.leaveRoom(target, wait)
 					x.timer = x.n.after(wait, func() {
 						if !x.over && x.target == target {
+							x.left = quick
 							x.next()
 						}
 					})

@@ -62,6 +62,9 @@ func (k *trioLink) Send(data []byte, wide bool, done func()) {
 
 func (k *trioLink) SendStep(data []byte, step int, more bool, done func()) {
 	m, ok := stepMode(len(data), step)
+	if step < 0 && len(data) <= modeFastS.room {
+		m, ok = pick(len(data), true), true
+	}
 	if !ok {
 		m = pick(len(data), step >= fastStep)
 	}

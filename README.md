@@ -561,15 +561,19 @@ in a red square on the left, chat in a round teal one on the right. Each sound
 can be switched off in Setup, Station. A browser plays no sound until you have
 clicked on the page once.
 
-**While mail is moving.** A line written at either end of a long message goes
-out in the same transmission as its next piece or answer. In simulation with
-strong signals half the lines arrived within about 11 seconds, where they took
-20 to 50 before. A third station speaks in the gaps left for it and waits
-longer, about 10 to 15 seconds. While people are talking, mail goes in shorter
-runs: one line makes a message of 56,000 characters about 8 seconds slower in
-the same simulation, and a line every 17 seconds makes it about a third slower,
-or half with a third station. When three stations chat and mail keeps going
-both ways at once, about 7% less mail gets through. Both ends need this version.
+**While mail is moving.** Chat goes first. A line written at either end of a
+long message goes out in the same transmission as its next piece or answer, and
+a third station speaks in the gaps left for it. For three minutes after a line,
+long mail goes in short pieces, one at a time, so that the next moment for a
+line is never far off. In simulation with strong signals half the lines arrived
+within about 6 seconds and nine in ten within about 11, or 15 with one frame in
+seven spoiled. The first line of a talk can wait longer, for the run of mail
+that is on the air.
+
+Mail pays for that while people are talking: a message of 56,000 characters took
+about 1.8 times as long in the same simulation, or a little over twice as long
+with a third station. Without chat it is as fast as before. Every station needs
+this version for the full gain.
 
 If only one other station has been heard in the last quarter of an hour, a
 cloud does not send that station's lines again while they come along with its
