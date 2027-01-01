@@ -9,7 +9,7 @@ function h(tag, props, ...kids) {
     else if (k === "value" || k === "checked") e[k] = v;
     else e.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of kids.flat(3)) if (c != null && c !== false) e.append(c);
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c);
   return e;
 }
 const SVG = "http://www.w3.org/2000/svg";
