@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.25
+# SkyHop73 0.3.26
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.25_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.25_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.26_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.26_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -179,6 +179,12 @@ From 0.3.25:
   "Several radios" and "HF" below.
 - A radio can be keyed by command over its USB cable, so an FTDX3000 or an
   IC-7300 needs no interface beside it.
+
+From 0.3.26:
+
+- Live keyboard chat with everyone in reach: see "Chat" below.
+- Fewer screens in the menu, and every setting in one place, under Setup.
+- The transmit level test shows again. 0.3.25 put stray text in its place.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.

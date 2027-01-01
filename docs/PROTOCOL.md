@@ -15,7 +15,7 @@ follows", so a type must be below 64.
 | 1-11 | THello to TProbe | see `core/frame.go` | released |
 | 12 | TPos | position report, always signed | positions and iGate, from 0.3.23 |
 | 13 | TBoard | questions to a bulletin board, and its short answers | bulletin board, from 0.3.24 |
-| 14 | TChat | live chat to everyone, always signed, passed on by clouds | keyboard chat, planned for 0.3.26 |
+| 14 | TChat | live chat to everyone, always signed, passed on by clouds | keyboard chat, from 0.3.26 |
 | 15-63 | - | | free |
 
 A new type that is not urgent must wait while mail is moving (`mailMoving`
