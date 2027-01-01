@@ -173,3 +173,20 @@ func TestPositionWaitsForMail(t *testing.T) {
 		t.Errorf("%d of %d reports went out in the middle of a message", inside, reports)
 	}
 }
+
+// A report is not answered, so the first goes out twice, some minutes apart:
+// on the air on 31 December 2026 one met a call and the place was not known
+// for half an hour.
+func TestFirstPositionTwice(t *testing.T) {
+	frames := map[string]int{}
+	b, _ := chain(t, 1, frames)
+	b.n["QK1AAA"].SharePosition(share(2))
+	b.run(2 * time.Minute)
+	one := frames["QK1AAA"]
+	b.run(6 * time.Minute)
+	two := frames["QK1AAA"]
+	b.run(20 * time.Minute)
+	if last := frames["QK1AAA"]; one != 1 || two != 2 || last != 2 {
+		t.Errorf("%d reports after 2 minutes, %d after 8, %d after 28; wanted 1, 2, 2", one, two, last)
+	}
+}

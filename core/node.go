@@ -205,6 +205,7 @@ type Node struct {
 	posDue   time.Time // when our next report may go
 	posNote  time.Time // when our own place is next noted here
 	posSent  time.Time
+	posFirst bool // the first report since sharing began has not gone out
 	pos      map[Addr]*heardPos
 
 	Sent, Relayed int
