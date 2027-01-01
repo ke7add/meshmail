@@ -688,7 +688,7 @@ show.updates = {
       u.ready ? h("details", {}, h("summary", {}, "Where updates come from"), h("p", {}, "Change this only if the project moves. A GitHub project address works too."),
         h("div", { class: "row" }, addr, btn("Save address", () => setAddr(addr.value), { disabled: !idle }), u.own ? btn("Use the built-in address", () => setAddr(""), { disabled: !idle }) : null)) : null,
       u.ready ? h("div", { class: "stack" }, h("h2", {}, "From a file"), h("p", {}, "For a computer with no internet. Pick an update file from a USB stick."), h("div", {}, file)) : null,
-      !idle ? h("p", { role: "status" }, u.busy || "Working", "…") : null, u.error && !problem ? h("p", { class: "err" }, u.error) : null,
+      !idle ? h("p", { role: "status" }, u.busy || "Working", u.size ? ": " + (u.got / 1e6).toFixed(1) + " of " + (u.size / 1e6).toFixed(1) + " MB" : "", "…") : null, u.error && !problem ? h("p", { class: "err" }, u.error) : null,
       u.ready ? h("p", { class: "note" }, "Only updates signed with the release keys are accepted. A new version must pass a self-check, or the old one comes back. Your mail is kept separately.") : null].filter(Boolean));
   }
 };

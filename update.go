@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"cmp"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,8 @@ type UpdateView struct {
 	Ready  bool   `json:"ready"`  // release keys are built in
 	Online bool   `json:"online"` // there is an address to check
 	Busy   string `json:"busy"`
+	Got    int64  `json:"got"`   // of a download under way, in bytes
+	Size   int64  `json:"size"`  // 0 when there is none
 	Found  string `json:"found"` // a newer version to offer
 	Notes  string `json:"notes"`
 	Note   string `json:"note"`
@@ -59,7 +62,7 @@ type UpdateView struct {
 func NewUpdater(data string, restart func()) *Updater {
 	t, err := release.ParseTrust(releaseKeys)
 	u := &Updater{data: data, trust: t, system: runtime.GOOS + "-" + runtime.GOARCH, restart: restart,
-		client: &http.Client{Timeout: 10 * time.Minute, CheckRedirect: httpsOnly}}
+		client: &http.Client{CheckRedirect: httpsOnly}}
 	u.view.Ready = t.Ready()
 	u.SetURL("")
 	if err != nil {
@@ -200,10 +203,10 @@ func (u *Updater) begin(what string) (func(error) error, error) {
 	if !u.busy.TryLock() {
 		return nil, errors.New("An update is already in progress.")
 	}
-	u.change(func(v *UpdateView) { v.Busy, v.Error = what, "" })
+	u.change(func(v *UpdateView) { v.Busy, v.Error, v.Got, v.Size = what, "", 0, 0 })
 	return func(err error) error {
 		u.change(func(v *UpdateView) {
-			v.Busy = ""
+			v.Busy, v.Got, v.Size = "", 0, 0
 			if err != nil {
 				v.Error = err.Error()
 			}
@@ -227,10 +230,30 @@ func (n noFile) Error() string { return "The release site has no file named " + 
 // get reads a plain file from an ordinary website folder. It says who is
 // asking, because many sites turn away programs that do not, and it asks for a
 // fresh copy, because many sites keep old ones.
-func (u *Updater) get(base, name string) (io.ReadCloser, error) {
-	q, err := http.NewRequest("GET", base+name, nil)
+func (u *Updater) get(base, name string) (io.ReadCloser, error) { return u.getFrom(base, name, 0) }
+
+type unreachable struct{}
+
+func (unreachable) Error() string {
+	return "The release site could not be reached. Check the internet connection."
+}
+
+// getFrom does the same, and leaves out the first bytes, which came before.
+func (u *Updater) getFrom(base, name string, at int64) (body io.ReadCloser, err error) {
+	ctx, stop := context.WithCancel(context.Background())
+	quiet := time.AfterFunc(stillFor, stop)
+	defer func() {
+		if body == nil {
+			quiet.Stop()
+			stop()
+		}
+	}()
+	q, err := http.NewRequestWithContext(ctx, "GET", base+name, nil)
 	if err != nil {
 		return nil, errors.New("The release address is wrong.")
+	}
+	if at > 0 {
+		q.Header.Set("Range", fmt.Sprintf("bytes=%d-", at))
 	}
 	q.Header.Set("User-Agent", "Meshmail/"+version)
 	q.Header.Set("Cache-Control", "no-cache")
@@ -239,11 +262,15 @@ func (u *Updater) get(base, name string) (io.ReadCloser, error) {
 	}
 	r, err := u.client.Do(q)
 	if err != nil {
-		return nil, errors.New("The release site could not be reached. Check the internet connection.")
+		return nil, unreachable{}
 	}
 	if r.Header.Get("Cf-Mitigated") != "" {
 		r.Body.Close()
 		return nil, errors.New("The release site wants proof of a person at a browser, which SkyHop73 cannot give. The site's owner has to allow these downloads, or keep them somewhere else. You can still install from a file.")
+	}
+	if (r.StatusCode >= 500 || r.StatusCode == 429) && at > 0 {
+		r.Body.Close()
+		return nil, unreachable{} // a passing fault in the middle of a download
 	}
 	if r.StatusCode == 401 || r.StatusCode == 403 || r.StatusCode == 429 {
 		r.Body.Close()
@@ -253,11 +280,24 @@ func (u *Updater) get(base, name string) (io.ReadCloser, error) {
 		r.Body.Close()
 		return nil, noFile(name)
 	}
-	if r.StatusCode != 200 {
+	if r.StatusCode != 200 && !(at > 0 && r.StatusCode == 206) {
 		r.Body.Close()
 		return nil, fmt.Errorf("The release site answered with error %d.", r.StatusCode)
 	}
-	return r.Body, nil
+	b := &watched{r.Body, quiet, stop}
+	skip := at // some sites send the whole file again
+	if r.StatusCode == 206 {
+		skip = 0
+		if !strings.HasPrefix(r.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", at)) {
+			b.Close()
+			return nil, errors.New("The release site sent the wrong part of the file. Try again, or install from a file.")
+		}
+	}
+	if _, err := io.CopyN(io.Discard, b, skip); err != nil {
+		b.Close()
+		return nil, unreachable{}
+	}
+	return b, nil
 }
 
 // Check reads the signed list from the release site.
@@ -379,7 +419,7 @@ func (u *Updater) fetch(back bool) error {
 			if err != nil {
 				return err
 			}
-			r, err := u.get(base, f.Name)
+			body, err := u.get(base, f.Name)
 			if errors.As(err, new(noFile)) {
 				if !last {
 					continue // a release may have come out since the list was read
@@ -389,6 +429,7 @@ func (u *Updater) fetch(back bool) error {
 			if err != nil {
 				return err
 			}
+			r := &download{u: u, base: base, name: f.Name, size: f.Size, body: body}
 			defer r.Close()
 			return u.install(l, f, r)
 		}
