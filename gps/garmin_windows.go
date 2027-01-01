@@ -2,6 +2,7 @@ package gps
 
 import (
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"syscall"
@@ -334,3 +335,51 @@ func (p *winusbPipes) Write(b []byte) error            { _, err := p.move(procWi
 func (p *winusbPipes) Interrupt(b []byte) (int, error) { return p.move(procWinUsbRead, p.interrupt, b) }
 func (p *winusbPipes) Bulk(b []byte) (int, error)      { return p.move(procWinUsbRead, p.in, b) }
 func (p *winusbPipes) Close()                          { procWinUsbFree.Call(p.u); syscall.CloseHandle(p.h) }
+
+var (
+	procLocate = cfgmgr.NewProc("CM_Locate_DevNodeW")
+	procStatus = cfgmgr.NewProc("CM_Get_DevNode_Status")
+)
+
+// GarminReport says in a few lines what Windows makes of the receivers plugged
+// in, for finding out why one does not work. It opens nothing.
+func GarminReport() []string {
+	found := garmins()
+	if len(found) == 0 {
+		return []string{"No Garmin USB GPS is plugged in."}
+	}
+	var out []string
+	for _, d := range found {
+		out = append(out, "Garmin USB GPS: "+d)
+		driver := ""
+		if k, ok := openKey(syscall.HKEY_LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Enum\`+d); ok {
+			driver = keyText(k, "Service")
+			syscall.RegCloseKey(k)
+		}
+		if driver == "" {
+			driver = "none"
+		}
+		out = append(out, "Driver: "+driver)
+		p, _ := syscall.UTF16PtrFromString(d)
+		var node, status, problem uint32
+		if r, _, _ := procLocate.Call(uintptr(unsafe.Pointer(&node)), uintptr(unsafe.Pointer(p)), 0); r == 0 {
+			if r, _, _ := procStatus.Call(uintptr(unsafe.Pointer(&status)), uintptr(unsafe.Pointer(&problem)), uintptr(node), 0); r == 0 {
+				switch problem {
+				case 0:
+					out = append(out, "Windows reports no problem with it.")
+				case 28:
+					out = append(out, "Problem code 28: no driver is installed.")
+				default:
+					out = append(out, fmt.Sprintf("Problem code %d, as Device Manager shows it.", problem))
+				}
+			}
+		}
+		ways := len(devicePaths(garminGUID, d))
+		other := 0
+		for _, g := range append(interfaceGUIDs(d), winusbGUID) {
+			other += len(devicePaths(g, d))
+		}
+		out = append(out, fmt.Sprintf("Ways to open it: %d through Garmin's driver, %d through WinUSB.", ways, other))
+	}
+	return out
+}

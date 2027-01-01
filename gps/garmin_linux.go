@@ -49,3 +49,14 @@ func (r *Receiver) garminUSB() error {
 }
 
 func (t *tty) Write(b []byte) (int, error) { return syscall.Write(t.fd, b) }
+
+// GarminReport says what Linux makes of a receiver that is plugged in.
+func GarminReport() []string {
+	if !hasGarmin() {
+		return []string{"No Garmin USB GPS is plugged in."}
+	}
+	if p := garminTTY(); p != "" {
+		return []string{"Garmin USB GPS on " + p}
+	}
+	return []string{"Garmin USB GPS, without its module garmin_gps"}
+}

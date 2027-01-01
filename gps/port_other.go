@@ -18,3 +18,6 @@ func SamePort(a, b string) bool { return a != "" && a == b }
 
 func hasGarmin() bool                { return false }
 func (r *Receiver) garminUSB() error { return errOther }
+
+// GarminReport says what the system makes of a receiver that is plugged in.
+func GarminReport() []string { return nil }
