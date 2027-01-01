@@ -47,6 +47,7 @@ type Settings struct {
 	APRS       aprsSettings     `json:"aprs"`
 	Board      core.BoardConfig `json:"board"` // the bulletin board, if this station is a cloud
 	Chat       core.ChatConfig  `json:"chat"`  // live chat
+	Guide      bool             `json:"guide"` // the first setup is still going on, so the dashboard shows what is next
 }
 
 type practiceStation struct {
@@ -474,6 +475,9 @@ func (a *App) Change(b []byte) error {
 		if err := gps.CheckChoice(next.APRS.GPS, next.keyPorts()...); err != nil {
 			return err
 		}
+	}
+	if old.Call == "" || old.Mode != "radio" && next.Mode == "radio" && old.Radio.Kind == "" {
+		next.Guide = true // new here, or new to a real radio
 	}
 	next.Testing = old.Testing // only SetTesting changes it, and tells the updater
 	if next.Board != old.Board {

@@ -123,3 +123,28 @@ func TestBadSettings(t *testing.T) {
 		t.Error(fmt.Sprint(string(b)))
 	}
 }
+
+// The guide shows by itself for someone new, here or to a real radio, and not
+// for a station that was set up before there was one.
+func TestGuide(t *testing.T) {
+	a := newApp(t, t.TempDir(), "")
+	if a.State("").Settings.Guide {
+		t.Error("before there is a callsign")
+	}
+	try := func(set string, want bool) {
+		t.Helper()
+		if err := a.Change([]byte(set)); err != nil {
+			t.Fatal(err)
+		}
+		if s := a.State("").Settings; s.Guide != want || s.Mode == "radio" && !s.TxOff {
+			t.Errorf("after %s: guide %v, transmit off %v", set, s.Guide, s.TxOff)
+		}
+	}
+	try(`{"call":"W7AAA"}`, true)
+	try(`{"guide":false}`, false)
+	try(`{"mode":"radio","radio":{"kind":"kiss","addr":"127.0.0.1:1"}}`, true)
+	try(`{"guide":false}`, false)
+	try(`{"radio":{"kind":"kiss","addr":"127.0.0.1:1","ptt":"none"}}`, false)
+	try(`{"mode":"practice"}`, false)
+	try(`{"mode":"radio"}`, false)
+}

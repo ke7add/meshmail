@@ -192,6 +192,7 @@ func (a *App) routes() http.Handler {
 	page("/app.js", "app.js", "text/javascript; charset=utf-8")
 	page("/dashboard.js", "dashboard.js", "text/javascript; charset=utf-8")
 	page("/chat.js", "chat.js", "text/javascript; charset=utf-8")
+	page("/guide.js", "guide.js", "text/javascript; charset=utf-8")
 	page("/style.css", "style.css", "text/css; charset=utf-8")
 	page("/logo.svg", "logo.svg", "image/svg+xml")
 	icon, err := web.ReadFile("web/favicon.svg")

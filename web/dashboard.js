@@ -244,7 +244,8 @@ function buildDash() {
   D.send = h("button", { type: "submit", class: "b main" }, "Send");
   D.form = h("form", { class: "stack tight", onsubmit: e => { e.preventDefault(); dashSend(); } }, h("label", { class: "f" }, D.label, D.text), h("div", { class: "row between nowrap" }, D.count, D.send), D.err);
   D.list = h("div", { class: "people" });
-  D.el = [h("h1", {}, "Dashboard"), D.stats,
+  D.guide = h("div", {});
+  D.el = [h("h1", {}, "Dashboard"), D.guide, D.stats,
     h("div", { class: "cols dash" },
       h("section", { class: "wide stack tight", "aria-label": "Local map" }, h("div", { class: "row tight" }, h("h2", {}, "Local map"), D.filters), D.map.el, D.legend, D.area, D.more),
       h("section", { class: "stack tight talk", "aria-label": "Short messages" }, h("h2", {}, "Short messages"), D.chips, D.who, D.thread, D.form)),
@@ -253,6 +254,10 @@ function buildDash() {
 }
 
 function drawStats(ps) {
+  const todo = S.settings.guide ? guideSteps() : [], next = todo.find(x => !x.done);
+  set(D.guide, [todo.length, todo.filter(x => x.done).length, next && next.title], () => todo.length ? h("div", { class: "box row between" },
+    h("span", {}, h("strong", {}, next ? "Next: " + next.title : "You are all set up"), h("span", { class: "more" }, todo.filter(x => x.done).length + " of " + todo.length + " steps done")),
+    h("div", { class: "row tight" }, next ? btn("Go on", () => { gopen = null; go("guide"); }, { main: true }) : null, btn(next ? "Hide the guide" : "Close", () => change({ guide: false })))) : null);
   const c = S.settings, real = c.mode === "radio", rs = S.radios || [], a = c.aprs, g = (S.aprs && S.aprs.gate) || {}, home = S.me.home, hn = home && ps.find(p => p.call === home);
   const one = ps.filter(p => p.hops === 1).length, two = ps.length - one, unread = S.mail.inbox.filter(m => !m.read).length;
   const waiting = S.mail.sent.filter(m => ["waiting", "sending", "held"].includes(m.status)).length, use = "Channel " + Math.round(S.me.load * 100) + "% in use";

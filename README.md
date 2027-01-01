@@ -46,6 +46,17 @@ open the screens from another computer, set an address and a password in
 `/etc/default/meshmail`, then `sudo systemctl restart meshmail`. The password
 crosses your network unencrypted, so use this only on a network you trust.
 
+## First start
+
+SkyHop73 asks for your callsign and whether to start on the practice channel
+or with your radio. Then **Setup, Guide** shows what to do next, one step at a
+time, and the Dashboard shows the next step until you are through or hide it.
+On the practice channel the steps are to find a cloud, send a message, chat,
+and see mail wait for someone. With a radio they are the sound card, the
+keying, listening, turning transmit on, the transmit level test and a first
+hello. The guide never turns transmit on. That step is yours, after a short
+list of things to check, such as what your licence covers.
+
 ## Try this
 
 1. Write to QK7PAL, a made-up station six hops away. It answers.
@@ -67,6 +78,8 @@ first try with 0.3.24.
 You need an FM radio, a sound card interface between radio and computer, and
 a way to key the radio (most interfaces, such as the Masters Communications
 DRA, key through the sound chip).
+
+Setup, Guide leads you through this. By hand:
 
 1. Close any other program that uses the interface, such as VARA FM.
 2. In Setup, Station, set "Connect to" to "A real radio, through a modem"
@@ -543,6 +556,7 @@ lost, everyone has to install the next version by hand.
   `frame.go` is the slot for a real modem.
 - `core/board.go`, `board.go` the bulletin board.
 - `core/chat.go`, `chat.go`, `web/chat.js` live chat.
+- `web/guide.js` the first screen and the guided setup.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
 - `aprs/`, `aprs.go` the one-way gateway to APRS-IS.
