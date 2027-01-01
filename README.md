@@ -192,6 +192,17 @@ carries that reading, so the Stations screen shows how well each station
 hears you as well as how well you hear it. On Windows 11, turn off "Audio
 enhancements" for the interface's input, or modem73 hears nothing.
 
+Every frame carries your callsign as data. If you would like people listening
+by ear to know who you are too, tick "Send your callsign in Morse too" on the
+Radio page. It is off unless you do. The station then sends the callsign,
+without its station number, at 19 words a minute, within about ten minutes of
+anything it has sent and never twice within nine. It waits until no mail is
+moving and the channel has been quiet for some seconds, takes about 4 seconds,
+and works with every way of keying the radio. With VOX a quieter, higher tone
+fills the gaps so that the radio stays keyed. While it is being sent your
+station hears nothing, and other stations may not notice it and send over it.
+It needs the built-in modem. Tested in software only, not yet on the air.
+
 "Another modem you start yourself" connects to any modem with KISS over TCP,
 such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
 set in that modem. Every station on a channel must use the same modem.

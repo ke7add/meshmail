@@ -26,6 +26,7 @@ type pairAir struct {
 	ends  [2]*airLink
 	lose  func(from int, f *core.Frame, size int) bool // a frame the far end is not to get
 	log   []airFrame
+	ids   []airFrame // callsigns in Morse
 }
 
 // airFrame is one transmission.

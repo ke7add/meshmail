@@ -43,6 +43,7 @@ type Config struct {
 	Wide6   bool   `json:"wide6"`   // this radio's connection passes audio up to 6.3 kHz, so the wide layout may be used
 	Center  int    `json:"center"`  // Hz, the middle of the 2.4 kHz signal; 0 means the usual 2400 (1500 before 0.3.17). Every station must agree
 	Sense   bool   `json:"sense"`   // hold off while the receiver's audio shows anything on the channel
+	CWID    bool   `json:"cwId"`    // send the callsign in Morse about every 10 minutes while the station transmits
 	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 20
 
 	Call  string `json:"-"` // the station's callsign, which modem73 puts in every frame's header

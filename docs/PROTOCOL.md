@@ -52,4 +52,4 @@ Attached files are text blocks in an ordinary message and use no number.
 | TUnreach reasons | 1-5 | 6-255 |
 | TPos format | 1 | |
 | TPos flags | 1 "for the mesh only" | 2, 4, 8, 16, 32, 64, 128 |
-| modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows | |
+| modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |

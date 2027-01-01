@@ -167,3 +167,56 @@ sub(f, "    int64_t mm_quiet_ms() const {", """    struct MmBiquad {
 sub(f, "                    mm_keep(buffer.data(), n);\n", "                    mm_keep(buffer.data(), n);\n                    mm_hiss(buffer.data(), n);\n")
 sub('kiss_tnc.cc', 'cJSON_AddBoolToObject(j, "mm_rx", tnc.mm_rx());', 'cJSON_AddBoolToObject(j, "mm_rx", tnc.mm_rx());\n                cJSON_AddNumberToObject(j, "mm_hiss_db", tnc.mm_hiss_db());')
 print("the hiss meter added to", d)
+
+# The callsign in Morse, for stations whose owner has switched it on. 0x4000 in
+# place of a frame's mode says the data is not a frame but Morse to sound, as
+# dots, dashes and spaces. radio/morse.go writes it and core/ident.go says when.
+# It goes through the same keying as a frame: the key-up delay, the VOX tones
+# and the time limit on the transmitter are the modem's own. The speed is fixed
+# here at 19.2 words a minute (62.5 ms a dot), as FCC rule 97.119 allows an
+# automatic Morse identification no more than 20.
+sub('kiss_tnc.hh', "    bool mm_more = false;  // Meshmail: the next frame", "    bool mm_cw = false;  // Meshmail: the data is Morse to sound, not a frame\n    bool mm_more = false;  // Meshmail: the next frame")
+sub(f, "        bool mm_more = oper_mode >= 0 && (oper_mode & 0x2000);\n", "        if (oper_mode == 0x4000) {\n            TxPacket p(data, 0);\n            p.mm_cw = true;\n            tx_queue_.push(std::move(p));\n            return;\n        }\n        bool mm_more = oper_mode >= 0 && (oper_mode & 0x2000);\n")
+if NEW:
+    sub(f, "        prepared.capacity = mode_capacity(prepared.key.modem_type, packet.oper_mode);\n", "        if (packet.mm_cw) {\n            prepared.samples = mm_morse(packet.data);\n            return prepared;\n        }\n        prepared.capacity = mode_capacity(prepared.key.modem_type, packet.oper_mode);\n")
+else:
+    sub(f, "                    tx_wide_now_ = cur.wide && encoder_w_;\n", "                    tx_wide_now_ = cur.wide && encoder_w_;\n                    tx_cw_now_ = cur.mm_cw;\n")
+    sub(f, "    bool tx_wide_now_ = false;", "    bool tx_cw_now_ = false;\n    bool tx_wide_now_ = false;")
+    sub(f, "        } else if (tx_wide_now_) {\n", "        } else if (tx_cw_now_) {\n            samples = mm_morse(data);\n        } else if (tx_wide_now_) {\n")
+sub(f, "    // Generate a sine wave tone for VOX triggering\n", """    // Meshmail: Morse at 750 Hz. Between the dots and dashes there is silence,
+    // but with VOX keying a quieter 1200 Hz tone (that of the VOX lead), 3 dB
+    // weaker than a data frame, which keeps the interface keyed.
+    std::vector<float> mm_morse(const std::vector<uint8_t>& text) {
+        const int unit = config_.sample_rate / 16;
+        std::vector<bool> on(3, false);  // one entry a dot's length
+        bool any = false;
+        for (uint8_t c : text) {
+            if (on.size() > 320) return {};  // 20 seconds: no callsign is that long
+            if (c == '.' || c == '-') {
+                on.insert(on.end(), c == '-' ? 3 : 1, true);
+                on.push_back(false);
+                any = true;
+            } else {
+                on.insert(on.end(), 2, false);
+            }
+        }
+        if (!any) return {};
+        on.insert(on.end(), 2, false);
+        const float fill = config_.ptt_type == PTTType::VOX ? MM_CW_FILL : 0.0f;
+        const double w = 2 * 3.14159265358979 / config_.sample_rate;
+        const float step = 1.0f / (config_.sample_rate / 200);  // 5 ms to rise or fall, so that it does not click
+        std::vector<float> out(on.size() * unit);
+        float key = 0, edge = 0;
+        for (size_t i = 0; i < out.size(); ++i) {
+            key = std::min(1.0f, std::max(0.0f, key + (on[i / unit] ? step : -step)));
+            edge = std::min(1.0f, edge + step);
+            float k = key * key * (3 - 2 * key);
+            out[i] = k * MM_CW_LEVEL * (float)std::sin(w * 750 * i) + (1 - k) * edge * fill * (float)std::sin(w * 1200 * i);
+        }
+        return out;
+    }
+    static constexpr float MM_CW_LEVEL = 0.6f, MM_CW_FILL = 0.35f;
+
+    // Generate a sine wave tone for VOX triggering
+""")
+print("Morse identification added to", d)
