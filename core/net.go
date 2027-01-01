@@ -151,6 +151,10 @@ func (n *Node) netPort() *port {
 	return nil
 }
 
+// netMail says whether mail is moving, here or between two others: then there
+// are no turns, and chat goes along with it or in the gaps it leaves.
+func (n *Node) netMail(p *port) bool { return n.mailMoving(p) || p.rideSoon() || p.between() }
+
 // netAble says whether everyone in the chat reads packs.
 func (n *Node) netAble() bool {
 	k := &n.ct.net
@@ -191,7 +195,7 @@ func (n *Node) netSelf(more bool) uint32 {
 func (n *Node) netLeads() (bool, time.Duration) {
 	c, k := &n.ct, &n.ct.net
 	o := n.chatOthers()
-	if len(o) < 2 || !n.netAble() || n.mailMoving(n.netPort()) {
+	if len(o) < 2 || !n.netAble() || n.netMail(n.netPort()) {
 		return false, 0
 	}
 	if k.host != None && k.host != n.Cfg.Call && n.L.Now().Before(k.until.Add(20*time.Second)) {
@@ -254,7 +258,7 @@ func (n *Node) netRec(f *Frame) *packRec {
 // netPass takes a frame that is to be passed on. It says whether it did.
 func (n *Node) netPass(f *Frame) bool {
 	k := &n.ct.net
-	if !n.netAble() || !k.leading && n.mailMoving(n.netPort()) { // beside mail each line goes by itself
+	if !n.netAble() || !k.leading && n.netMail(n.netPort()) { // beside mail each line goes by itself
 		return false
 	}
 	lead, wait := n.netLeads()
@@ -290,7 +294,7 @@ func (n *Node) netNewHost() {
 // netOwn takes a line of our own. It says whether it did.
 func (n *Node) netOwn(l *ChatLine) bool {
 	k, now := &n.ct.net, n.L.Now()
-	if !n.netAble() || !k.leading && n.mailMoving(n.netPort()) { // beside mail each line goes by itself
+	if !n.netAble() || !k.leading && n.netMail(n.netPort()) { // beside mail each line goes by itself
 		return false
 	}
 	if slices.ContainsFunc(k.pend, func(r *packRec) bool { return r.l == l }) {
@@ -582,10 +586,10 @@ func (n *Node) netFlush(p *port, since time.Time) {
 	}
 	hold := func() bool {
 		w := n.L.Now().Sub(since)
-		return w > chatStale || n.netFollows() && n.L.Now().Before(k.until.Add(netOpen)) || n.mailMoving(p) && (prio == prioBulk || own && w < chatPatient)
+		return w > chatStale || n.netFollows() && n.L.Now().Before(k.until.Add(netOpen)) || n.netMail(p) && (prio == prioBulk || own && w < chatPatient)
 	}
 	again := func() {
-		if n.mailMoving(p) && !k.leading {
+		if n.netMail(p) && !k.leading {
 			k.queued = false
 			n.netScatter()
 			return
@@ -597,7 +601,7 @@ func (n *Node) netFlush(p *port, since time.Time) {
 		}
 		n.after(n.jitter(2000, 5000), func() { n.netFlush(p, since) })
 	}
-	if n.mailMoving(p) && !k.leading {
+	if n.netMail(p) && !k.leading {
 		k.queued = false
 		n.netScatter()
 		return
