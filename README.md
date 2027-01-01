@@ -458,11 +458,28 @@ transmit on. In the United States, rule 97.219 makes the first station to pass a
 message on answer for what it says unless it knows who sent it, and a callsign
 on APRS-IS proves little. So look through the list on that page, which keeps
 what was passed on for 30 days, and block whoever does not belong on the air.
-One press stops everything still waiting. Only messages to your own stations
+One press stops everything still waiting at your iGate, and tells those who were
+writing to APRS that it was not sent. What another cloud already keeps for a
+station is out of your hands, and goes to that station or is dropped after a day. Only messages to your own stations
 are let in: at most 1 a minute and 10 an hour for one station, 10 an hour from
-one sender and 30 an hour in all. They are not sent on by HF from the iGate, where the rules
-for a station that sends by itself are stricter. Other countries have other
+one sender and 30 an hour in all. Other countries have other
 rules. This is our reading of the rules, not legal advice.
+
+*If you run a cloud with an HF radio:* the rules for a station that sends by
+itself are stricter on HF, so messages from APRS are kept off it. From 0.3.28
+neither an iGate nor a cloud sends one on by HF. The message waits for another way,
+and is dropped after a day. What remains:
+
+- A cloud with a version before 0.3.28 does not know these messages, and sends them by
+  HF like any other. Update every cloud that has an HF radio.
+- A cloud that only passes a message on, without keeping it, knows it by its
+  first piece. A message from APRS is nearly always a single piece. Should one come in
+  several, later pieces can still go out on HF.
+- This is only about messages *from* APRS. A message a station writes *to* APRS,
+  and the notice of what became of it, go by HF like other mail.
+
+If that is not enough for you, untick "Let this radio transmit" for the
+HF radio, under Setup, Radio, while you are away from it.
 
 **From a GPS.** The place can come from a GPS instead of being typed in. Pick
 it under "Where the place comes from" in Setup, My position. "Whichever is

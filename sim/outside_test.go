@@ -393,3 +393,122 @@ func TestOutsideNotByHF(t *testing.T) {
 		}
 	}
 }
+
+// A cloud between VHF and HF passes other mail on to HF, and keeps what came
+// from APRS off it.
+func TestOutsideNotByHFElsewhere(t *testing.T) {
+	for seed := int64(1); seed <= 5; seed++ {
+		b := newBench(t, seed)
+		hf := 0
+		b.a.Tap = func(band string, d []byte) {
+			if f, err := core.Decode(d); err == nil && f.Type == core.TData && band == "H" && strings.Contains(string(d), "@from aprs") {
+				hf++
+			}
+		}
+		b.two("QA1RPT", core.Area, 0, false)
+		b.add("KE7ADD-3", core.Area, 5, 0, "V")
+		b.st["KE7ADD-2"], _ = core.OpenStore("")
+		b.cfg["KE7ADD-2"] = func() *core.Node {
+			r := b.a.Radio("H", Site{X: 7}, true)
+			b.r["KE7ADD-2"] = []*Radio{r}
+			n := core.NewNode(b.l, core.Config{Call: core.MustAddr("KE7ADD-2"), Wide: true, HopLimit: 8}, b.st["KE7ADD-2"],
+				[]core.Port{{Name: "H", Modem: &far{Radio: r, l: b.l}}}, 99)
+			n.Start()
+			return n
+		}
+		b.on("KE7ADD-2")
+		b.run(15 * time.Minute)
+		w := &network{b: b, gates: map[string]*core.Node{}}
+		w.gate("KE7ADD-3")
+		b.n["KE7ADD-2"].ComposeOutside(core.MustAddr("KE7ADD-3"), phone, "First")
+		b.run(10 * time.Minute)
+		if len(w.said) != 1 {
+			t.Fatal("seed ", seed, ": mail does not cross from HF: ", w.said)
+		}
+		w.send("KE7ADD-2", "Not by HF", "1")
+		b.run(time.Minute)
+		if len(b.st["KE7ADD-3"].List(core.Sent)) != 1 {
+			t.Fatal("seed ", seed, ": the iGate did not take it")
+		}
+		own := b.send("KE7ADD-3", "KE7ADD-2", "ordinary mail")
+		b.run(30 * time.Hour)
+		if hf != 0 || len(w.acks) != 0 {
+			t.Errorf("seed %d: %d pieces went by HF, confirmed %v", seed, hf, w.acks)
+		}
+		if own.Status != core.Delivered {
+			t.Error("seed ", seed, ": ordinary mail did not go by HF: ", own.Status)
+		}
+		if k := len(b.st["QA1RPT"].List(core.Held)); k != 0 {
+			t.Error("seed ", seed, ": still kept after a day: ", k)
+		}
+		for _, l := range b.n["KE7ADD-3"].Outside().Log {
+			if l.FromIt && l.State != core.OutStopped {
+				t.Errorf("seed %d: the iGate says %+v", seed, l)
+			}
+		}
+	}
+}
+
+// Switching messages off tells those whose messages to APRS still wait.
+func TestOutsideOffTellsWriter(t *testing.T) {
+	b, w := house(t, 11)
+	w.gate("KE7ADD-3")
+	w.down = true
+	it, _ := b.n["KE7ADD-2"].ComposeOutside(core.MustAddr("KE7ADD-3"), phone, "Hello")
+	own, _ := b.n["KE7ADD-3"].ComposeOutside(core.MustAddr("KE7ADD-3"), phone, "Hello too")
+	b.run(5 * time.Minute)
+	b.n["KE7ADD-3"].SetOutside(core.OutsideConfig{Quiet: true}) // off to the practice channel
+	b.run(5 * time.Minute)
+	if it.Outside.State != core.OutWaiting {
+		t.Fatal(it.Outside)
+	}
+	b.n["KE7ADD-3"].SetOutside(core.OutsideConfig{})
+	b.run(5 * time.Minute)
+	for _, x := range []*core.Item{it, own} {
+		if x.Outside.State != core.OutFailed || !strings.Contains(x.Outside.Note, "no longer passes") {
+			t.Errorf("%+v", x.Outside)
+		}
+	}
+}
+
+// Nor does a cloud send one by HF that it has in its mailbox. The station had
+// VHF when the message came for it, and comes back with HF alone.
+func TestOutsideNotByHFFromMailbox(t *testing.T) {
+	for _, back := range []string{"H", "V"} {
+		b := newBench(t, 3)
+		b.two("QA1RPT", core.Area, 0, false)
+		b.add("KE7ADD-3", core.Client, 5, 0, "V") // an iGate need not be a cloud
+		b.add("KE7ADD-2", core.Client, 7, 0, "V")
+		b.run(15 * time.Minute)
+		w := &network{b: b, gates: map[string]*core.Node{}}
+		w.gate("KE7ADD-3")
+		b.off("KE7ADD-2")
+		w.send("KE7ADD-2", "Hello", "1")
+		b.run(40 * time.Minute)
+		if len(b.st["QA1RPT"].List(core.Held)) != 1 {
+			t.Fatal("it is not in the mailbox")
+		}
+		b.off("KE7ADD-3") // so that only the mailbox can deliver it
+		b.cfg["KE7ADD-2"] = func() *core.Node {
+			r := b.a.Radio(back, Site{X: 7}, true)
+			var m core.Modem = r
+			if back == "H" {
+				m = &far{Radio: r, l: b.l}
+			}
+			n := core.NewNode(b.l, core.Config{Call: core.MustAddr("KE7ADD-2"), Wide: true, HopLimit: 8}, b.st["KE7ADD-2"], []core.Port{{Name: back, Modem: m}}, 99)
+			n.Start()
+			return n
+		}
+		b.on("KE7ADD-2")
+		b.run(3 * time.Hour)
+		if got := len(inbox(b, "KE7ADD-2")); got != map[string]int{"H": 0, "V": 1}[back] {
+			t.Errorf("back on %s: %d arrived", back, got)
+		}
+		b.run(25 * time.Hour)
+		for _, it := range b.st["QA1RPT"].List(core.Held) { // a receipt for the iGate may wait here longer
+			if it.Mail.To.String() == "KE7ADD-2" {
+				t.Error("kept for more than a day")
+			}
+		}
+	}
+}

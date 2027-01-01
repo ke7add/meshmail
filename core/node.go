@@ -1153,6 +1153,11 @@ func (n *Node) forward(p *port, f *Frame) {
 		n.unreach(f, n.whyNot(f.Dst))
 		return
 	}
+	if f.Type == TData && out.longRange() && outsidePiece(f.Payload) {
+		p.ack(f)
+		n.unreach(f, whyNoRoute) // so that a mailbox keeps it until there is another way
+		return
+	}
 	if f.Type == TBoard && n.privateMoving() {
 		p.ack(f)
 		n.Relayed++
@@ -1176,7 +1181,7 @@ func (n *Node) forward(p *port, f *Frame) {
 // reroute tries once more after a link failed, if there is another way.
 func (n *Node) reroute(orig, g *Frame, failed Addr, was *port) {
 	nh, out, ok := n.nextHop(g.Dst, orig.Prev)
-	if !ok || nh == failed && out == was {
+	if !ok || nh == failed && out == was || g.Type == TData && out.longRange() && outsidePiece(g.Payload) {
 		n.unreach(orig, n.whyNot(g.Dst))
 		return
 	}

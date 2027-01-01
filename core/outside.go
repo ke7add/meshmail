@@ -136,6 +136,7 @@ func CheckOutside(call, text string) (string, string, error) {
 // went out.
 type OutsideConfig struct {
 	On    bool
+	Quiet bool     // tell nobody of a switch to off: this is not the real channel
 	Block []string // callsigns on APRS to take nothing from; without a number, all its numbers
 	Send  func(from Addr, to, text, no string) bool
 	Ack   func(by Addr, to, no string) bool
@@ -195,6 +196,10 @@ func (n *Node) SetOutside(c OutsideConfig) {
 		delete(o.later, id)
 	}
 	for _, it := range n.Store.Items {
+		if s := it.Outside; !c.On && !c.Quiet && s != nil && !s.From && s.State == OutWaiting && n.passes(it) {
+			n.outcome(it, OutFailed, n.Cfg.Call.String()+" no longer passes messages to APRS")
+			continue
+		}
 		if it.Outside == nil || !it.Outside.From || it.Box != Sent || it.Status == Delivered || it.Status == Expired {
 			continue
 		}
@@ -208,6 +213,39 @@ func (n *Node) SetOutside(c OutsideConfig) {
 	if c.On {
 		o.timer = n.after(time.Second, n.outsideTick)
 	}
+}
+
+// passes says whether a message to APRS is this station's to put there.
+func (n *Node) passes(it *Item) bool {
+	return it.Box == Gateway || it.Box == Sent && it.Mail.To == n.Cfg.Call
+}
+
+// fromOutside says whether a message came from APRS, wherever it is now.
+func (it *Item) fromOutside() bool {
+	if it.Mail.Kind != KindMail || it.Box == Sent && it.Outside == nil {
+		return false
+	}
+	m, ok := ParseOutside(it.Mail.Body)
+	return ok && m.What == "from"
+}
+
+// outsidePiece says whether a piece of a message that is passed on is the
+// start of one from APRS. Such a message is nearly always a single piece.
+func outsidePiece(b []byte) bool {
+	r := reader{b: b}
+	r.take(8)
+	if r.u8() != 0 {
+		return false
+	}
+	r.u8()
+	r.take(7 * int(r.u8()))
+	if h := r.take(3); h[0] != 'M' || h[1] != version || h[2] != KindMail {
+		return false
+	}
+	r.take(8 + 7 + 7 + 4)
+	r.take(int(r.u8()))
+	r.u16()
+	return !r.bad && strings.HasPrefix(string(r.b), "@from aprs ")
 }
 
 func (n *Node) stopOutside(it *Item, why string) {
@@ -383,7 +421,7 @@ func (it *Item) OutNotice() bool {
 // barred says whether a message from APRS would leave by HF, where the rules
 // for a station that sends by itself are stricter: it waits for another way.
 func (x *xfer) barred() bool {
-	if x.it.Outside == nil || !x.it.Outside.From {
+	if !x.it.fromOutside() {
 		return false
 	}
 	_, p, ok := x.n.nextHop(x.target, None)
@@ -654,7 +692,7 @@ func (n *Node) outsideTick() {
 			n.stopOutside(it, "Not delivered within a day")
 		case old > outKeep && (it.Box == Gateway || it.Box == Sent && (s.From || it.OutNotice())):
 			n.Store.Remove(it.Mail.ID)
-		case !s.From && s.State == OutWaiting && (it.Box == Gateway || it.Box == Sent && it.Mail.To == n.Cfg.Call) && !now.Before(s.Next):
+		case !s.From && s.State == OutWaiting && n.passes(it) && !now.Before(s.Next):
 			n.passOutside(it)
 		}
 	}
