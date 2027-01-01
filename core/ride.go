@@ -30,7 +30,7 @@ const (
 
 	chatLively = 3 * time.Minute         // a line within this long: people are talking
 	endWait    = 2500 * time.Millisecond // until the answer that ends a message has been acknowledged
-	hereAcks   = 2                       // in a word of greeting: this station reads in acknowledgements which lines have come
+	hereAcks   = 4                       // in a word of greeting: this station reads in acknowledgements which lines have come
 	ackWait    = 15 * time.Second        // a line waits this long to be named in one
 	gotWait    = 12 * time.Second        // and this long for a second line to name
 	chatRun    = 2 * time.Second         // the longest run of pieces while people are chatting: one full-size piece, or a few small ones
