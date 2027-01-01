@@ -54,7 +54,7 @@ const clock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute:
 // Sped-up practice time leaves Meshmail's clock ahead until it is restarted.
 function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 1000) / 60) : 0; return m < 2 ? "" : m < 120 ? m + " minutes" : Math.round(m / 60) + " hours"; }
 
-const pages = [["dashboard", "Dashboard"], ["mail", "Mailbox"], ["board", "Bulletins"], ["stations", "Stations"], ["setup", "Setup"], ["region", "Practice region"]];
+const pages = [["dashboard", "Dashboard"], ["mail", "Mailbox"], ["chat", "Chat"], ["board", "Bulletins"], ["stations", "Stations"], ["setup", "Setup"], ["region", "Practice region"]];
 // Some of them have tabs. Each tab is a screen of its own in show, and the
 // menu opens the tab used last.
 const tabs = { stations: [["stations", "In reach"], ["routes", "Routes"]], setup: [["station", "Station"], ["radio", "Radio"], ["positions", "My position"], ["igate", "iGate to aprs.fi"], ["boardset", "Bulletin board"], ["updates", "Updates"]] };
@@ -76,12 +76,13 @@ function draw(force) {
   incoming(unread);
   const bwait = S.boards ? S.boards.waiting.length : 0;
   if (page === "boardset" && !S.settings.role) page = tabNow.setup = "station"; // no longer a cloud
-  const top = JSON.stringify([need, page, unread, bwait, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100), S.update && S.update.found]);
+  const talk = newTalk();
+  const top = JSON.stringify([need, page, unread, bwait, talk, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100), S.update && S.update.found]);
   if (top !== draw.top) {
     draw.top = top;
     $("who").replaceChildren(...(need ? [] : ["You are ", mono(S.settings.call)]));
     $("nav").replaceChildren(...(need ? [] : pages.filter(p => p[0] !== "region" || S.settings.mode === "practice").map(([id, name]) =>
-      h("button", { type: "button", "aria-current": id === parent(page) ? "page" : null, onclick: () => go(tabNow[id] || id) }, name, id === "mail" && unread ? h("span", { class: "count" }, String(unread)) : id === "board" && bwait ? h("span", { class: "count" }, String(bwait)) : id === "setup" && S.update.found ? h("span", { class: "count", title: "An update is ready" }, "1") : null))));
+      h("button", { type: "button", "aria-current": id === parent(page) ? "page" : null, onclick: () => go(tabNow[id] || id) }, name, id === "mail" && unread ? h("span", { class: "count" }, String(unread)) : id === "chat" && talk ? h("span", { class: "count" }, String(talk)) : id === "board" && bwait ? h("span", { class: "count" }, String(bwait)) : id === "setup" && S.update.found ? h("span", { class: "count", title: "An update is ready" }, "1") : null))));
     $("facts").replaceChildren(...(need || !S.me ? [] : [h("div", {}, "Transmit: ", S.settings.txOff ? "off" : "on", real ? " (real radio)" : " (simulated)"),
       h("div", {}, "Home cloud: ", S.me.home || (S.settings.role === 2 ? "not needed" : "looking")), h("div", {}, "Channel use: ", Math.round(S.me.load * 100) + "%"), h("div", {}, "Version ", S.version)]));
   }

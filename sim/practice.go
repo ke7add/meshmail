@@ -25,6 +25,7 @@ var Practice = []Sample{
 	{"QR2RIV", core.Area, 60, 45, false, "River cloud and mailbox"},
 	{"QR3BAY", core.Area, 140, 20, false, "Bay cloud and mailbox"},
 	{"QK7SAM", core.Client, -12, 22, true, "Neighbor in the west valley, starts switched off"},
+	{"QK7ANN", core.Client, -25, 16, false, "Friend in the west valley, likes to chat"},
 	{"QK7JOE", core.Client, 62, 52, false, "Friend on the river"},
 	{"QK7PAL", core.Client, 146, 26, false, "Friend by the bay, answers every message"},
 }
