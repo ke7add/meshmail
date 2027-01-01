@@ -804,7 +804,11 @@ func (n *Node) netStep() {
 	start := now
 	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioAck, again: func() {
 		n.netStepIn(500 * time.Millisecond)
-	}, hold: func() bool { return n.L.Now().Sub(start) > 8*time.Second }, make: func() *Frame {
+	}, hold: func() bool {
+		// Another may have taken the lead while this waited. Its numbers are
+		// not ours: a line would be told as received with one of them.
+		return k.host != n.Cfg.Call || n.L.Now().Sub(start) > 8*time.Second
+	}, make: func() *Frame {
 		if n.netAll() {
 			for _, r := range k.pend {
 				r.brief = r.l == nil && r.sent == 0
