@@ -148,3 +148,29 @@ func TestGuide(t *testing.T) {
 	try(`{"mode":"practice"}`, false)
 	try(`{"mode":"radio"}`, false)
 }
+
+// N0CALL is for practice: it never gets on a real radio, and never on the air.
+func TestNoCall(t *testing.T) {
+	a := newApp(t, t.TempDir(), "")
+	for _, c := range []string{"N0CALL", "n0call-7"} {
+		if a.Change([]byte(`{"call":"`+c+`","mode":"radio","radio":{"kind":"kiss","addr":"127.0.0.1:1"}}`)) == nil {
+			t.Error(c + " went on a real radio")
+		}
+		if err := a.Change([]byte(`{"call":"` + c + `","mode":"practice"}`)); err != nil {
+			t.Error(err)
+		}
+		if a.Change([]byte(`{"mode":"radio","radio":{"kind":"kiss","addr":"127.0.0.1:1"}}`)) == nil {
+			t.Error(c + " went from practice to a real radio")
+		}
+	}
+	if err := a.Change([]byte(`{"call":"QK1TST","mode":"radio","radio":{"kind":"kiss","addr":"127.0.0.1:1"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if a.Change([]byte(`{"call":"N0CALL"}`)) == nil {
+		t.Error("a station on a real radio became N0CALL")
+	}
+	a.set.Call, a.set.TxOff = "N0CALL", true // as an older version may have left it
+	if a.Change([]byte(`{"txOff":false}`)) == nil {
+		t.Error("N0CALL may transmit")
+	}
+}

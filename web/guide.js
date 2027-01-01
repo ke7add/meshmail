@@ -49,7 +49,7 @@ const real1 = a => !a.startsWith("Q");
 // A modem that is only starting is not yet a failure.
 const gfailed = () => gbad && Date.now() - gbad > 8000;
 const gwrong = () => gfailed() ? h("p", { class: "err", role: "alert" }, rv(0).status) : null;
-const talked = () => S.chat.lines.some(l => l.mine && l.status !== "failed");
+const talked = () => S.chat.lines.some(l => l.mine && (l.status === "sent" || l.status === "again"));
 
 function guideSteps() {
   if (!S || !S.ready) return [];

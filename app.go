@@ -116,7 +116,7 @@ func OpenApp(dir string) (*App, error) {
 		// that installs an update, which leaves transmit as the owner had
 		// it: Restart left a note saying it was on.
 		note := filepath.Join(dir, keepTxNote)
-		if b, err := os.ReadFile(note); err != nil || time.Since(noteTime(b)) > 10*time.Minute {
+		if b, err := os.ReadFile(note); err != nil || time.Since(noteTime(b)) > 10*time.Minute || noCall(a.set.Call) {
 			a.set.TxOff = true
 		} else {
 			a.set.TxOff = false
@@ -450,6 +450,11 @@ func (a *App) Change(b []byte) error {
 		return errors.New("A transmit level test is running. Wait for it to finish, about two minutes.")
 	}
 	if next.Mode == "radio" {
+		// N0CALL is nobody's callsign, so it stays on the practice channel. One
+		// that is on a radio already may still change everything else.
+		if noCall(next.Call) && (old.Mode != "radio" || old.Call != next.Call || old.TxOff && !next.TxOff) {
+			return errors.New("N0CALL is only for the practice channel. To use a real radio, enter your own callsign.")
+		}
 		if old.Mode != "radio" || !slices.Equal(next.radios(), old.radios()) {
 			if err := next.checkRadios(&old); err != nil {
 				return err
@@ -891,4 +896,10 @@ func (a *App) Record(i int) (string, error) {
 		return "", errors.New("This needs a real radio with the built-in modem.")
 	}
 	return e.links[i].Record()
+}
+
+// noCall says whether a callsign is N0CALL, which belongs to nobody.
+func noCall(c string) bool {
+	c, _, _ = strings.Cut(c, "-")
+	return c == "N0CALL"
 }
