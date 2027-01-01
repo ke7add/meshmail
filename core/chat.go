@@ -663,7 +663,12 @@ func (n *Node) onChat(p *port, f *Frame) {
 	if key == "" {
 		n.chatPassOn(f)
 	}
-	p.chatRoom(f.Hops)
+	// Our own cloud's line, or one it has just passed on, needs no room: nobody
+	// else is going to send it again for us.
+	pass := f.Hops > 1 && f.Prev != n.home && n.chatCloud()
+	if pass {
+		p.chatRoom(f.Hops)
+	}
 	r := reader{b: g.Payload}
 	kind, head := r.u8(), r.u8()
 	if r.bad || head&15 != 0 || kind < chatLine || kind > chatLeft {
@@ -712,7 +717,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		}
 		if n.chatAttended() {
 			wait := chatTurn
-			if f.Hops > 1 && n.chatCloud() {
+			if pass {
 				wait += chatPassIn + p.air(HeaderSize+len(f.Payload), false) // after it has been passed on
 			}
 			n.chatOwe(chatRef{f.Src, num}, hops, wait) // also for one that comes again: our first receipt was lost

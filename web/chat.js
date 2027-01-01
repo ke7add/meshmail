@@ -72,7 +72,7 @@ show.chat = {
       real && c.txOff ? h("p", { class: "box" }, "Transmit is off, so you can only read along. Switch it on in Setup, Radio to take part.") : null]);
     put(C.who, v.who.map(w => [w.call, Math.floor(w.ago / 60)]), () => [h("h2", {}, "Who is here"),
       v.who.length ? h("div", { class: "present" }, v.who.map(w => h("div", { class: "row between" }, h("span", {}, mono(w.call), " ", h("span", { class: "note" }, "heard " + ago(w.ago))), btn("Message", () => write(w.call))))) :
-        h("p", { class: "note" }, "Nobody has been heard in the chat in the last half hour. Say hello: someone may be reading along.")]);
+        h("p", { class: "note" }, "Nobody else is in the chat as far as this station knows. Say hello: someone may be reading along.")]);
     put(C.set, [c.chat, v.hasHF, c.role, v.lines.length > 0, arm === "chat"], () => {
       const far = h("select", { "data-k": "chathops", onchange: () => { const n = +far.value; far.blur(); change({ chat: { hops: n } }); } },
         [[1, "Only stations that hear me directly"], [2, "Through one cloud"], [3, "Through two clouds"], [4, "Through three clouds"]].map(([n, t]) => h("option", { value: n }, t)));

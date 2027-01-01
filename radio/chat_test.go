@@ -75,14 +75,14 @@ func TestChatOverModem73(t *testing.T) {
 // takes about a second to tell that someone else has keyed up, so two stations
 // with something to say at the same moment would spoil each other's line.
 func TestChatTurns(t *testing.T) {
-	for _, calls := range [][]string{{"QR1AAA-1", "QK1BBB", "QK2CCC"}, {"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, {"QK1BBB", "QK2CCC", "QK3DDD"}} {
+	for _, calls := range [][]string{{"QR1AAA-1", "QK1BBB", "QK2CCC"}, {"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, {"QK1BBB", "QK2CCC", "QK3DDD"}, {"QR1AAA-1", "QK1BBB"}} {
 		var came, knew []time.Duration
 		lines, again, lost, met, frames := 0, 0, 0, 0, 0
 		for seed := int64(1); seed <= 30; seed++ {
 			a := newTrio(t, seed, 1200*time.Millisecond, calls...)
 			var who []int
 			for i, c := range calls {
-				if !strings.Contains(c, "-") {
+				if !strings.Contains(c, "-") || len(calls) == 2 { // with two, the cloud's owner talks too
 					who = append(who, i)
 					a.node[i].OnChat = func(core.Addr, string) {}
 					a.node[i].ChatJoin(false)

@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.26
+# SkyHop73 0.3.27
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.26_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.26_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.27_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.27_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -200,6 +200,14 @@ From 0.3.26:
   speed too. In 0.3.25 only the first one did.
 - Fewer screens in the menu, and every setting in one place, under Setup.
 - The transmit level test shows again. 0.3.25 put stray text in its place.
+
+From 0.3.27:
+
+- A guided first setup, one step at a time.
+- Mail and chat each have their own sound and their own count in the browser
+  tab.
+- A chat line from a cloud to a station that uses it goes out once. In 0.3.26
+  it mostly went two or three times.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
@@ -443,8 +451,8 @@ board.
 On the Chat screen everyone in reach types to everyone at once, like a net or
 a round table. A Technician with one VHF radio can take part. It is live: a
 line is up to 200 characters, and nobody keeps it for a station that is off.
-For that, write a message. **It has been tried only in software so far, not
-yet on the air.**
+For that, write a message. It has worked between
+two stations on the air.
 
 **How far.** Your own transmission and one cloud, unless you choose otherwise
 (1 to 4 hops). Every cloud sends the line again, at most 12 frames a minute for
