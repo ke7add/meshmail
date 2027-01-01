@@ -267,7 +267,7 @@ func (e *engine) powerOn(p *practiceStation, seed int64) {
 	}
 	if p.Role != core.Backbone {
 		// The made-up stations share made-up places, so there is something to
-		// see on the Positions screen. No gateway runs on the practice channel.
+		// see on the Stations screen. No gateway runs on the practice channel.
 		symbol := map[core.Role]string{core.Client: "/-", core.Area: "/#"}[p.Role]
 		p.node.SharePosition(core.PositionConfig{Every: core.PosEvery, Hops: core.PosHops,
 			Source: core.Fixed{Lat: cfg.Lat, Lon: cfg.Lon, Symbol: symbol, Comment: "made up"}})
