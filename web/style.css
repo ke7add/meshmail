@@ -58,7 +58,7 @@ thead th{font-size:14px;font-weight:600;color:var(--soft);border-bottom:2px soli
 #setup{max-width:620px}
 /* the menu's counts, tabs, and explanations under a name */
 #side{position:sticky;top:0;height:100vh;overflow-y:auto}
-#side nav button{flex:none;gap:10px}.count{min-width:22px;padding:2px 7px;border-radius:11px;background:#f0a07f;color:var(--ink);font-size:13px;line-height:18px;text-align:center}
+#side nav button{flex:none;gap:10px}.count{min-width:22px;padding:2px 7px;border-radius:11px;background:#f0a07f;color:var(--ink);font-size:13px;line-height:18px;text-align:center}.count.talk{background:#8fdcd5}
 .tabs{flex-direction:row;flex-wrap:wrap;gap:0 4px;border-bottom:2px solid var(--line)}
 .tabs button{min-height:44px;margin-bottom:-2px;padding:8px 14px;gap:8px;border-radius:0;border-bottom:3px solid transparent;font-size:15px;color:var(--soft)}
 .tabs button[aria-current=page]{color:var(--deep);border-bottom-color:var(--act)}.tabs button:not([aria-current=page]):hover{background:var(--pale);color:var(--deep)}

@@ -447,6 +447,12 @@ line. A station says it only while it is in the chat and a screen has been open
 in the last ten minutes. You can read along without joining, and then yours
 sends nothing.
 
+**Telling mail from chat.** Each has its own sound and its own count. Mail is a
+bell that rises, chat is two low knocks. The browser tab shows both counts: mail
+in a red square on the left, chat in a round teal one on the right. Each sound
+can be switched off in Setup, Station. A browser plays no sound until you have
+clicked on the page once.
+
 **Mail goes first.** A line waits up to 8 seconds for mail to stop moving, then
 goes in between the pieces as a short message does. One still waiting after two
 minutes is not sent, and the screen says so. Transmit has to be on: a line

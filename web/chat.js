@@ -1,5 +1,6 @@
 "use strict";
-// Live chat: the Chat screen, and the count of new lines beside its name.
+// Live chat: the Chat screen, and the count of new lines beside its name and in
+// the browser tab.
 
 // The number of the last line seen is kept in this browser, for each callsign.
 const talkKey = () => "meshmail.chat." + S.settings.call;
@@ -11,7 +12,7 @@ function newTalk() {
   if (at > top || page === "chat" && document.visibilityState === "visible" && at < top) pref.set(talkKey(), at = top);
   const fresh = ls.filter(l => l.n > at && !l.mine);
   // A sound for what comes while this screen is not in view.
-  if (S.chat.in && rang && rang.call === S.settings.call && fresh.some(l => l.n > rang.n) && soundOn()) chime();
+  if (S.chat.in && rang && rang.call === S.settings.call && fresh.some(l => l.n > rang.n) && soundOn("chat")) chime("chat");
   rang = { call: S.settings.call, n: top };
   return fresh.length;
 }

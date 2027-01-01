@@ -73,16 +73,17 @@ function draw(force) {
   if ($("banner").textContent !== b) $("banner").textContent = b;
   const need = !S.settings.call;
   const unread = S.ready ? S.mail.inbox.filter(m => !m.read).length : 0;
-  incoming(unread);
+  const talk = newTalk();
+  tabCounts(unread, talk);
+  incoming();
   const bwait = S.boards ? S.boards.waiting.length : 0;
   if (page === "boardset" && !S.settings.role) page = tabNow.setup = "station"; // no longer a cloud
-  const talk = newTalk();
   const top = JSON.stringify([need, page, unread, bwait, talk, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100), S.update && S.update.found]);
   if (top !== draw.top) {
     draw.top = top;
     $("who").replaceChildren(...(need ? [] : ["You are ", mono(S.settings.call)]));
     $("nav").replaceChildren(...(need ? [] : pages.filter(p => p[0] !== "region" || S.settings.mode === "practice").map(([id, name]) =>
-      h("button", { type: "button", "aria-current": id === parent(page) ? "page" : null, onclick: () => go(tabNow[id] || id) }, name, id === "mail" && unread ? h("span", { class: "count" }, String(unread)) : id === "chat" && talk ? h("span", { class: "count" }, String(talk)) : id === "board" && bwait ? h("span", { class: "count" }, String(bwait)) : id === "setup" && S.update.found ? h("span", { class: "count", title: "An update is ready" }, "1") : null))));
+      h("button", { type: "button", "aria-current": id === parent(page) ? "page" : null, onclick: () => go(tabNow[id] || id) }, name, id === "mail" && unread ? h("span", { class: "count" }, String(unread)) : id === "chat" && talk ? h("span", { class: "count talk" }, String(talk)) : id === "board" && bwait ? h("span", { class: "count" }, String(bwait)) : id === "setup" && S.update.found ? h("span", { class: "count", title: "An update is ready" }, "1") : null))));
     $("facts").replaceChildren(...(need || !S.me ? [] : [h("div", {}, "Transmit: ", S.settings.txOff ? "off" : "on", real ? " (real radio)" : " (simulated)"),
       h("div", {}, "Home cloud: ", S.me.home || (S.settings.role === 2 ? "not needed" : "looking")), h("div", {}, "Channel use: ", Math.round(S.me.load * 100) + "%"), h("div", {}, "Version ", S.version)]));
   }
@@ -100,27 +101,54 @@ function draw(force) {
   for (const k of folds) { const e = document.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (e) e.open = true; }
   if (focus) { const e = document.querySelector(`[data-k="${CSS.escape(focus)}"]`); if (e) e.focus(); }
 }
-// New mail shows three ways: a count in the browser tab's title, a bar across
-// the top of every screen, and a short sound. The bar stays until the
-// message is opened or the bar is closed. The sound can be switched off; the
-// choice is kept in this browser.
+// New mail shows three ways: a count in the browser tab, a bar across the top
+// of every screen, and a short sound. The bar stays until the message is opened
+// or the bar is closed. New chat lines have a count and a sound of their own.
+// The sounds can be switched off; the choice is kept in this browser.
 let seenMail = null, hushed = "";
 const pref = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
-const soundOn = () => pref.get("meshmail.sound") !== "off";
-function chime() {
+// Until 0.3.26 one switch was for both, so chat follows it until it is set.
+const soundOn = kind => ((kind === "chat" && pref.get("meshmail.sound.chat")) || pref.get("meshmail.sound")) !== "off";
+// Each note is its pitch, when it starts, how long it lasts, and the shape of
+// its wave. Mail is a bell that rises; chat is two quick, low knocks.
+const sounds = {
+  mail: [[660, 0, 0.3, "sine"], [880, 0.16, 0.5, "sine"]],
+  chat: [[294, 0, 0.09, "triangle"], [294, 0.13, 0.09, "triangle"]],
+};
+function play(c, kind, t) {
+  for (const [f, at, long, wave] of sounds[kind]) {
+    const o = c.createOscillator(), g = c.createGain(), a = t + at;
+    o.type = wave; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, a); g.gain.exponentialRampToValueAtTime(kind === "chat" ? 0.45 : 0.2, a + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, a + long);
+    o.connect(g); g.connect(c.destination); o.start(a); o.stop(a + long + 0.02);
+  }
+}
+async function chime(kind) {
   try {
     const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
-    const c = chime.c || (chime.c = new A()), t = c.currentTime;
-    [[660, 0], [880, 0.16]].forEach(([f, at]) => { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.0001, t + at); g.gain.exponentialRampToValueAtTime(0.2, t + at + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.3); o.connect(g); g.connect(c.destination); o.start(t + at); o.stop(t + at + 0.32); });
+    const c = chime.c || (chime.c = new A()), asked = Date.now();
+    // A browser lets a page make no sound before the first click on it. What
+    // was missed until then is not played late.
+    if (c.state !== "running") { await c.resume(); if (Date.now() - asked > 2000) return; }
+    const t = Math.max(c.currentTime, chime.free || 0); // one after the other when both come at once
+    chime.free = t + 0.8;
+    play(c, kind, t);
   } catch (e) {}
 }
-function incoming(unread) {
-  const title = (unread ? "(" + unread + ") " : "") + "SkyHop73";
+// The tab's title has the exact counts, and its picture has them in small, for
+// when the tab is too narrow for its title.
+function tabCounts(unread, talk) {
+  const title = (unread ? "\u2709" + unread + " " : "") + (talk ? "\u{1F4AC}" + talk + " " : "") + "SkyHop73";
   if (document.title !== title) document.title = title;
+  const few = n => Math.min(n, 10), href = "/favicon.svg" + (unread || talk ? "?mail=" + few(unread) + "&chat=" + few(talk) : "");
+  const icon = document.querySelector("link[rel=icon]");
+  if (icon.getAttribute("href") !== href) icon.setAttribute("href", href);
+}
+function incoming() {
   const bar = $("newmail");
   if (!S.ready) { bar.hidden = true; return; }
   const fresh = S.mail.inbox.filter(m => !m.read), ids = S.mail.inbox.map(m => m.id);
-  if (seenMail && fresh.some(m => !seenMail.has(m.id)) && soundOn()) chime(); // not for what was there when the page opened
+  if (seenMail && fresh.some(m => !seenMail.has(m.id)) && soundOn("mail")) chime("mail"); // not for what was there when the page opened
   seenMail = new Set(ids);
   const m = fresh[0], key = m ? m.id + "/" + fresh.length : "";
   if (!m || hushed === m.id || page === "mail" && folder === "inbox" && !whose) { if (!bar.hidden) { bar.hidden = true; bar.dataset.k = ""; } return; }
@@ -791,12 +819,18 @@ function radioBox(i) {
       c.kind === "builtin" ? [h("h2", {}, "If frames are lost"), h("p", { class: "note" }, h("a", { href: "/api/radio/recording.wav?radio=" + i }, "Save the last 40 seconds of what the radio heard"), " as a sound file, for finding out why. Nothing is sent.")] : null,
       h("details", { "data-k": "said" + i }, h("summary", {}, "What the modem last said"), h("pre", { class: "note log" }, (r.lines || []).join("\n") || "Nothing yet.")))) : null];
 }
+const soundBox = (kind, text, more) => check(text, soundOn(kind), v => {
+  if (kind === "mail") pref.set("meshmail.sound.chat", soundOn("chat") ? "on" : "off"); // chat no longer follows
+  pref.set(kind === "chat" ? "meshmail.sound.chat" : "meshmail.sound", v ? "on" : "off");
+  if (v) chime(kind); last = ""; draw(true);
+}, "sound" + kind, more);
 show.station = {
-  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, soundOn()],
+  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, soundOn("mail"), soundOn("chat")],
   draw(root) {
     const c = S.settings, real = c.mode === "radio", lim = c.hopLimit, set = n => change({ hopLimit: n });
-    root.replaceChildren(...title("station"), h("div", { class: "cols" }, setupForm(false), h("div", { class: "stack" }, h("h2", {}, "Mail"),
-        check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound", "This choice is for this browser."),
+    root.replaceChildren(...title("station"), h("div", { class: "cols" }, setupForm(false), h("div", { class: "stack" }, h("h2", {}, "Mail and chat"),
+        soundBox("mail", "Play a sound when mail arrives", "A bell that rises. This choice is for this browser."),
+        soundBox("chat", "Play a sound when a chat line arrives", "Two low knocks, while you are in the chat and its screen is not in view. This choice is for this browser."),
         check("Hold mail here for stations that are off the air", c.hold, v => change({ hold: v }), "hold"),
         h("div", { class: "row" }, h("strong", {}, "Hop limit"), btn("−", () => set(lim - 1), { disabled: lim <= 1 }), h("span", { class: "mono big", "aria-live": "polite" }, String(lim)), btn("+", () => set(lim + 1), { disabled: lim >= 16 }), h("span", { class: "note" }, lim === 8 ? "8 is the recommended limit: you plus 7 relays." : lim < 8 ? "Distant stations may only be reached by way of a mailbox." : "More than 8 can take over 30 seconds and uses everyone's airtime.")),
         c.mode === "practice" ? [h("h2", {}, "Other computers"), check("Let other computers on this network join this practice channel", c.share, v => change({ share: v }), "share"),
