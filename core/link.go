@@ -207,6 +207,14 @@ type Keyed interface {
 // unknownHang is assumed for a station that has not said: a VOX interface.
 const unknownHang = 700 * time.Millisecond
 
+// letGo is waited beyond what a station says of itself. Up to 0.3.28 its
+// modem handed every frame over 0.55 s late, which hid that the figure is too
+// small: a station keyed directly says 60 ms, but modem73 keeps it keyed for
+// about 150 ms after the last of the data, and an interface that keys from the
+// audio may need more than the 200 ms counted for it. The figure on the air
+// stays as it is, so this is right for stations of every version.
+const letGo = 150 * time.Millisecond
+
 // frameFor is the size of frame to cut mail into for a neighbour now.
 func (n *Node) frameFor(p *port, to Addr) int {
 	if r, ok := p.m.(Rated); ok {

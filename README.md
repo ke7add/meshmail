@@ -222,6 +222,14 @@ From 0.3.28:
 - A very busy cloud no longer stops sending on a radio until it is restarted,
   and a rare crash while a cloud could not be reached is gone.
 
+From 0.3.29:
+
+- Every frame is read as soon as it has arrived. The modem used to hold each
+  one for half a second first. A line of chat shows up half a second sooner,
+  and a station keyed directly is answered about half a second sooner too. The
+  signal on the air is the same, so this needs nothing from other stations: a
+  station gains by it as soon as it has 0.3.29 itself.
+
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
 
@@ -254,9 +262,9 @@ page can save the last 40 seconds of receive audio as a sound file to find
 out why.
 
 Every station says in its call how long its transmitter hangs on after a
-frame: about 0.7 s for an interface that keys from the audio (VOX), hardly
-anything for one keyed directly. Other stations wait that long before
-answering it, and no longer. Untick "Use faster
+frame: up to 0.7 s for an interface that keys from the audio (VOX), hardly
+anything for one keyed directly. Other stations wait that long and 0.15 s more
+before answering it, and no longer. Untick "Use faster
 modes" in Setup, Radio to stay in the sturdy mode.
 
 Set the transmit audio level with the level test in Setup, Radio,

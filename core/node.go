@@ -951,7 +951,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		if nb := n.nb[f.Prev]; nb != nil && nb.Hang > 0 {
 			hang = nb.Hang
 		}
-		if q := now.Add(hang - k.Lag()); q.After(p.quiet) {
+		if q := now.Add(hang + letGo - k.Lag()); q.After(p.quiet) {
 			p.quiet = q
 		}
 	}

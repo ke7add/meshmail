@@ -20,6 +20,39 @@ type Party struct {
 	hiss  float64 // above 0, the receivers' squelch is open: the noise of an empty channel
 	keyed []int   // for how many more steps each station still counts as transmitting
 	stop  chan struct{}
+	runs  []Run
+	quiet []int // for how many steps each station has sent no sound
+}
+
+// Run is one stretch of sound from one station, in the order they connected.
+type Run struct {
+	From       int
+	Start, End time.Time
+}
+
+// Runs gives every stretch of sound so far. A pause under 0.3 s does not end one.
+func (w *Party) Runs() []Run {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]Run(nil), w.runs...)
+}
+
+// note keeps the record that Runs gives (under mu).
+func (w *Party) note(s int, sound bool, at time.Time) {
+	if !sound {
+		w.quiet[s]++
+		return
+	}
+	if w.quiet[s] > 30 {
+		w.runs = append(w.runs, Run{From: s, Start: at})
+	}
+	w.quiet[s] = 0
+	for i := len(w.runs) - 1; i >= 0; i-- {
+		if w.runs[i].From == s {
+			w.runs[i].End = at.Add(10 * time.Millisecond)
+			return
+		}
+	}
 }
 
 // SetHiss opens the squelch of every receiver: with nobody transmitting it
@@ -47,6 +80,7 @@ func NewParty(t testing.TB, noise float64) *Party {
 			w.conn = append(w.conn, c)
 			w.sent = append(w.sent, nil)
 			w.keyed = append(w.keyed, 0)
+			w.quiet = append(w.quiet, 1000)
 			w.mu.Unlock()
 			go func() {
 				b := make([]byte, 4096)
@@ -92,12 +126,14 @@ func NewParty(t testing.TB, noise float64) *Party {
 					// transmit, so its transmitter counts as keyed from the first
 					// sound to a little after the last.
 					w.keyed[s]--
+					sound := false
 					for _, v := range chunk[s] {
 						if v != 0 {
-							w.keyed[s] = 10
+							w.keyed[s], sound = 10, true
 							break
 						}
 					}
+					w.note(s, sound, next)
 				}
 				for i, c := range w.conn {
 					if c == nil {

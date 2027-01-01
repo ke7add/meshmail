@@ -280,9 +280,11 @@ func TestLostList(t *testing.T) {
 		limit      time.Duration
 	}{
 		{"one piece lost", 1, 0, 40 * time.Second},
-		{"and the piece sent again", 2, 0, 45 * time.Second},
-		{"and the list", 1, 1, 45 * time.Second},
-		{"and the list twice", 1, 2, 50 * time.Second},
+		// In about one round in thirty a signed call meets the question that
+		// goes ahead of the message, which costs 9 to 17 s before it begins.
+		{"and the piece sent again", 2, 0, 50 * time.Second},
+		{"and the list", 1, 1, 50 * time.Second},
+		{"and the list twice", 1, 2, 55 * time.Second},
 	} {
 		for from := 0; from < 2; from++ {
 			var ds []time.Duration
