@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.24
+# SkyHop73 0.3.25
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.24_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.24_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.25_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.25_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -58,8 +58,8 @@ Under Practice region you can run time up to 20 times faster.
 
 ## A real radio
 
-This part is new and has only been tested with two copies joined by audio
-in software. It has not yet been on the air.
+Tested with two stations on the air: 88 of 88 test messages arrived on the
+first try with 0.3.24.
 
 You need an FM radio, a sound card interface between radio and computer, and
 a way to key the radio (most interfaces, such as the Masters Communications
@@ -163,6 +163,14 @@ From 0.3.24:
 - An update carries on where it stopped when the connection drops, has no time
   limit while anything still arrives, and shows how far it is.
 
+From 0.3.25:
+
+- A station can take its position from a GPS: see "Positions" below.
+- The places heard from other stations stay on the map over a restart or a
+  change of a radio setting.
+- When both stations send at the same moment, the pieces lost no longer lower
+  the speed of the next messages.
+
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
 
@@ -219,7 +227,7 @@ moving and the channel has been quiet for some seconds, takes about 4 seconds,
 and works with every way of keying the radio. With VOX a quieter, higher tone
 fills the gaps so that the radio stays keyed. While it is being sent your
 station hears nothing, and other stations may not notice it and send over it.
-It needs the built-in modem. Tested in software only, not yet on the air.
+It needs the built-in modem. It has worked on the air.
 
 "Another modem you start yourself" connects to any modem with KISS over TCP,
 such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
@@ -251,8 +259,8 @@ says how the map is made.
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, on the Positions screen. Sharing has worked on the air between two
-stations. The link to the real APRS-IS has not been tried yet.
+them on, on the Positions screen. Both have worked with two stations on the air
+and the real APRS-IS.
 
 **Sharing your position** publishes where you are. Anyone listening can read
 it, and once an iGate has passed it on it is on public maps. aprs.fi keeps it
@@ -306,8 +314,8 @@ minutes at highway speed and less often in town, and also at corners and when it
 stops somewhere new, but never twice within 2 minutes. Standing still it averages the
 place and keeps to the usual interval. If the GPS loses its satellites for more
 than a minute nothing is sent until they are back. You answer for keeping your
-symbol right: a car is under "Map symbol". Tested with simulated units only, not
-yet with a real GPS.
+symbol right: a car is under "Map symbol". A real GPS 18x USB answers on
+Windows, but a place from real satellites has not been checked yet.
 
 Going on a real radio from practice switches both off. Practice stations never
 reach the internet. Versions up to 0.3.22 ignore position reports and do not
@@ -317,7 +325,7 @@ pass them on, so the cloud between two stations has to be updated too.
 
 A cloud (a repeater) can keep a bulletin board that any station may read, like
 the packet BBSs of old. It is off until the cloud's owner switches it on, on
-the Bulletins screen. This has not yet been tried on the air.
+the Bulletins screen. It has worked between two stations on the air.
 
 **Reading.** Pick a cloud and press "Get titles". Only titles you do not have
 yet are sent, and the text of a bulletin only when you fetch it. What you have
@@ -356,7 +364,7 @@ directory, retries and storage on disk, and the modem when "A real radio" is
 chosen. Simulated: the practice channel, with guessed range, collisions and loss.
 
 Not in this version: more than one radio per station, links to other regions
-by HF or internet, a GPS receiver, APRS messages, and links to Winlink.
+by HF or internet, APRS messages, and links to Winlink.
 
 Known limits:
 

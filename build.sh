@@ -2,7 +2,7 @@
 # Builds every package into dist/.
 set -eu
 cd "$(dirname "$0")"
-V=0.3.24
+V=0.3.25
 if grep -q GITHUB-USER release-keys.json && [ "${TRIAL:-}" != 1 ]; then
   echo "Put the GitHub name in release-keys.json first." >&2; exit 1
 fi
