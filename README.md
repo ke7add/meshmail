@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.23
+# SkyHop73 0.3.24
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.23_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.23_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.24_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.24_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -145,6 +145,22 @@ From 0.3.23:
   newer version came out after the last check. If that happens on an older
   version, press "Check now", then "Install and restart".
 
+From 0.3.24:
+
+- The fastest speed step (1024-QAM 5/6) is used only when the far station
+  reports a signal strong enough for it, not after clean messages alone. Once
+  it fails it is left alone for an hour, then longer.
+- Two stations that sent at the same moment do not meet again on the next try:
+  with nobody else about, one goes on and the other waits to hear it.
+- A receipt that comes late is still taken, and a message that reached the other
+  station but did not fit together there says so.
+- A list of missing pieces that is out of date by the time the channel is free
+  is not sent. The first position report goes out twice, a few minutes apart.
+- The Dashboard with a local map, bulletins on a cloud, a callsign in Morse, and
+  a choice between stable and testing versions: see below.
+- An update carries on where it stopped when the connection drops, has no time
+  limit while anything still arrives, and shows how far it is.
+
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
 
@@ -229,7 +245,6 @@ United States and global terrain data courtesy of the U.S. Geological Survey.
 Canada terrain data contains information licensed under the Open Government
 Licence – Canada. `maps/LICENSE.txt` has the full credits, and `maps/README.md`
 says how the map is made.
-
 ## Positions and aprs.fi
 
 A station can tell the mesh where it is, and a station with internet can pass
@@ -286,7 +301,7 @@ station's folder.
 
 All of it gives way to private mail. In simulation a short message sent while
 another station read bulletins one after another took about 4 seconds longer on
-average. Clouds up to 0.3.22 pass questions and bulletins on but cannot keep a
+average. Clouds up to 0.3.23 pass questions and bulletins on but cannot keep a
 board.
 
 ## Two computers
