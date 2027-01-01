@@ -86,6 +86,7 @@ type port struct {
 	idSince  time.Time // and has been since then
 	idTm     *Timer    // for what was sent since the last time
 	txOff    bool      // this radio only listens
+	band     Band      // which comes first; see bands.go
 	turns    bool      // it takes turns with the others that are so marked
 	runTill  time.Time // pieces of a run are still leaving until then
 	upAt     time.Time // when it was last reported ready, see PortUp
@@ -838,6 +839,9 @@ func (p *port) noAnswer(t *txItem, checks int) {
 	}
 	p.trace("unanswered", t.f, t.tries)
 	p.waiting = nil
+	if lk := p.n.link(p, t.f.Next); lk != nil && lk.away {
+		lk.need = lk.want
+	}
 	p.lost, p.lostAt = p.lost+1, p.n.L.Now()
 	if t.probe {
 		if t.done != nil {
@@ -845,6 +849,18 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		}
 		p.kick()
 		return
+	}
+	if lk := p.n.link(p, t.f.Next); lk != nil {
+		if lk.silent++; lk.silent >= goneQuiet && p.n.elsewhere(p, t.f.Next) {
+			lk.silent = 0
+			p.n.linkFailed(p, t.f.Next)
+			if t.done != nil {
+				t.done(false)
+			}
+			p.letGo(t.f.Next)
+			p.kick()
+			return
+		}
 	}
 	if t.wide6 {
 		// The wide layout did not get through. Back to the standard one for
@@ -927,7 +943,10 @@ func (n *Node) linkResult(p *port, a Addr, ok, wide bool) {
 	}
 	if ok {
 		lk.Quality += (1 - lk.Quality) * 0.15
-		lk.fails = 0
+		lk.fails, lk.silent = 0, 0
+		if lk.away {
+			n.answeredBack(p, a, lk)
+		}
 		if n.L.Now().Before(lk.DownUntil) {
 			lk.DownUntil = time.Time{} // it answered, so the link works after all
 			n.after(0, n.chooseHome)
@@ -946,6 +965,10 @@ func (n *Node) linkResult(p *port, a Addr, ok, wide bool) {
 		return
 	}
 	lk.Quality -= lk.Quality * 0.15
+	if lk.Quality < poor && !lk.away && n.elsewhere(p, a) {
+		n.logf("%s loses most frames on %s, so mail goes by another radio for now", a, p.name)
+		n.setAway(p, a, lk, 3)
+	}
 }
 
 // linkFailed is called after four unanswered tries.
@@ -959,6 +982,7 @@ func (n *Node) linkFailed(p *port, a Addr) {
 	// It may only have been a crowded channel, so look again soon, then less often.
 	lk.DownUntil = n.L.Now().Add(min(neighborExpiry, 40*time.Second<<min(lk.fails-1, 6)))
 	n.logf("%s did not answer on %s", a, p.name)
+	n.setAway(p, a, lk, 2)
 	if a == n.home || a == n.lostHome {
 		// Without this one we may be cut off, so check soon whether it is back.
 		n.lostHome = a

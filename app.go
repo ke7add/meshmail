@@ -179,7 +179,7 @@ func (a *App) start() error {
 		e.loop = core.NewLoop(now)
 		e.guest = sim.Join(e.loop, s.Join, call.String(), role, s.Place)
 		for i, r := range e.guest.Radios {
-			ports = append(ports, core.Port{Name: sim.Bands(role)[i], Modem: r})
+			ports = append(ports, core.Port{Name: sim.Bands(role)[i], Modem: r, Band: simBand(sim.Bands(role)[i])})
 		}
 	} else {
 		// Let the made-up region run for a while first, so its repeaters have
@@ -202,7 +202,7 @@ func (a *App) start() error {
 		e.loop.RunUntil(now)
 		e.air.Loss = s.Loss
 		for _, b := range sim.Bands(role) {
-			ports = append(ports, core.Port{Name: b, Modem: e.air.Radio(b, sim.Site{X: place.X, Y: place.Y, Height: s.Role}, true)})
+			ports = append(ports, core.Port{Name: b, Band: simBand(b), Modem: e.air.Radio(b, sim.Site{X: place.X, Y: place.Y, Height: s.Role}, true)})
 		}
 	}
 	e.node = core.NewNode(e.loop, cfg, store, ports, now.UnixNano())
@@ -264,7 +264,7 @@ func (e *engine) powerOn(p *practiceStation, seed int64) {
 	for _, b := range sim.Bands(p.Role) {
 		r := e.air.Radio(b, sim.Site{X: p.X, Y: p.Y, Height: int(p.Role)}, true)
 		p.radios = append(p.radios, r)
-		ports = append(ports, core.Port{Name: b, Modem: r})
+		ports = append(ports, core.Port{Name: b, Band: simBand(b), Modem: r})
 	}
 	p.node = core.NewNode(e.loop, cfg, p.store, ports, seed)
 	if p.Call == "QK7PAL" {

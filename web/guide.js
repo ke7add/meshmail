@@ -136,7 +136,7 @@ function radioSteps() {
       h("div", { class: "row" }, btn("Open Chat", () => go("chat"), { main: true }), btn("Write a message", () => write("", "")))] },
   ];
 }
-const radioBand = k => [h("p", {}, "Plug in the interface, or the radio's USB cable, and close any other program that uses it."), h("label", { class: "f" }, "What the radio is for", k.sel("band", [["", "VHF and UHF, on FM"], ["hf", "HF, on single sideband"]]))];
+const radioBand = k => [h("p", {}, "Plug in the interface, or the radio's USB cable, and close any other program that uses it."), h("label", { class: "f" }, "What the radio is for", k.sel("use", bandPicks(true)))];
 const proposed = k => { const x = ((rdev && rdev.in) || []).find(x => x.id === k.d.in); return h("p", { class: "note" }, x && looksLikeRadio.test(x.name) ? "“" + x.name + "” looks like a radio interface." : "A radio interface usually has “USB” in its name. Choose the same one for both. The computer's own speakers and microphone are not it."); };
 
 show.guide = {

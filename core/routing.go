@@ -39,12 +39,18 @@ func (n *Node) linkCost(a Addr) uint16 {
 	if lk == nil {
 		return unreachable
 	}
-	c := Airtime(ShortFrame, false).Seconds() * 100 / max(lk.Quality, 0.1)
-	if p.longRange() {
-		// A hop on HF takes at least twice as long as one on VHF, and there
-		// is far less room there.
-		c *= 3
+	c := Airtime(ShortFrame, false).Seconds() * 100
+	// The order of bands: see bands.go. Where the number of hops is the same
+	// the higher band wins, and a few hops on VHF or UHF win over one on HF.
+	switch p.group() {
+	case BandUHF:
+		c *= 0.7
+	case BandLow:
+		c *= 1.5
+	case BandHF:
+		return uint16(c * 12 / max(lk.Quality, 0.3))
 	}
+	c /= max(lk.Quality, 0.1)
 	return uint16(c)
 }
 
@@ -476,6 +482,11 @@ func (n *Node) nextHop(dst, exclude Addr) (Addr, *port, bool) {
 		return a, p, lk != nil
 	}
 	if a, p, ok := try(dst); ok {
+		if p.group() == BandHF {
+			if a, p, ok := n.detour(dst, exclude); ok {
+				return a, p, true
+			}
+		}
 		return a, p, true
 	}
 	if n.Cfg.Role == Backbone {

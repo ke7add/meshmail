@@ -49,6 +49,7 @@ type Config struct {
 	// From 0.3.25, for a station with several radios, and for HF.
 	Name    string `json:"name"`    // what the owner calls this radio
 	Band    string `json:"band"`    // "hf" for the sturdy modes HF needs; "" for FM on VHF and UHF
+	Group   string `json:"group"`   // from 0.3.28: "uhf", "low" (6 m), or "" for the VHF high band. Kept apart from Band, which older versions check
 	Off     bool   `json:"off"`     // the modem does not run, so other programs can use the radio
 	Mute    bool   `json:"mute"`    // listen only, whatever the station's own transmit switch says
 	Turns   bool   `json:"turns"`   // never send while another radio of this station with this set is sending or listening for an answer
@@ -140,6 +141,8 @@ func (c *Config) Check() error {
 	case c.PTT == "com" && c.ComPort == "":
 		return errors.New("Enter the serial port that keys the radio, such as COM4.")
 	case c.Band != "" && c.Band != "hf":
+		return errors.New("Choose which bands the radio is for.")
+	case c.Group != "" && c.Group != "uhf" && c.Group != "low":
 		return errors.New("Choose which bands the radio is for.")
 	case c.Band == "hf" && c.Kind != "builtin":
 		return errors.New("HF works with the built-in modem only.")

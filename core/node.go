@@ -64,6 +64,7 @@ type Port struct {
 	Name  string
 	Modem Modem
 	TxOff bool // this radio only listens, whatever the station's own switch says
+	Band  Band // which comes first where several radios reach a station; see bands.go
 	// Turns is set on radios that share an antenna or deafen each other.
 	// Those never transmit at the same moment, and one waits while another
 	// is being answered or is hearing something.
@@ -90,6 +91,12 @@ type Link struct {
 	Heard      time.Time
 	Quality    float64 // share of tries that were acknowledged
 	DownUntil  time.Time
+	away       bool // another radio is used if the station answers there, until it answers here; see bands.go
+	checks     int  // how often it has been asked since it was left
+	want, need int  // how many answers in a row it takes to come back, and how many are still to come
+	backTm     *Timer
+	backAt     time.Time // when it last came back
+	silent     int       // frames in a row unanswered, with nothing heard from it either
 	NoWide     time.Time
 	Their      float64   // how well the far station hears us, from its last acknowledgement
 	TheirAt    time.Time // when it said so about ordinary traffic; zero if it never has
@@ -183,6 +190,7 @@ type Node struct {
 	fd       map[Addr]advert
 	learn    map[Addr]learned
 	finds    map[Addr]*find
+	straight map[Addr]time.Time // stations HF is used for until then, because the way around it failed
 	lastDir  map[Addr]time.Time
 	xfers    map[MailID]*xfer
 	rxs      map[rxKey]*rxMail
@@ -243,14 +251,14 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 	n := &Node{L: l, Cfg: cfg, Store: st, rng: rand.New(rand.NewSource(seed)),
 		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{}, answered: map[Addr]time.Time{},
 		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
-		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{},
+		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{}, straight: map[Addr]time.Time{},
 		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}}
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
 	n.loadCopies()
 	for i, p := range ports {
-		pt := &port{n: n, i: i, name: p.Name, m: p.Modem, txOff: p.TxOff, turns: p.Turns}
+		pt := &port{n: n, i: i, name: p.Name, m: p.Modem, txOff: p.TxOff, turns: p.Turns, band: p.Band}
 		n.ports = append(n.ports, pt)
 		p.Modem.SetReceiver(func(rx Rx) {
 			if !n.stopped {
@@ -572,7 +580,7 @@ func (n *Node) meet(p *port, a Addr, snr float64) {
 		n.nb[a] = nb
 	}
 	if nb.Links[p.i] == nil {
-		nb.Links[p.i] = &Link{SNR: snr, Quality: 0.5, Heard: n.L.Now(), unmet: true}
+		nb.Links[p.i] = &Link{SNR: snr, Quality: 0.5, Heard: n.L.Now(), unmet: true, away: len(n.ports) > 1}
 		n.logf("%s sent us a frame on %s before we heard it call", a, p.name)
 	}
 }
@@ -615,6 +623,10 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		lk = &Link{SNR: snr, Quality: 0.9}
 		nb.Links[p.i] = lk
 		fresh = true
+	}
+	if len(n.ports) > 1 && (fresh || lk.unmet) {
+		// It is heard here. Whether it hears us too is not known yet.
+		lk.away = true
 	}
 	if lk.unmet {
 		lk.unmet, fresh = false, true
@@ -694,6 +706,10 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 			n.queueDir(f.Prev, n.allRecords()...)
 		}
 	}
+	if lk.away && (fresh || wasDown || lk.checks > 1) {
+		lk.checks = 0
+		n.checkBack(p, f.Prev, lk)
+	}
 	n.chooseHome()
 	if caps&capAsk != 0 && f.Next == Everyone && f.Prev == n.home {
 		n.register()
@@ -722,13 +738,22 @@ func (n *Node) chooseHome() {
 		}
 		return lk.SNR * lk.Quality
 	}
+	// The order of bands comes first here too; see bands.go.
+	place := func(a Addr) int {
+		if nb := n.nb[a]; nb != nil {
+			if p, lk := n.bestLink(nb); lk != nil {
+				return n.place(p, lk)
+			}
+		}
+		return 0
+	}
 	best, bs := None, 0.0
 	for _, nb := range n.sortedNeighbors() {
-		if s := score(nb.Addr); s > bs {
+		if s := score(nb.Addr); s > 0 && (best == None || place(nb.Addr) < place(best) || place(nb.Addr) == place(best) && s > bs) {
 			best, bs = nb.Addr, s
 		}
 	}
-	if cur := score(n.home); cur > 0 && bs < cur+8 {
+	if cur := score(n.home); cur > 0 && place(best) >= place(n.home) && bs < cur+8 {
 		return // stay put unless another is clearly better
 	}
 	if best == n.home {
@@ -778,29 +803,42 @@ func (n *Node) cost(p *port, a Addr, lk *Link) float64 {
 	return air.Seconds() / float64(max(size, 1)) / max(lk.Quality, 0.01)
 }
 
-// bestLink returns the usable link with the least expected airtime, or nil.
+// place ranks a link by the order of bands, those that answer first.
+func (n *Node) place(p *port, lk *Link) int {
+	if len(n.ports) == 1 {
+		return 0
+	}
+	at := int(p.group())
+	if lk.away {
+		at += 10
+	}
+	return at
+}
+
+// bestLink returns the usable link that comes first in the order of bands,
+// and within one band the one with the least expected airtime, or nil.
 // A radio that only listens, or whose modem is down, is passed over, unless
 // that is so of all of them: then mail waits for it as for a single radio.
 func (n *Node) bestLink(nb *Neighbor) (*port, *Link) {
-	now := n.L.Now()
 	var bp *port
 	var bl *Link
 	var best float64
+	var at int
 	anyLive := false
 	for _, p := range n.ports {
 		anyLive = anyLive || p.live()
 	}
 	for i, p := range n.ports {
 		lk := nb.Links[i]
-		if lk == nil || now.Sub(lk.Heard) > neighborExpiry || now.Before(lk.DownUntil) || anyLive && !p.live() {
+		if !n.usable(lk) || anyLive && !p.live() {
 			continue
 		}
 		c := n.cost(p, nb.Addr, lk)
 		if nb.via == i+1 {
 			c *= viaSlack
 		}
-		if bl == nil || c < best {
-			bp, bl, best = p, lk, c
+		if w := n.place(p, lk); bl == nil || w < at || w == at && c < best {
+			bp, bl, best, at = p, lk, c, w
 		}
 	}
 	if bp != nil {
@@ -908,7 +946,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	p.sawMail(f)
 	if nb := n.nb[f.Prev]; nb != nil {
 		if lk := nb.Links[p.i]; lk != nil {
-			lk.Heard = now
+			lk.Heard, lk.silent = now, 0
 			if rx.Six {
 				// A wide frame reads several dB lower than a standard one on the
 				// same path. Kept apart, so it does not pull the speed steps down.
@@ -1108,15 +1146,15 @@ func (n *Node) forward(p *port, f *Frame) {
 	n.Relayed++
 	n.relayVia(&g, nh, out, quick, func(ok bool) {
 		if !ok {
-			n.reroute(f, &g, nh)
+			n.reroute(f, &g, nh, out)
 		}
 	})
 }
 
 // reroute tries once more after a link failed, if there is another way.
-func (n *Node) reroute(orig, g *Frame, failed Addr) {
+func (n *Node) reroute(orig, g *Frame, failed Addr, was *port) {
 	nh, out, ok := n.nextHop(g.Dst, orig.Prev)
-	if !ok || nh == failed {
+	if !ok || nh == failed && out == was {
 		n.unreach(orig, n.whyNot(g.Dst))
 		return
 	}
@@ -1181,7 +1219,7 @@ func (n *Node) routeRun(t Type, dst Addr, payload []byte, noAck, follows bool, d
 			return
 		}
 		nh2, out2, ok2 := n.nextHop(dst, None)
-		if !ok2 || nh2 == nh {
+		if !ok2 || nh2 == nh && out2 == out {
 			done(false)
 			return
 		}
