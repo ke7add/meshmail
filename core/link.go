@@ -47,11 +47,12 @@ type txItem struct {
 	wideTries int
 	wide      bool
 	done      func(bool)
-	again     func()      // a position report or board frame: starts its wait over if mail begins to move while it is queued
-	turnAt    time.Time   // since when it has waited for another radio of this station
-	hold      func() bool // for a board frame, says whether it must wait
-	rodes     int         // chat frames sent ahead of it
-	rode      bool        // chat has just gone ahead of it in the same transmission
+	again     func()        // a position report or board frame: starts its wait over if mail begins to move while it is queued
+	turnAt    time.Time     // since when it has waited for another radio of this station
+	hold      func() bool   // for a board frame, says whether it must wait
+	rodes     int           // chat frames sent ahead of it
+	rode      bool          // chat has just gone ahead of it in the same transmission
+	make      func() *Frame // settles what goes only as it leaves, or nil for nothing after all
 }
 
 type airUse struct {
@@ -617,6 +618,12 @@ func (p *port) attempt() {
 	}
 	t.rode = false
 	p.q = p.q[1:]
+	if t.make != nil {
+		if t.f = t.make(); t.f == nil {
+			p.kick()
+			return
+		}
+	}
 	p.transmit(t)
 }
 

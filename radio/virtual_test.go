@@ -1,7 +1,6 @@
 package radio
 
 import (
-	"encoding/binary"
 	"fmt"
 	"os"
 	"slices"
@@ -25,6 +24,12 @@ type talk struct {
 	mail   int     // characters in messages that the first two stations keep sending each other
 	gone   bool    // the last station goes off without a word a third of the way through
 	hops   int
+	deaf   map[[2]int]bool
+	old    []int         // stations on an older version
+	quits  int           // who goes, if gone: counted from 1, 0 is the last
+	settle time.Duration // how long they have been on the air before the chat starts
+	quiet  bool          // the clouds' owners are not in the chat
+	before bool          // everyone chats as before 0.3.28
 }
 
 type said struct {
@@ -35,6 +40,7 @@ type said struct {
 	seen  map[int]time.Duration
 	told  time.Duration
 	sends int
+	lied  bool
 }
 
 func (s talk) name() string {
@@ -50,6 +56,18 @@ func (s talk) name() string {
 	}
 	if s.hops > 0 {
 		n += fmt.Sprintf(", hops %d", s.hops)
+	}
+	if s.deaf != nil {
+		n += fmt.Sprintf(", %d pairs deaf", len(s.deaf))
+	}
+	if s.old != nil {
+		n += fmt.Sprintf(", old %v", s.old)
+	}
+	if s.quits > 0 {
+		n += fmt.Sprintf(", %s is the one", s.calls[s.quits-1])
+	}
+	if s.quiet {
+		n += ", owner not in the chat"
 	}
 	return n
 }
@@ -136,7 +154,8 @@ func (s talk) run(t *testing.T, seeds int) tally {
 	lines, missed, toldAll, met, frames, mailOut, mailIn, refused := 0, 0, 0, 0, 0, 0, 0, 0
 	sends := [3]int{}
 	for seed := int64(1); seed <= int64(seeds); seed++ {
-		a := newTrio(t, seed, 1200*time.Millisecond, s.calls...)
+		a := newParty(t, seed, 1200*time.Millisecond, s.deaf, s.calls...)
+		a.run(s.settle)
 		dead := map[int]bool{}
 		for i, e := range a.ends {
 			i, was := i, e.rx
@@ -148,6 +167,12 @@ func (s talk) run(t *testing.T, seeds int) tally {
 		}
 		var who []int
 		for i := range s.calls {
+			if s.before || slices.Contains(s.old, i) {
+				a.node[i].ChatAsBefore()
+			}
+			if s.quiet && strings.Contains(s.calls[i], "-") {
+				continue
+			}
 			a.node[i].OnChat = func(core.Addr, string) {}
 			if s.hops > 0 {
 				a.node[i].SetChat(core.ChatConfig{Hops: s.hops})
@@ -186,7 +211,7 @@ func (s talk) run(t *testing.T, seeds int) tally {
 		for settle == 0 || since() < settle {
 			a.run(200 * time.Millisecond)
 			if s.gone && left < s.lines*2/3 && len(dead) == 0 {
-				k := len(s.calls) - 1
+				k := (s.quits + len(s.calls) - 1) % len(s.calls)
 				dead[k] = true
 				a.node[k].Stop()
 				who = slices.DeleteFunc(who, func(i int) bool { return i == k })
@@ -207,7 +232,7 @@ func (s talk) run(t *testing.T, seeds int) tally {
 			}
 			for _, x := range all {
 				for i := range s.calls {
-					if _, ok := x.seen[i]; ok || i == x.from {
+					if _, ok := x.seen[i]; ok || i == x.from || s.absent(i) {
 						continue
 					}
 					for _, l := range a.node[i].Chat().Lines {
@@ -221,16 +246,17 @@ func (s talk) run(t *testing.T, seeds int) tally {
 						if l.Mine && l.Num == x.num {
 							n := 0
 							for i, c := range s.calls {
-								if i != x.from && !dead[i] && slices.Contains(l.Heard, core.MustAddr(c)) {
+								if i != x.from && !dead[i] && !s.absent(i) && slices.Contains(l.Heard, core.MustAddr(c)) {
 									n++
 								}
 								if slices.Contains(l.Heard, core.MustAddr(c)) {
-									if _, ok := x.seen[i]; !ok && i != x.from {
+									if _, ok := x.seen[i]; !ok && i != x.from && !x.lied {
+										x.lied = true
 										t.Errorf("%s seed %d: told %s has %q, and it has not", s.name(), seed, c, x.text)
 									}
 								}
 							}
-							if n == len(s.calls)-1-len(dead) {
+							if n == s.present()-1-len(dead) {
 								x.told = since() - x.at
 							}
 						}
@@ -280,9 +306,9 @@ func (s talk) run(t *testing.T, seeds int) tally {
 			if x.lost {
 				met++
 			}
-			if p := x.f.Payload; x.f.Prev == x.f.Src && p[0] == 1 {
+			for _, l := range core.PackLines(x.f) {
 				for _, y := range all {
-					if y.from == x.from && y.num == binary.BigEndian.Uint32(p[2:]) {
+					if y.from == x.from && y.num == l.Num && core.MustAddr(s.calls[y.from]) == l.From {
 						y.sends++
 					}
 				}
@@ -297,7 +323,7 @@ func (s talk) run(t *testing.T, seeds int) tally {
 					last = max(last, d)
 				}
 			}
-			need := len(s.calls) - 1 - len(dead)
+			need := s.present() - 1 - len(dead)
 			if dead[x.from] {
 				need++
 			}
@@ -322,7 +348,7 @@ func (s talk) run(t *testing.T, seeds int) tally {
 				if x.f != nil {
 					h := ""
 					if x.f.Type == core.TChat {
-						h = []string{"?", "line", "GOT", "here", "left"}[min(4, x.f.Payload[0])]
+						h = []string{"?", "line", "GOT", "here", "left", fmt.Sprintf("PACK%v", core.PackLines(x.f))}[min(5, x.f.Payload[0])]
 					}
 					t.Logf("  air %6.1f-%6.1f %s type %d %s src %s %d B lost %v", (x.at - start.Sub(a.start)).Seconds(), (x.until - start.Sub(a.start)).Seconds(), s.calls[x.from], x.f.Type, h, x.f.Src, x.size, x.lost)
 				}
@@ -345,4 +371,15 @@ func (s talk) run(t *testing.T, seeds int) tally {
 	t.Logf("%-70s %3d lines, %2d missed someone; all had it after %.1f s, 90%% %.1f, worst %.1f; sent once %d, twice %d, more %d; writer told of all %d, after %.1f; %d of %d frames hit; mail %d/%d; refused %d",
 		s.name(), lines, missed, q(came, 50), q(came, 90), q(came, 100), sends[0], sends[1], sends[2], toldAll, q(knew, 50), met, frames, mailIn, mailOut, refused)
 	return tally{lines, missed, lines - sends[0], toldAll, fmt.Sprintf("%q,%d,%d,%.1f,%.1f,%d,%d,%d,%d,%.1f,%d,%d,%d,%d,%d\n", s.name(), lines, missed, q(came, 50), q(came, 90), sends[0], sends[1], sends[2], toldAll, q(knew, 50), met, frames, mailOut, mailIn, refused)}
+}
+
+func (s talk) absent(i int) bool { return s.quiet && strings.Contains(s.calls[i], "-") }
+
+func (s talk) present() (n int) {
+	for i := range s.calls {
+		if !s.absent(i) {
+			n++
+		}
+	}
+	return
 }

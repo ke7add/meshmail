@@ -572,6 +572,17 @@ line. A station says it only while it is in the chat and a screen has been open
 in the last ten minutes. You can read along without joining, and then yours
 sends nothing.
 
+**A busy chat.** With three or more stations one of them leads, as in a net: a
+cloud if there is one, otherwise a station that hears all the others, once lines
+start to meet on the air. It sends
+several lines on in one go and says who goes next. It is all automatic. In
+simulation, with a cloud and three stations typing whenever they like, 1 line in
+100 missed someone, and 36 in 100 without it. It also carries lines between two
+stations that cannot hear each other; there about 8 in 100 still miss someone.
+With five in the chat and one person writing at a time, a line takes longer
+than before, 10 to 12 seconds. It works when everyone in the chat has 0.3.28 or
+later. With one older station among them, chat goes as it did before.
+
 **Telling mail from chat.** Each has its own sound and its own count. Mail is a
 bell that rises, chat is two low knocks. The browser tab shows both counts: mail
 in a red square on the left, chat in a round teal one on the right. Each sound

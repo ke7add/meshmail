@@ -75,10 +75,68 @@ line feed between them. The `aprs` may become the name of another network later.
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
-| TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left" | 5-255 |
+| TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
+| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5 | 4, 8, 16, 32, 64, 128 |
+| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5 | 2, 4, 8, 16, 32, 64, 128 |
+| TChat line number in a receipt | up to `0xFDFFFFFF` a line; from 0.3.28: top byte `0xFF` the packs held, `0xFE` what the sender is (see "A busy chat") | |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
+
+## A busy chat
+
+From 0.3.28 several lines go in one frame, and one station hands out turns. A
+frame of kind 5 is a TChat frame to everyone with a hop limit of 1 and without
+a signature of its own. Each line in it is signed by the station that wrote it,
+exactly as if it had come alone, and is checked the same way. Numbers are big
+end first.
+
+| Bytes | What |
+|---|---|
+| 1 | 5 |
+| 1 | `0x10` |
+| 1 | flags: 1 turns follow; 2 the turns only say who has what, and nobody is to answer |
+| 4, if flag 1 | number of this pack, which comes round after 255; length of a long and of a short turn in 1/10 s; count of turns |
+| 10 for each turn | station (7); 1 for a long turn, 0 for a short one; which of the 16 packs before this one it is known to have (2), lowest bit for the newest |
+| 14 and more for each line | station that wrote it (7), frame ID (4), hop limit (1), length of what follows (2), then the signed contents of its TChat frame |
+
+A line of length 0 is only named: all should have heard it, and one that has
+not says so by leaving the pack out of its receipt. Receipts alone (kind 2) can
+stand in a pack too.
+
+**Turns.** They follow one another from the end of the pack, 50 ms after it. A
+station starts only within its own turn and when the channel is clear. In a
+short turn it sends its receipt, or a line that it has just been given. The
+leader goes again after the last turn. When nothing has come from it 2.5 s
+after that, anyone may speak. In a pack with no turns and without flag 2, another
+pack follows at once.
+
+**Who leads.** A cloud before others, then by callsign, each 4 s after the one
+before. A station leads only when it can hear everyone it chats with, and one
+that is not a cloud leads beside its cloud only when that one led before and has
+twice left a line unanswered. It gives the lead up to one that comes before it. After two
+rounds in which nobody at all answered it stops, and begins again 1 to 9 s later.
+
+With up to three others in the chat, no cloud, and everyone hearing everyone,
+nobody leads until a line has had to be sent again, and then for 3 minutes after
+the last time that happened. Ordinary receipts are quicker in such a chat.
+
+**Receipts to the leader.** They take the form of the others, a station and four
+bytes. With the leader's call, `0xFF`, the number of its last pack, and two bytes
+for that one and the 15 before, lowest bit for the newest. With the sender's own
+call, `0xFE`, then flags, 1 it has more to say and 2 it hears everyone itself,
+then two bytes for how many others it chats with. Versions before 0.3.28 take
+them for lines they do not know and leave them alone.
+
+**Beside older versions.** A station shows that it reads kind 5 by flag 2 of "I
+am here", by the byte after receipts alone, and by the `0xFE` receipt in a line.
+While anyone in the chat has sent one of these without it, no pack is sent and
+all goes as in 0.3.27. The same holds on HF and for a station that chats on more
+than one radio.
+
+The turns and who has what are not signed, as the link's acknowledgements are
+not. A forged one can waste time or show a wrong "got by", but it cannot put a
+word in anyone's mouth.
 
 ## Reading the sender's callsign
 

@@ -1,0 +1,183 @@
+package radio
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"meshmail/core"
+)
+
+// TestNet compares chat in a group as it was before 0.3.28 ("-") with how it
+// is now ("net"). NET=10 (seeds) go test ./radio -run TestNet$ -v; NET_ONLY
+// picks scenarios by name, NET_MODES the modes, NET_CSV a file.
+func TestNet(t *testing.T) {
+	seeds, _ := strconv.Atoi(os.Getenv("NET"))
+	if seeds == 0 {
+		t.Skip("set NET to the number of seeds")
+	}
+	c, a, b, d, e, f, c2 := "QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD", "QK4EEE", "QK5FFF", "QR2ZZZ-2"
+	pairs := func(l ...[2]int) map[[2]int]bool {
+		m := map[[2]int]bool{}
+		for _, p := range l {
+			m[p] = true
+		}
+		return m
+	}
+	settle := 30 * time.Minute
+	if d, err := time.ParseDuration(os.Getenv("NET_SETTLE")); err == nil {
+		settle = d
+	}
+	var all []talk
+	for _, pace := range []string{"free", "live", "spaced"} {
+		all = append(all,
+			talk{calls: []string{c, a}, writer: "all", pace: pace},
+			talk{calls: []string{c, a, b}, writer: "all", pace: pace},
+			talk{calls: []string{c, a, b}, writer: "all", pace: pace, quiet: true},
+			talk{calls: []string{c, a, b, d}, writer: "all", pace: pace},
+			talk{calls: []string{c, a, b, d, e}, writer: "all", pace: pace},
+			talk{calls: []string{a, b, d}, writer: "all", pace: pace},
+			talk{calls: []string{a, b, d, e, f}, writer: "all", pace: pace},
+			talk{calls: []string{c, a, c2, b}, writer: "all", pace: pace},
+			// The clients hear only the cloud.
+			talk{calls: []string{c, a, b, d}, writer: "all", pace: pace, deaf: pairs([2]int{1, 2}, [2]int{1, 3}, [2]int{2, 3})},
+			// No cloud, and the two outer stations hear only the middle one.
+			talk{calls: []string{a, b, d}, writer: "all", pace: pace, deaf: pairs([2]int{1, 2})},
+		)
+	}
+	all = append(all,
+		talk{calls: []string{c, a, b, d}, writer: "all", pace: "free", loss: 0.15},
+		talk{calls: []string{c, a, b, d}, writer: "all", pace: "live", loss: 0.15},
+		talk{calls: []string{c, a, b, d}, writer: "all", pace: "free", gone: true},
+		talk{calls: []string{c, a, b, d}, writer: "all", pace: "free", gone: true, quits: 1},
+		talk{calls: []string{c, a, b, d}, writer: "all", pace: "live", gone: true, quits: 1},
+		talk{calls: []string{a, b, d, e}, writer: "all", pace: "free", gone: true, quits: 1},
+		talk{calls: []string{c, a, b, d}, writer: "all", pace: "free", old: []int{2}},
+		talk{calls: []string{c, a, b, d}, writer: "all", pace: "live", old: []int{2}},
+		talk{calls: []string{c, a, b, d}, writer: "all", pace: "free", old: []int{0}},
+		talk{calls: []string{c, a, b}, writer: "all", pace: "live", mail: 7500},
+		talk{calls: []string{c, a, b}, writer: "all", pace: "free", mail: 7500},
+	)
+	modes := []string{"-", "net"}
+	if m := os.Getenv("NET_MODES"); m != "" {
+		modes = strings.Split(m, ",")
+	}
+	rows := make([]string, len(all)*len(modes))
+	t.Run("all", func(t *testing.T) {
+		for i, s := range all {
+			if o := os.Getenv("NET_ONLY"); !strings.Contains(s.name()+"$", o) {
+				continue
+			}
+			for j, m := range modes {
+				s := s
+				s.before, s.lines, s.settle = m == "-", 12, settle
+				t.Run(m, func(t *testing.T) {
+					t.Parallel()
+					rows[i*len(modes)+j] = m + "," + s.run(t, seeds).row
+				})
+			}
+		}
+	})
+	if p := os.Getenv("NET_CSV"); p != "" {
+		os.WriteFile(p, []byte("mode,scenario,lines,missed_someone,seconds_median,seconds_90th,sent_once,sent_twice,sent_more,writer_told_all,told_median,frames_hit,frames,mail_sent,mail_arrived,refused\n"+strings.Join(rows, "")), 0644)
+	}
+}
+
+// TestChatGroup has everyone in a group type whenever they like, so that
+// lines often meet on the air. Before 0.3.28 a third to three quarters of
+// them missed somebody in companies like these.
+func TestChatGroup(t *testing.T) {
+	c, a, b, d := "QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"
+	hidden := map[[2]int]bool{{1, 2}: true, {1, 3}: true, {2, 3}: true}
+	for _, x := range []struct {
+		talk
+		missed int // at most this many lines in 100 may miss someone
+	}{
+		{talk{calls: []string{c, a, b, d}, writer: "all"}, 6},
+		{talk{calls: []string{a, b, d}, writer: "all"}, 5},
+		{talk{calls: []string{c, a, b, d}, writer: "all", deaf: hidden}, 18},
+		{talk{calls: []string{a, b, d}, writer: "all", deaf: map[[2]int]bool{{1, 2}: true}}, 18},
+		{talk{calls: []string{c, a, b, d}, writer: "all", gone: true, quits: 1}, 15},
+		{talk{calls: []string{c, a, b, d}, writer: "all", loss: 0.15}, 22},
+	} {
+		x := x
+		x.pace, x.lines, x.settle = "free", 12, 30*time.Minute
+		t.Run(x.name(), func(t *testing.T) {
+			t.Parallel()
+			if n := x.run(t, 20); n.missed*100 > x.missed*n.lines {
+				t.Errorf("%d of %d lines missed someone", n.missed, n.lines)
+			}
+		})
+	}
+}
+
+// TestChatGroupOld has one station on a version that does not read a frame of
+// several lines. The chat must be no worse than when
+// all are on that version.
+func TestChatGroupOld(t *testing.T) {
+	for _, old := range []int{0, 2} {
+		s := talk{calls: []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, writer: "all", pace: "free", lines: 12, settle: 30 * time.Minute}
+		was := s
+		was.before = true
+		s.old = []int{old}
+		t.Run(s.name(), func(t *testing.T) {
+			t.Parallel()
+			if now, then := s.run(t, 20), was.run(t, 20); (now.missed-then.missed)*100 > 8*now.lines {
+				t.Errorf("%d of %d lines missed someone, and %d when all are on the older version", now.missed, now.lines, then.missed)
+			}
+		})
+	}
+}
+
+// TestPackForged changes frames of several lines on the way, as noise or
+// someone with ill intent would. Nobody may be shown a line that its writer
+// did not write.
+func TestPackForged(t *testing.T) {
+	a := newTrio(t, 1, 1200*time.Millisecond, "QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD")
+	for _, n := range a.node {
+		n.OnChat = func(core.Addr, string) {}
+		n.ChatJoin(false)
+	}
+	a.run(30 * time.Minute)
+	wrote := map[string]bool{}
+	packs, done := 0, len(a.log)
+	for k := 0; k < 40; k++ {
+		for _, n := range a.node {
+			if text := n.Cfg.Call.String() + " writes " + strconv.Itoa(k); a.rng.Intn(2) == 0 && n.ChatSend(text) == nil {
+				wrote[text] = true
+			}
+		}
+		a.run(time.Duration(5+a.rng.Intn(20)) * time.Second)
+		for ; done < len(a.log); done++ {
+			x := a.log[done]
+			if x.f == nil || x.f.Type != core.TChat || x.f.Payload[0] != 5 {
+				continue
+			}
+			packs++
+			for range 30 {
+				f := *x.f
+				f.Payload = append([]byte(nil), f.Payload...)
+				if f.ID += uint32(a.rng.Intn(1000)) + 1; a.rng.Intn(4) == 0 {
+					f.Payload = f.Payload[:a.rng.Intn(len(f.Payload))+1]
+				}
+				for range 1 + a.rng.Intn(3) {
+					f.Payload[a.rng.Intn(len(f.Payload))] = byte(a.rng.Intn(256))
+				}
+				a.ends[a.rng.Intn(len(a.ends))].rx(core.Rx{Data: f.Encode(), SNR: 20})
+			}
+		}
+	}
+	a.run(3 * time.Minute)
+	for _, n := range a.node {
+		for _, l := range n.Chat().Lines {
+			if !wrote[l.Text] {
+				t.Errorf("%s shows a line that nobody wrote: %q from %s", n.Cfg.Call, l.Text, l.From)
+			}
+		}
+	}
+	if packs < 20 {
+		t.Errorf("only %d frames of several lines", packs)
+	}
+}

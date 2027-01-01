@@ -1032,6 +1032,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	}
 	if f.Type == TChat {
 		n.chatEcho(f)
+		n.netHeard(p, f)
 	}
 	k := seenKey(f.Src, f.ID)
 	_, dup := n.seen[k]

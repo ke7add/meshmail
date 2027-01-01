@@ -79,7 +79,7 @@ func (p *port) rideBefore(t *txItem) bool {
 	if len(p.rides) > 0 {
 		r = p.rides[0]
 		p.rides = p.rides[1:]
-	} else if i := slices.IndexFunc(p.q, func(q *txItem) bool { return q.f.Type == TChat }); i >= 0 && p.mailWith(t.f.Next) {
+	} else if i := slices.IndexFunc(p.q, func(q *txItem) bool { return q.f.Type == TChat && q.make == nil }); i >= 0 && p.mailWith(t.f.Next) {
 		r = p.q[i] // it was to go by itself, but this is sooner
 		p.q = slices.Delete(p.q, i, i+1)
 	} else {
