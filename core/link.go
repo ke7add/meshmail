@@ -1336,10 +1336,13 @@ func (n *Node) cleanMessage(p *port, lk *Link, to Addr, pieces int) {
 // seconds alone was not enough: when a piece is lost, the gap before it is
 // sent again is longer than that.
 func (n *Node) mailMoving(p *port) bool {
+	return !p.lastMail.IsZero() && n.L.Now().Sub(p.lastMail) < 8*time.Second || n.mailOpen()
+}
+
+// mailOpen says whether this station is itself in the middle of a message. When
+// its last one has just ended, nothing of it will follow.
+func (n *Node) mailOpen() bool {
 	now := n.L.Now()
-	if !p.lastMail.IsZero() && now.Sub(p.lastMail) < 8*time.Second {
-		return true
-	}
 	for _, x := range n.xfers {
 		if !x.over && !x.began.IsZero() && now.Sub(x.began) < 3*time.Minute {
 			return true
