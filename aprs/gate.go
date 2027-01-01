@@ -32,6 +32,14 @@ type Config struct {
 	Login   string
 	Pass    Passcode
 	Version string
+
+	// OnMessage is given the messages that come from APRS-IS. Without it the
+	// gateway goes one way only and nothing that comes in is even read.
+	// OnInternet is told of stations that are on APRS-IS themselves, and OnGate
+	// of other iGates that pass messages for the same stations. They are called from the gateway's own goroutine.
+	OnMessage  func(Message)
+	OnInternet func(call string)
+	OnGate     func(call string)
 }
 
 // View is what the screens show. It has nothing secret in it.
@@ -43,7 +51,8 @@ type View struct {
 	Late   int    `json:"late"` // refused for a clock that is far off
 }
 
-// Gate is a one-way gateway. Offer may be called from anywhere and never waits.
+// Gate passes positions to APRS-IS, and messages both ways if it is asked to.
+// Its methods may be called from anywhere and, except for Stop, never wait.
 type Gate struct {
 	cfg  Config
 	quit chan struct{}
@@ -55,6 +64,8 @@ type Gate struct {
 	view    View
 	waiting map[string]Report    // the newest of each station
 	sent    map[string]time.Time // when each last went
+	say     []string             // messages to put on APRS
+	filter  string               // what to ask the server for
 }
 
 // Start connects, and stays connected until Stop.
@@ -96,10 +107,7 @@ func (g *Gate) Offer(r Report) {
 		return
 	}
 	g.waiting[r.Call] = r
-	select {
-	case g.wake <- struct{}{}:
-	default:
-	}
+	g.poke()
 }
 
 // due takes out the reports that may go now.
@@ -128,6 +136,9 @@ func (g *Gate) due() []Report {
 func (g *Gate) status(ok bool, s string) {
 	g.mu.Lock()
 	g.view.OK, g.view.Status = ok, s
+	if !ok {
+		g.say = nil // the station tries them again
+	}
 	g.mu.Unlock()
 }
 
@@ -202,23 +213,31 @@ func (g *Gate) session() (in bool, err error) {
 	conn.SetDeadline(time.Time{})
 	g.status(true, "Connected to "+g.cfg.Server+" as "+g.cfg.Login+".")
 
-	// Everything the server sends from here on is read and thrown away.
 	lost := make(chan error, 1)
+	gone := make(chan struct{})
+	defer func() { conn.Close(); <-gone }() // so that nothing comes in after Stop
 	go func() {
-		b := make([]byte, 4096)
+		defer close(gone)
+		long := false
 		for {
 			conn.SetReadDeadline(time.Now().Add(silence))
-			if _, err := rd.Read(b); err != nil {
+			b, err := rd.ReadSlice('\n')
+			if err != nil && err != bufio.ErrBufferFull {
 				lost <- err
 				return
 			}
+			if err == nil && !long {
+				g.read(strings.TrimRight(string(b), "\r\n"))
+			}
+			long = err != nil // no packet is this long: skip the rest of it too
 		}
 	}()
+	asked := ""
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
 		for _, r := range g.due() {
-			line := r.packet(g.cfg.Login) + "\r\n"
+			line := r.packet(g.cfg.Login, g.cfg.OnMessage != nil) + "\r\n"
 			if len(line) > maxLine {
 				continue
 			}
@@ -229,6 +248,12 @@ func (g *Gate) session() (in bool, err error) {
 			g.mu.Lock()
 			g.view.Sent++
 			g.mu.Unlock()
+		}
+		for _, l := range g.words(&asked) {
+			conn.SetWriteDeadline(time.Now().Add(loginWait))
+			if _, err := conn.Write([]byte(l + "\r\n")); err != nil {
+				return true, plain(err)
+			}
 		}
 		select {
 		case <-g.quit:

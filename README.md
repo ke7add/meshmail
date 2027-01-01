@@ -408,7 +408,7 @@ says how the map is made.
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, in Setup under "My position" and "iGate to aprs.fi". The Stations
+them on, in Setup under "My position" and "iGate to APRS". The Stations
 screen shows everyone whose place is known. Both have worked with two stations on the air
 and the real APRS-IS.
 
@@ -424,12 +424,45 @@ each report on once, never further than 4 hops, and at most one a minute for a
 station. Tick "For the mesh only" to ask iGates to leave yours out.
 
 **The internet cloud (iGate)** needs a real radio, internet, and your own APRS-IS passcode.
-It goes one way: nothing from the internet reaches the radio. It passes on
+It goes one way unless you also pass on messages (below): nothing from the internet reaches the radio. It passes on
 only signed reports, at most one a minute for a station, and none whose clock
 is more than 15 minutes off. Give it a callsign and number that no other APRS
 program of yours is using. The passcode is kept in the file `aprs-passcode`
 in the data folder, readable by you alone; no screen or log shows it. APRS-IS
 does not encrypt it on the way to the server.
+
+**Messages to and from APRS.** An iGate can also pass short messages, both ways.
+This is a switch of its own, off to begin with, under Setup, "iGate to APRS". It
+has been tried only in simulation, with a stand-in for APRS-IS.
+
+- *From a phone to SkyHop73:* send an ordinary APRS message to the station's
+  callsign, such as KE7ADD-2. The iGate sends it on as mail. The phone is told
+  it arrived only when the station itself has it, which takes longer than usual
+  on APRS, so the phone's program may try more than once. The station gets it once.
+- *From SkyHop73 to APRS:* press Reply, or Write a message and choose "Someone on
+  APRS". Up to 67 characters, sent under your own callsign through an iGate,
+  usually your home cloud. Your Sent folder says whether the other side
+  confirmed it. The iGate tries six times in about 15 minutes.
+- The phone needs a callsign and number that no SkyHop73 station uses.
+- A station that is off or out of reach gets its message when it is back, within
+  a day. After that it is dropped.
+- Messages from APRS are marked "not verified" everywhere. The signature on them
+  is the iGate's. Older versions show them as mail from the iGate with "APRS, not
+  verified" as the subject. To answer, a station needs 0.3.28.
+- If two iGates hear the same message, the station's own home cloud passes it on.
+  Should both do so, the station still gets it once.
+
+*If you run the iGate:* text from strangers goes out on your transmitter, under
+your callsign. It does so only while you have both switched this on and switched
+transmit on. In the United States, rule 97.219 makes the first station to pass a
+message on answer for what it says unless it knows who sent it, and a callsign
+on APRS-IS proves little. So look through the list on that page, which keeps
+what was passed on for 30 days, and block whoever does not belong on the air.
+One press stops everything still waiting. Only messages to your own stations
+are let in: at most 1 a minute and 10 an hour for one station, 10 an hour from
+one sender and 30 an hour in all. They are not sent on by HF from the iGate, where the rules
+for a station that sends by itself are stricter. Other countries have other
+rules. This is our reading of the rules, not legal advice.
 
 **From a GPS.** The place can come from a GPS instead of being typed in. Pick
 it under "Where the place comes from" in Setup, My position. "Whichever is
@@ -567,8 +600,7 @@ Real: messages, signatures, receipts, mailboxes, hop limit, route tables,
 directory, retries and storage on disk, and the modem when "A real radio" is
 chosen. Simulated: the practice channel, with guessed range, collisions and loss.
 
-Not in this version: links to other regions by internet, APRS messages, and
-links to Winlink. HF is in this version, but has not been tried on the air.
+Not in this version: links to other regions by internet, and links to Winlink. HF is in this version, but has not been tried on the air.
 
 Known limits:
 
@@ -638,7 +670,7 @@ lost, everyone has to install the next version by hand.
 - `web/guide.js` the first screen and the guided setup.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
-- `aprs/`, `aprs.go` the one-way gateway to APRS-IS.
+- `aprs/`, `aprs.go` the gateway to APRS-IS, and `core/outside.go` messages to and from it.
 - `gps/` finds and reads a GPS: NMEA on a port, Garmin's USB protocol, `gpsd`, or
   Windows' location service. It reaches a station as a `PositionSource` (`core/position.go`).
 - `modem/build.sh` fetches and builds modem73 for the three kinds of computer.

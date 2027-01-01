@@ -237,6 +237,8 @@ type Node struct {
 	bd board // the bulletin board, see board.go
 	ct chat  // live chat, see chat.go
 
+	out outside // messages to and from APRS, see outside.go
+
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
 	KeyChanged    map[Addr]time.Time // stations heard signing with a different key than the one on file

@@ -57,7 +57,7 @@ function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 100
 const pages = [["dashboard", "Dashboard"], ["mail", "Mailbox"], ["chat", "Chat"], ["board", "Bulletins"], ["stations", "Stations"], ["setup", "Setup"], ["region", "Practice region"]];
 // Some of them have tabs. Each tab is a screen of its own in show, and the
 // menu opens the tab used last.
-const tabs = { stations: [["stations", "In reach"], ["routes", "Routes"]], setup: [["guide", "Guide"], ["station", "Station"], ["radio", "Radio"], ["positions", "My position"], ["igate", "iGate to aprs.fi"], ["boardset", "Bulletin board"], ["updates", "Updates"]] };
+const tabs = { stations: [["stations", "In reach"], ["routes", "Routes"]], setup: [["guide", "Guide"], ["station", "Station"], ["radio", "Radio"], ["positions", "My position"], ["igate", "iGate to APRS"], ["boardset", "Bulletin board"], ["updates", "Updates"]] };
 const tabNow = { stations: "stations", setup: "station" };
 const parent = id => Object.keys(tabs).find(k => tabs[k].some(t => t[0] === id)) || id;
 const title = id => { const k = parent(id); return [h("h1", {}, pages.find(p => p[0] === k)[1]),
@@ -154,7 +154,7 @@ function incoming() {
   if (!m || hushed === m.id || page === "mail" && folder === "inbox" && !whose) { if (!bar.hidden) { bar.hidden = true; bar.dataset.k = ""; } return; }
   if (bar.dataset.k === key && !bar.hidden) return;
   bar.dataset.k = key;
-  bar.replaceChildren(h("span", {}, fresh.length > 1 ? fresh.length + " new messages. The newest is from " : "New message from ", h("strong", {}, m.from), m.subject ? ": " + m.subject : ""),
+  bar.replaceChildren(h("span", {}, fresh.length > 1 ? fresh.length + " new messages. The newest is from " : "New message from ", h("strong", {}, fromWho(m)), m.aprs ? " (not verified): " + subjectOf(m) : m.subject ? ": " + m.subject : ""),
     h("button", { type: "button", class: "go", onclick: () => { leave(); folder = "inbox"; page = "mail"; pick(m); window.scrollTo(0, 0); } }, "Read it"),
     h("button", { type: "button", onclick: () => { hushed = m.id; bar.hidden = true; } }, "Close"));
   bar.hidden = false;
@@ -183,7 +183,23 @@ function callsigns() {
   e.value = whose || S.settings.call;
   return h("label", { class: "whose" }, "Mail under the callsign", e);
 }
+// Messages to and from people on APRS go through an iGate. What comes from
+// there is shown as theirs but never as signed: see aprsMail in app.go.
+const outwho = m => m.aprs.call + " on APRS";
+const fromWho = m => m.aprs && m.aprs.from ? outwho(m) : m.from;
+const toWho = m => m.aprs && !m.aprs.from ? outwho(m) : m.to;
+const UNSURE = "Not verified: from APRS by internet";
+const subjectOf = m => m.aprs ? m.body.slice(0, 70) : m.subject || (m.kind ? "Receipt" : "(no subject)");
+function aprsVia() { // the iGate used last, this station if it is one, or the home cloud
+  if (S.aprs && S.aprs.messages.on) return S.settings.call;
+  const l = [...S.mail.inbox.filter(m => m.aprs).map(m => [m.time, m.from]), ...S.mail.sent.filter(m => m.aprs && m.aprs.state !== "failed").map(m => [m.time, m.to])].sort((a, b) => b[0] - a[0]);
+  return l.length ? l[0][1] : S.me.home || "";
+}
+// plain turns the curly quotes and dashes that phones type into ones APRS can carry in one byte.
+const plain = t => t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, "-").replace(/\u2026/g, "...").replace(/\s+/g, " ").trim();
 function status(m, box = folder) {
+  if (m.aprs && m.aprs.from) return box === "held" ? "For " + m.to + ". " + UNSURE : UNSURE;
+  if (m.aprs && box === "sent" && m.status === "delivered") return { confirmed: "Confirmed by " + outwho(m), failed: "Not confirmed: " + m.aprs.note }[m.aprs.state] || (m.to === S.settings.call ? "Waiting for " : "The iGate " + m.to + " has it. Waiting for ") + m.aprs.call + " to confirm";
   if (box === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
   if (box === "held") return "For " + m.to + (m.kind === 1 ? ", a receipt" : m.kind === 2 ? ", a delivery notice" : "");
   if (whose && m.status === "waiting") return "Not delivered when the callsign changed";
@@ -239,8 +255,8 @@ show.mail = {
         arm === "bulk" ? h("span", { class: "note" }, "This cannot be undone. Press again to remove them.") : null)
         : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }), h("span", { class: "note" }, "Ctrl-click and Shift-click work too"))) : null,
       list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || whose || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: e => whose ? pick(m) : choose(e, m, list) },
-        h("span", { class: "top" }, mono((sel ? (sel.has(m.id) ? "\u2611 " : "\u2610 ") : "") + (folder === "sent" ? m.to : m.from)), h("span", {}, when(m.time))),
-        h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, whose ? "Nothing here." : "Nothing here yet." + (folder === "inbox" && (S.boxes || []).length ? " Mail from before you changed your callsign is under “Mail under the callsign” above." : "")));
+        h("span", { class: "top" }, mono((sel ? (sel.has(m.id) ? "\u2611 " : "\u2610 ") : "") + (folder === "sent" ? toWho(m) : fromWho(m))), h("span", {}, when(m.time))),
+        h("span", { class: "subj" }, subjectOf(m)), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, whose ? "Nothing here." : "Nothing here yet." + (folder === "inbox" && (S.boxes || []).length ? " Mail from before you changed your callsign is under “Mail under the callsign” above." : "")));
     let right = $("compose");
     if (!draft) right = cur ? reader(cur) : h("p", { class: "note" }, list.length ? "Pick a message to read it." : "");
     else if (!right || right.dataset.id !== String(draft.id)) right = compose();
@@ -299,13 +315,15 @@ async function act(action, id) { try { await call("/api/mail", { action, id }); 
 function pick(m) { open = m.id; draft = null; undo = null; if (folder === "inbox" && !m.read && !whose) act("read", m.id); draw(true); }
 function reader(m) {
   const key = { first: "Signed. This is the first message seen from this callsign, so its key is now remembered.", same: "Signed with the same key as before.", changed: "Warning: this callsign used a different key before. Someone else may be using the callsign, or the sender set up a new computer." }[m.keyState];
-  const P = parts(m.body);
-  return h("article", { class: "stack" }, h("h2", {}, m.subject || (m.kind ? "Receipt" : "(no subject)")),
-    h("p", { class: "note" }, "From ", mono(m.from), " to ", mono(m.to), ", " + new Date(m.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
+  const A = m.aprs, P = A ? { text: m.body, files: [] } : parts(m.body);
+  return h("article", { class: "stack" }, h("h2", {}, A ? "APRS message" : m.subject || (m.kind ? "Receipt" : "(no subject)")),
+    A && A.from ? h("p", { class: "box" }, h("strong", {}, "Not verified. "), "This came from APRS by internet, where anyone can use any callsign. The iGate ", mono(m.from), " passed it on and signed it. ", mono(A.call), " did not.") : null,
+    A && !A.from ? h("p", { class: "note" }, status(m, "sent") || null) : null,
+    h("p", { class: "note" }, "From ", mono(fromWho(m)), " to ", mono(toWho(m)), A && m.from !== m.to ? " through the iGate " + (A.from ? m.from : m.to) : "", ", " + new Date(m.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
     P.text ? h("p", { class: "body" }, P.text) : null,
-    P.files.length ? h("div", { class: "box" }, h("h3", {}, P.files.length > 1 ? "Files sent with this message" : "File sent with this message"), h("div", { class: "row" }, P.files.map(fileLink)), h("p", { class: "note" }, "SkyHop73 cannot tell what is in a file. Open it only if you trust ", mono(m.from), ".")) : null, key ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
+    P.files.length ? h("div", { class: "box" }, h("h3", {}, P.files.length > 1 ? "Files sent with this message" : "File sent with this message"), h("div", { class: "row" }, P.files.map(fileLink)), h("p", { class: "note" }, "SkyHop73 cannot tell what is in a file. Open it only if you trust ", mono(m.from), ".")) : null, key && (!A || m.keyState === "changed") ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
     m.steps && m.steps.length ? h("div", { class: "box" }, h("h3", {}, folder === "inbox" ? "How it got here" : "Where this message is"), h("ol", { class: "steps", "aria-live": "polite" }, m.steps.map(x => h("li", {}, x.text, h("time", {}, clock(x.at)))))) : null,
-    h("div", { class: "row" }, folder === "inbox" ? btn("Reply", () => write(m.from, /^Re: /.test(m.subject) ? m.subject : [..."Re: " + m.subject].slice(0, 60).join("")), { main: true }) : null,
+    h("div", { class: "row" }, folder === "inbox" ? btn("Reply", () => A ? writeAPRS(A.call, m.from) : write(m.from, /^Re: /.test(m.subject) ? m.subject : [..."Re: " + m.subject].slice(0, 60).join("")), { main: true }) : null,
       whose ? null : folder === "trash" ? btn("Put back", () => { open = null; act("restore", m.id); }) : null,
       whose ? null : btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => {
         if (folder === "held" && !confirmOnce(m.id)) return;
@@ -314,10 +332,11 @@ function reader(m) {
 }
 let arm = null;
 function confirmOnce(id) { if (arm === id) { arm = null; return true; } arm = id; draw(true); return false; }
-function write(to, subject) { if (whose) { leave(); folder = "inbox"; open = null; } page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) f.elements[to ? 2 : 0].focus(); }); }
+function write(to, subject) { if (whose) { leave(); folder = "inbox"; open = null; } page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) (to ? f.querySelector("textarea") : f.querySelector("input")).focus(); }); }
+function writeAPRS(call, via) { write(call, ""); Object.assign(draft, { aprs: true, via: via || "" }); }
 function known() {
   const all = new Set();
-  for (const m of [...S.mail.inbox.map(m => m.from), ...S.mail.sent.map(m => m.to)]) all.add(m);
+  for (const m of [...S.mail.inbox.filter(m => !m.aprs).map(m => m.from), ...S.mail.sent.filter(m => !m.aprs).map(m => m.to)]) all.add(m);
   for (const n of S.me.neighbors) all.add(n.call);
   for (const x of S.sites || []) if (x.role === "station") all.add(x.call);
   all.delete(S.settings.call);
@@ -329,10 +348,12 @@ function compose() {
   const f = h("form", { id: "compose", class: "stack", "data-id": draft.id, onsubmit: async e => {
     e.preventDefault(); go.disabled = true; err.hidden = true;
     try {
-      const r = await call("/api/send", { to: to.value, subject: subj.value, body: whole() });
+      const r = await call("/api/send", kind.value ? { aprs: true, to: to.value, via: via.value, body: plain(body.value) } : { to: to.value, subject: subj.value, body: whole() });
       draft = null; f.remove(); folder = "sent"; open = r.id; await refresh();
     } catch (x) { err.textContent = x.message; err.hidden = false; go.disabled = false; }
   } }, h("h2", {}, "New message"));
+  const kind = h("select", { onchange: () => turn() }, h("option", { value: "" }, "A SkyHop73 station"), h("option", { value: "aprs" }, "Someone on APRS, by internet")); kind.value = draft.aprs ? "aprs" : "";
+  const via = h("input", { value: draft.via || aprsVia(), autocomplete: "off", spellcheck: "false", maxlength: 12 });
   const to = h("input", { value: draft.to, list: "calls", autocomplete: "off", spellcheck: "false", maxlength: 12, required: true });
   const subj = h("input", { value: draft.subject, maxlength: 60 });
   const body = h("textarea", { rows: 7 });
@@ -359,6 +380,12 @@ function compose() {
     reading--; count();
   });
   const count = () => {
+    if (kind.value) {
+      const n = bytes(plain(body.value)), bad = /[|~{]/.test(body.value);
+      size.textContent = bad ? "APRS cannot carry the characters | ~ and {." : n > 67 ? "Too long: " + n + " of 67 characters." : n + " of 67 characters. This goes on the internet, where anyone can read it and it may be kept for years.";
+      go.disabled = bad || n > 67 || !n;
+      return;
+    }
     files.replaceChildren(...att.map((a, i) => h("div", { class: "row" }, h("span", {}, a.name + " (" + a.size.toLocaleString() + " bytes)"), btn("Remove", () => { att.splice(i, 1); count(); }))));
     const all = bytes(whole()), n = 130 + bytes(subj.value) + all, one = n <= 205, me = S.me, over = all > 60000;
     // From this station's own radio. A repeater answers every piece; a station
@@ -371,9 +398,21 @@ function compose() {
     size.textContent = over ? (att.length ? "Too big: the message and its files can be 60,000 characters in all, which is about 44,000 bytes of file. This is " + all.toLocaleString() + "." : "Too long: 60,000 characters is the most.") : `About ${time} of airtime${how}.${sec > 120 ? " Others on the channel will mostly have to wait." : ""} Anyone listening can read this: messages are signed, not hidden.`;
     go.disabled = over || reading > 0;
   };
-  to.addEventListener("input", count); subj.addEventListener("input", count); body.addEventListener("input", count); count();
-  f.append(h("label", { class: "f" }, "To (callsign)", to), h("datalist", { id: "calls" }, known().map(c => h("option", { value: c }))), h("label", { class: "f" }, "Subject", subj), h("label", { class: "f" }, "Message", body), h("label", { class: "f" }, "Attach small files (about 44,000 bytes in all)", pickFile), files, size, err,
+  to.addEventListener("input", count); subj.addEventListener("input", count); body.addEventListener("input", count);
+  const list = h("datalist", { id: "calls" });
+  const mesh = [h("label", { class: "f" }, "Subject", subj), h("label", { class: "f" }, "Attach small files (about 44,000 bytes in all)", pickFile), files];
+  const aprs = [h("label", { class: "f" }, h("span", {}, "Through the iGate", h("span", { class: "more" }, "A SkyHop73 station with internet whose owner passes messages on. Yours is usually your home cloud.")), via)];
+  const turn = () => {
+    const on = !!kind.value;
+    for (const e of mesh) e.hidden = on;
+    for (const e of aprs) e.hidden = !on;
+    via.required = on;
+    list.replaceChildren(...(on ? [...new Set([...S.mail.inbox, ...S.mail.sent].filter(m => m.aprs).map(m => m.aprs.call))].sort() : known()).map(c => h("option", { value: c })));
+    count();
+  };
+  f.append(h("label", { class: "f" }, "To", kind), h("label", { class: "f" }, "Callsign", to), list, mesh[0], h("label", { class: "f" }, "Message", body), mesh[1], files, aprs[0], size, err,
     h("div", { class: "row" }, go, btn("Cancel", () => { draft = null; f.remove(); draw(true); })));
+  turn();
   return f;
 }
 
@@ -570,7 +609,7 @@ function bowner() {
 const symbols = [["\\(", "Cloud"], ["/-", "House"], ["/>", "Car"], ["/k", "Truck"], ["/[", "Person on foot"], ["/;", "Campsite"], ["/Y", "Boat"], ["/#", "Repeater"], ["/r", "Tower"]];
 // What is being typed is kept here, so a redraw does not undo it.
 let pdraft = null;
-const pfresh = () => { const a = S.settings.aprs; return { lat: a.lat || a.lon ? String(a.lat) : "", lon: a.lat || a.lon ? String(a.lon) : "", symbol: a.symbol, comment: a.comment, meshOnly: a.meshOnly, minutes: String(a.minutes), hops: String(a.hops), follow: a.follow, login: a.login, server: a.server }; };
+const pfresh = () => { const a = S.settings.aprs; return { lat: a.lat || a.lon ? String(a.lat) : "", lon: a.lat || a.lon ? String(a.lon) : "", symbol: a.symbol, comment: a.comment, meshOnly: a.meshOnly, minutes: String(a.minutes), hops: String(a.hops), follow: a.follow, login: a.login, server: a.server, block: a.block }; };
 // The place may come from a GPS. gpsList is what this computer has, asked for
 // when the screen is opened, because looking takes a moment.
 let gpsList = null, gpsLine = null;
@@ -639,7 +678,7 @@ show.positions = {
   }
 };
 show.igate = {
-  key: () => { const a = S.aprs || {}; return [S.settings.aprs, S.settings.mode, S.settings.call, a.haveCode, a.gate]; },
+  key: () => { const a = S.aprs || {}; return [S.settings.aprs, S.settings.mode, S.settings.call, a.haveCode, a.gate, a.messages]; },
   draw(root) {
     const c = S.settings, a = c.aprs, v = S.aprs || {}, real = c.mode === "radio", d = pdraft || (pdraft = pfresh());
     const txt = (k, o) => h("input", { value: d[k], spellcheck: "false", autocomplete: "off", "data-k": "p" + k, ...o, oninput: e => { d[k] = e.target.value; } });
@@ -647,7 +686,7 @@ show.igate = {
     const saveCode = async t => { pblur(); try { await call("/api/aprs/passcode", { passcode: t }); code.value = ""; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); };
     root.replaceChildren(...title("igate"),
         h("div", { class: "stack narrow" },
-          h("p", {}, "With this on, a station that has internet passes the positions it hears to APRS-IS, the network aprs.fi reads. It goes one way: nothing comes back from the internet to the radio. You answer for what your iGate passes on."),
+          h("p", {}, "With this on, a station that has internet passes the positions it hears to APRS-IS, the network aprs.fi reads. It goes one way unless you also pass on messages, below. You answer for what your iGate passes on."),
           h("p", { class: "box" }, h("strong", {}, a.gate ? "The iGate is on. " : "The iGate is off. "), v.gate && v.gate.status || "", v.gate && v.gate.on ? " Reports passed on: " + v.gate.sent + "." : "", v.gate && v.gate.late ? " Refused because the sender's clock, or this one, is more than 15 minutes off: " + v.gate.late + "." : ""),
           h("form", { class: "stack", onsubmit: e => { e.preventDefault(); if (code.value) saveCode(code.value); } },
             h("label", { class: "f" }, v.haveCode ? "APRS-IS passcode (one is saved; type a new one to replace it)" : "APRS-IS passcode for your callsign", code),
@@ -656,9 +695,21 @@ show.igate = {
           h("label", { class: "f" }, "Log in as (empty for " + c.call + "). It must not be in use by another APRS program", txt("login", { maxlength: 9, placeholder: c.call })),
           h("label", { class: "f" }, "Server (empty for " + (v.server || "the usual one") + ")", txt("server", { placeholder: v.server })),
           h("div", { class: "row" }, a.gate ? [btn("Save", () => psave({ login: d.login, server: d.server })), btn("Switch the iGate off", () => psave({ gate: false }))] : btn("Switch the iGate on", () => psave({ gate: true, login: d.login, server: d.server }), { main: true, disabled: !v.haveCode })),
-          real ? null : h("p", { class: "note" }, "It connects only when SkyHop73 runs a real radio. Going on a real radio switches sharing and the iGate off, so choose them again there.")));
+          real ? null : h("p", { class: "note" }, "It connects only when SkyHop73 runs a real radio. Going on a real radio switches sharing and the iGate off, so choose them again there."),
+          igateMessages(a, v, d, txt)));
   }
 };
+
+function igateMessages(a, v, d, txt) {
+  const m = v.messages || { log: [], served: [] }, words = { waiting: "Waiting", confirmed: "Confirmed", failed: "Not confirmed", owed: "Delivered", done: "Delivered", stopped: "Stopped" };
+  return [h("h2", {}, "Messages to and from APRS"),
+    h("p", {}, "With this on too, anyone on APRS can write to a SkyHop73 station near you, and your stations can write back. What comes in goes out on your radio, and only while transmit is on."),
+    h("p", { class: "box" }, h("strong", {}, a.messages ? a.gate ? "Messages are passed on. " : "Messages start when the iGate is on. " : "Messages are not passed on. "), a.messages && m.on ? "From APRS, delivered: " + m.in + ". To APRS, confirmed: " + m.out + ". Refused: " + m.refused + ". Stations served: " + m.served.join(", ") + "." : ""),
+    h("p", { class: "note" }, h("strong", {}, "You answer for what strangers send through it. "), "By FCC rule 97.219, the first station to pass a message on must know who sent it or accept responsibility for what it says, and a callsign on APRS proves little. Look at the list below now and then, and block whoever does not belong on the air. At most 1 message a minute and 10 an hour go to one station, 10 an hour come from one sender, and 30 an hour are let in altogether."),
+    h("label", { class: "f" }, h("span", {}, "Take nothing from", h("span", { class: "more" }, "Callsigns with spaces between. One without a number blocks all its numbers.")), txt("block", {})),
+    h("div", { class: "row" }, a.messages ? [btn("Save blocked callsigns", () => psave({ block: d.block })), btn("Stop passing on messages", () => psave({ messages: false }))] : btn("Pass on messages both ways", () => psave({ messages: true, block: d.block }), { main: true, disabled: !a.gate })),
+    m.log.length ? table(["From", "To", "Message", "What became of it", "When"], m.log.map(l => [mono(l.from + (l.fromAprs ? " on APRS" : "")), mono(l.to + (l.fromAprs ? "" : " on APRS")), l.text, (words[l.state] || l.state) + (l.note ? ": " + l.note : ""), when(new Date(l.at) / 1000)]), "") : null];
+}
 
 // ---- radio and setup ----
 function setupForm() {
