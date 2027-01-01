@@ -462,3 +462,41 @@ func TestSameCount(t *testing.T) {
 		t.Errorf("refused %d, cut again into as many pieces %d", refused, same)
 	}
 }
+
+// TestFastestStep: the fastest step loses two pieces in three, as it did on
+// the air on 31 December 2026 from the laptop to the office. A link that the
+// table does not give it to must never use it, and one that it does must soon
+// leave it alone. Where nothing is lost it must stay in use.
+func TestFastestStep(t *testing.T) {
+	top := rungs[len(rungs)-2].m.room // pieces above this size are of the fastest step
+	for _, c := range []struct {
+		snr, loss   float64
+		least, most int // pieces of the fastest step, per 20 messages
+	}{{27.5, 0.64, 0, 0}, {31, 0.64, 1, 12}, {31, 0, 60, 200}} {
+		var ds []time.Duration
+		sent := 0
+		for seed := int64(1); seed <= 10; seed++ {
+			from := int(seed % 2)
+			p := newPair(t, seed, c.snr)
+			p.on(0)
+			p.on(1)
+			p.until(5*time.Minute, func() bool { return p.knows(0) && p.knows(1) })
+			p.run(4 * time.Minute)
+			p.lose = func(by int, f *core.Frame, size int) bool {
+				if f.Type != core.TData || size <= top {
+					return false
+				}
+				sent++
+				return p.rng.Float64() < c.loss
+			}
+			for i := 0; i < 20; i++ {
+				ds = append(ds, p.mail(from, 30000))
+				p.run(20 * time.Second)
+			}
+		}
+		t.Logf("signal %.1f dB, %.0f%% lost at the fastest step: %d of its pieces in 200 messages; %s", c.snr, c.loss*100, sent, spread(ds))
+		if sent < 10*c.least || sent > 10*c.most {
+			t.Errorf("%d pieces went at the fastest step, wanted %d to %d", sent, 10*c.least, 10*c.most)
+		}
+	}
+}

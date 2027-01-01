@@ -893,6 +893,8 @@ func (n *Node) LevelChanged() {
 		for _, lk := range nb.Links {
 			if lk != nil {
 				lk.TheirAt = time.Time{}
+				// A step that failed at the old level may do at the new one.
+				lk.bans, lk.holds, lk.loss = nil, nil, nil
 			}
 		}
 	}
@@ -945,7 +947,7 @@ func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
 // back by clean messages, so a step that failed is tried once more before
 // long; each time it fails again it is left twice as long, up to five
 // minutes, and each clean message at it halves that again. It gives the
-// step now in use.
+// step now in use. The fastest step is left alone far longer: see topHold.
 func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	now := n.L.Now()
 	if now.Sub(p.otherAt) < 30*time.Second {
@@ -954,9 +956,13 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	if now.Before(lk.bans[step]) {
 		return n.rung(p, to) // already left alone
 	}
-	hold := 20 * time.Second
+	first, most := 20*time.Second, 5*time.Minute
+	if r, ok := p.m.(Rated); ok && step == r.Steps() {
+		first, most = topHold, 24*time.Hour
+	}
+	hold := first
 	if h := lk.holds[step]; h > 0 {
-		hold = min(2*h, 5*time.Minute)
+		hold = min(2*h, most)
 	}
 	if lk.holds == nil {
 		lk.holds, lk.bans = map[int]time.Duration{}, map[int]time.Time{}
@@ -979,6 +985,14 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	n.logf("Speed step %d to %s is losing pieces, one step down for %d seconds", step, to, int(hold.Seconds()))
 	return step - 1
 }
+
+// topHold is how long the fastest step is left alone once it has failed, twice
+// as long each time up to a day. Its pieces take as long on the air as those
+// of the step below and hold only a ninth more, so it saves about a second a
+// piece, and one lost piece costs seven or more. On the air on 31 December
+// 2026 it lost 9 pieces of 14, the step below 3 of 36. Trying it again every
+// few minutes cost more than it can ever give.
+const topHold = time.Hour
 
 // climbSlack is how far below the table's figure for a step, in dB, the far
 // station's report may be for that step still to be tried.
@@ -1015,8 +1029,10 @@ func (n *Node) cleanMessage(p *port, lk *Link, to Addr, pieces int) {
 		return
 	}
 	table := table(r, lk)
-	if now != max(0, min(r.Steps(), table+lk.boost)) || now >= r.Steps() {
-		return // held down by a step that failed lately, or at the top
+	if now != max(0, min(r.Steps(), table+lk.boost)) || now >= r.Steps()-1 {
+		// Held down by a step that failed lately, or as high as a link may
+		// climb: the fastest step is for a signal that the table gives it to.
+		return
 	}
 	if lk.theirAvg < r.Need(now+1)-climbSlack {
 		return // the far station hears too little for the next step to be worth a try
