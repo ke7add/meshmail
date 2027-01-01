@@ -490,6 +490,11 @@ func (a *App) Change(b []byte) error {
 		// Each callsign has its own folder, where the station keeps them.
 		if call, err := core.ParseAddr(next.Call); err == nil {
 			os.Remove(filepath.Join(a.dir, "stations", call.String(), "neighbors.json"))
+			if next.Mode != old.Mode || next.Join != old.Join {
+				// Places stay known over a change of setup, but not those
+				// of made-up stations once on a real radio.
+				os.Remove(filepath.Join(a.dir, "stations", call.String(), "positions.json"))
+			}
 		}
 		if err := a.start(); err != nil {
 			a.err = err.Error()

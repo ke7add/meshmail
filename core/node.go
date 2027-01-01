@@ -247,6 +247,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 func (n *Node) Start() {
 	n.started = n.L.Now()
 	n.recall()
+	n.recallPositions()
 	// A station that remembers its neighbours has no need to ask them all to
 	// call back: those answers used to land on top of the first message sent
 	// after a restart.
