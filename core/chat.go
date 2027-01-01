@@ -415,7 +415,7 @@ func (p *port) chatSendLine(since time.Time, patient, longest time.Duration, sea
 	}
 	hold := func() bool {
 		waited := n.L.Now().Sub(since)
-		return waited > longest || waited < patient && n.mailMoving(p)
+		return waited > longest || waited < patient && n.mailOpen()
 	}
 	later := func() {
 		if n.L.Now().Sub(since) > longest {
