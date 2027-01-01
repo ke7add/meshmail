@@ -432,7 +432,8 @@ do not show it.
 
 **Who got it.** Under your own line you see which cloud passed it on and which
 stations say they got it. With up to three others in the chat each says so by
-itself, and a line that somebody missed is sent once more. In a larger company
+itself, and a line that somebody missed is sent once more (twice more
+if nobody at all was heard to get it). In a larger company
 that would fill the channel, so a station says it only along with its own next
 line. A station says it only while it is in the chat and a screen has been open
 in the last ten minutes. You can read along without joining, and then yours

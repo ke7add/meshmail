@@ -87,6 +87,7 @@ type ChatLine struct {
 	Key    string    `json:"key"`    // empty: signed with the key known for its sender; new: that key is not known yet; changed: it is another
 
 	wrote  time.Time // on the loop's clock
+	tries  int       // times it has gone out
 	wanted []Addr    // who was expected to say they got it
 }
 
@@ -118,6 +119,7 @@ type chat struct {
 	owedTm  *Timer
 	hereTm  *Timer
 	hereAt  time.Time
+	spoke   int                  // own lines sent: a word of greeting still waiting then is dropped
 	keyAt   time.Time            // when our key last went along
 	keyDue  bool                 // someone has come since
 	passed  map[Addr][]time.Time // what was passed on for each station lately
@@ -335,6 +337,7 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 	}
 	c.hereTm.Stop() // a line shows as well that we are here
 	c.hereAt = n.L.Now()
+	c.spoke++
 	f := &Frame{Type: TChat, Hops: byte(hops), Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b}
 	left, out := len(ports), false
 	var air time.Duration
@@ -346,7 +349,14 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 			return &g
 		}, func(ok bool) {
 			if ok {
+				if !out {
+					l.tries++
+				}
 				p.chatRoom(byte(hops))
+				// Those who got it are about to say so.
+				if t := n.L.Now().Add(chatQuiet + p.air(HeaderSize+len(f.Payload), false)); t.After(p.hold) {
+					p.hold = t
+				}
 			}
 			out = out || ok
 			if left--; left > 0 {
@@ -355,6 +365,7 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 			switch {
 			case again && out:
 				l.Status = "again"
+				n.after(chatQuiet+air, func() { n.chatCheck(l, true) })
 			case out:
 				l.Status = "sent"
 				n.after(chatQuiet+air, func() { n.chatCheck(l, false) })
@@ -407,7 +418,8 @@ func (n *Node) chatCloud() bool {
 // chatCheck looks whether a line has reached those it should have, and if not
 // sends it once more. It looks twice: early on for a line of which nothing at
 // all has been heard, which most likely met another frame, and then when
-// everyone has had time to answer.
+// everyone has had time to answer. A line goes a third time only if still
+// nobody at all has been heard of.
 func (n *Node) chatCheck(l *ChatLine, last bool) {
 	c, now := &n.ct, n.L.Now()
 	if now.Sub(l.wrote) > chatLate {
@@ -431,14 +443,15 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 	}
 	if quiet && c.cfg.Hops > 1 && n.chatCloud() {
 		missing = true // the cloud should have passed it on
-		c.noRelay++
+		if l.tries == 1 {
+			c.noRelay++
+		}
 	}
 	switch {
-	case missing && (quiet || last):
+	case missing && (l.tries == 1 && (quiet || last) || l.tries == 2 && quiet):
 		n.chatTransmit(l, true)
-		n.after(40*time.Second, func() { n.chatSettle(l) })
 	case last:
-		n.chatSettle(l)
+		n.after(25*time.Second, func() { n.chatSettle(l) })
 	default:
 		n.after(12*time.Second, func() { n.chatCheck(l, true) })
 	}
@@ -484,11 +497,20 @@ func (n *Node) chatNotice(kind byte, body []byte, hops int, until time.Time, aga
 	if len(ports) == 0 {
 		return
 	}
+	spoke := n.ct.spoke
+	stale := func() bool { return kind == chatHere && n.ct.spoke != spoke }
 	retry := func() {
+		if stale() {
+			return
+		}
 		if again != nil {
 			again()
 		} else if n.L.Now().Before(until) {
-			n.after(n.jitter(6000, 10000), func() { n.chatNotice(kind, body, hops, until, nil) })
+			n.after(n.jitter(6000, 10000), func() {
+				if !stale() {
+					n.chatNotice(kind, body, hops, until, nil)
+				}
+			})
 		}
 	}
 	for _, p := range ports {
@@ -501,7 +523,7 @@ func (n *Node) chatNotice(kind byte, body []byte, hops int, until time.Time, aga
 	n.chatSeal(f, ports, kind == chatHere)
 	for _, p := range ports {
 		g := *f
-		p.enqueue(&txItem{f: &g, prio: prioBulk, again: retry, timed: kind == chatGot})
+		p.enqueue(&txItem{f: &g, prio: prioBulk, again: retry, timed: kind == chatGot, hold: func() bool { return stale() || n.mailMoving(p) }})
 	}
 }
 
