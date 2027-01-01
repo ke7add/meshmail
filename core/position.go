@@ -43,6 +43,13 @@ type Position struct {
 	Fix      time.Time // when it was there, by its own clock
 	Private  bool      // for the mesh only: gateways must not pass it to the internet
 
+	// What a GPS receiver adds. A place typed in has neither.
+	Motion bool    // Speed and Course are known
+	Speed  float64 // metres a second
+	Course float64 // degrees from true north
+	High   bool    // Alt is known
+	Alt    float64 // metres above sea level
+
 	limit byte // the hop limit it set out with, which tells how many hops it took
 }
 
@@ -92,6 +99,45 @@ type PositionConfig struct {
 	Source PositionSource // nil: not shared, which is how every station starts
 	Every  time.Duration
 	Hops   int
+	Follow bool // report more often while on the move
+}
+
+// posMark is when and where the last report was made.
+type posMark struct {
+	at time.Time
+	p  Position
+}
+
+const (
+	posMoving = 1.4             // metres a second, about 3 mph: slower counts as standing
+	posFast   = 27.0            // about 60 mph, at which reports are as often as they get
+	posRoad   = 3 * time.Minute // which is this often
+	posStray  = 100             // metres from the last report that a station must have come to rest to say so
+)
+
+// early tells whether a station on the move should report before its time.
+// The rules are those APRS trackers use ("SmartBeaconing"), only slower,
+// because mail shares this channel: more often the faster it goes, at once
+// when it turns a corner, and once more when it has stopped somewhere new.
+func (m posMark) early(p Position, now time.Time) bool {
+	ago := now.Sub(m.at)
+	switch {
+	case m.at.IsZero() || ago < posGap || !p.Motion:
+		return false
+	case p.Speed < posMoving:
+		return metres(m.p, p) > posStray
+	case ago >= time.Duration(float64(posRoad)*max(1, posFast/p.Speed)):
+		return true
+	}
+	// The slower, the sharper the turn has to be: a slow course wanders.
+	turn := math.Abs(math.Remainder(p.Course-m.p.Course, 360))
+	return m.p.Motion && m.p.Speed >= posMoving && turn > 30+110/p.Speed
+}
+
+func metres(a, b Position) float64 {
+	const r = math.Pi / 180
+	dx := math.Remainder(b.Lon-a.Lon, 360) * math.Cos((a.Lat+b.Lat)/2*r)
+	return math.Hypot(dx, b.Lat-a.Lat) * r * 6371000
 }
 
 type heardPos struct {
@@ -105,11 +151,14 @@ type heardPos struct {
 
 // The payload: a format number, flags, latitude and longitude in 1/100,000
 // degree, the time of the fix, the symbol, the hop limit it set out with, and
-// the comment after its length.
+// the comment after its length. Then, if the flags say so, speed in 1/10
+// metre a second and course in degrees, and height in metres, two bytes each.
 // Anything further is for later versions and is ignored.
 const (
 	posFormat  = 1
 	posPrivate = 1
+	posMotion  = 2
+	posHigh    = 4
 	posFixed   = 1 + 1 + 4 + 4 + 4 + 2 + 1 + 1
 )
 
@@ -118,13 +167,27 @@ func (p Position) encode() []byte {
 	if p.Private {
 		flags = posPrivate
 	}
+	if p.Motion {
+		flags |= posMotion
+	}
+	if p.High {
+		flags |= posHigh
+	}
 	b := []byte{posFormat, flags}
 	b = binary.BigEndian.AppendUint32(b, uint32(int32(math.Round(p.Lat*1e5))))
 	b = binary.BigEndian.AppendUint32(b, uint32(int32(math.Round(p.Lon*1e5))))
 	b = binary.BigEndian.AppendUint32(b, uint32(p.Fix.Unix()))
 	b = append(b, p.Symbol...)
 	b = append(b, p.limit, byte(len(p.Comment)))
-	return append(b, p.Comment...)
+	b = append(b, p.Comment...)
+	if p.Motion {
+		b = binary.BigEndian.AppendUint16(b, uint16(max(0, min(math.Round(p.Speed*10), 65535))))
+		b = binary.BigEndian.AppendUint16(b, uint16(int(math.Round(p.Course))%360))
+	}
+	if p.High {
+		b = binary.BigEndian.AppendUint16(b, uint16(int16(max(-32768, min(math.Round(p.Alt), 32767)))))
+	}
+	return b
 }
 
 func decodePosition(b []byte) (Position, error) {
@@ -140,6 +203,21 @@ func decodePosition(b []byte) (Position, error) {
 		limit:   b[16],
 		Comment: string(b[posFixed : posFixed+int(b[posFixed-1])]),
 	}
+	rest := b[posFixed+len(p.Comment):]
+	if p.Motion = b[1]&posMotion != 0; p.Motion {
+		if len(rest) < 4 {
+			return Position{}, errors.New("not a position report")
+		}
+		p.Speed = float64(binary.BigEndian.Uint16(rest)) / 10
+		p.Course = float64(binary.BigEndian.Uint16(rest[2:]) % 360)
+		rest = rest[4:]
+	}
+	if p.High = b[1]&posHigh != 0; p.High {
+		if len(rest) < 2 {
+			return Position{}, errors.New("not a position report")
+		}
+		p.Alt = float64(int16(binary.BigEndian.Uint16(rest)))
+	}
 	return p, p.Check()
 }
 
@@ -148,6 +226,7 @@ func (n *Node) SharePosition(c PositionConfig) {
 	c.Every = max(c.Every, MinPosEvery)
 	c.Hops = max(1, min(c.Hops, MaxPosHops))
 	n.sharing, n.posDue, n.posNote, n.posFirst = c, time.Time{}, time.Time{}, true
+	n.posAired, n.posNoted = posMark{}, posMark{}
 	n.posTimer.Stop()
 	n.posTimer = nil
 	if c.Source == nil {
@@ -158,27 +237,42 @@ func (n *Node) SharePosition(c PositionConfig) {
 }
 
 // posTick looks once a minute whether a report is due. A station with
-// transmit off keeps looking, so its first goes out soon after the switch.
+// transmit off keeps looking, so its first goes out soon after the switch. One
+// that may be on the move looks every ten seconds.
 func (n *Node) posTick() {
-	n.posTimer = n.after(n.jitter(50000, 70000), n.posTick)
+	wait := n.jitter(50000, 70000)
+	if n.sharing.Follow {
+		wait = n.jitter(8000, 12000)
+	}
+	n.posTimer = n.after(wait, n.posTick)
 	now := n.L.Now()
-	air := !now.Before(n.posDue) && !n.Cfg.TxOff && !n.started.IsZero() && (n.posSent.IsZero() || now.Sub(n.posSent) >= posGap)
-	note := !now.Before(n.posNote)
+	var p Position
+	var ok, airSoon, noteSoon bool
+	if n.sharing.Follow {
+		if p, ok = n.sharing.Source.Position(n.L.Stamp()); !ok {
+			return
+		}
+		airSoon, noteSoon = n.posAired.early(p, now), n.posNoted.early(p, now)
+	}
+	air := (airSoon || !now.Before(n.posDue)) && !n.Cfg.TxOff && !n.started.IsZero() && (n.posSent.IsZero() || now.Sub(n.posSent) >= posGap)
+	note := noteSoon || !now.Before(n.posNote)
 	if !air && !note {
 		return
 	}
-	p, ok := n.sharing.Source.Position(n.L.Stamp())
+	if !ok {
+		p, ok = n.sharing.Source.Position(n.L.Stamp())
+	}
 	if !ok || p.Check() != nil {
 		return
 	}
 	if note {
 		// Our own place is known here, and to a gateway here, without the radio.
-		n.posNote = now.Add(n.sharing.Every)
+		n.posNote, n.posNoted = now.Add(n.sharing.Every), posMark{now, p}
 		n.notePosition(n.Cfg.Call, p, 0, 0, None)
 	}
 	if air {
 		p.limit = byte(n.sharing.Hops)
-		n.posDue, n.posSent = now.Add(n.sharing.Every), now
+		n.posDue, n.posSent, n.posAired = now.Add(n.sharing.Every), now, posMark{now, p}
 		if n.posFirst {
 			// Nobody answers a report, so one that met another frame is
 			// lost unseen. The first goes twice, so that the others need not
@@ -321,13 +415,19 @@ type PositionView struct {
 	Via     Addr    `json:"via"`  // the station it was heard from; empty for our own
 	Hops    int     `json:"hops"` // 1 if heard directly, 2 through one repeater; 0 for our own
 	Ago     int     `json:"ago"`
+	Motion  bool    `json:"motion"` // speed and course are known
+	Speed   float64 `json:"speed"`  // metres a second
+	Course  float64 `json:"course"`
+	High    bool    `json:"high"` // alt is known
+	Alt     float64 `json:"alt"`  // metres
 }
 
 // Positions lists every station whose place is known, by callsign.
 func (n *Node) Positions() []PositionView {
 	out := []PositionView{}
 	for a, h := range n.pos {
-		out = append(out, PositionView{a, h.pos.Lat, h.pos.Lon, h.pos.Symbol, h.pos.Comment, h.pos.Private, h.via, h.hops, int(n.L.Now().Sub(h.at).Seconds())})
+		out = append(out, PositionView{a, h.pos.Lat, h.pos.Lon, h.pos.Symbol, h.pos.Comment, h.pos.Private, h.via, h.hops, int(n.L.Now().Sub(h.at).Seconds()),
+			h.pos.Motion, h.pos.Speed, h.pos.Course, h.pos.High, h.pos.Alt})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Call.String() < out[j].Call.String() })
 	return out

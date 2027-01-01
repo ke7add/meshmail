@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"meshmail/aprs"
 	"meshmail/core"
+	"meshmail/gps"
 )
 
 // aprsSettings is how this station shares its position, and whether it
@@ -27,9 +29,11 @@ type aprsSettings struct {
 	Gate     bool    `json:"gate"`
 	Login    string  `json:"login"`  // empty for the station's own callsign
 	Server   string  `json:"server"` // empty for the usual one
+	GPS      string  `json:"gps"`    // where the place comes from; empty for the one typed in
+	Follow   bool    `json:"follow"` // with a GPS: report more often while on the move
 }
 
-var aprsDefaults = aprsSettings{Symbol: "\\(", Minutes: int(core.PosEvery / time.Minute), Hops: core.PosHops}
+var aprsDefaults = aprsSettings{Symbol: "\\(", Minutes: int(core.PosEvery / time.Minute), Hops: core.PosHops, Follow: true}
 
 func (s aprsSettings) position() core.Position {
 	return core.Position{Lat: s.Lat, Lon: s.Lon, Symbol: s.Symbol, Comment: s.Comment, Private: s.MeshOnly}
@@ -53,8 +57,12 @@ func (s *aprsSettings) check(a *App, call string) error {
 	if s.Hops < 1 || s.Hops > core.MaxPosHops {
 		return errors.New("The hop limit for positions must be 1 to 4.")
 	}
-	if s.Share || s.Lat != 0 || s.Lon != 0 {
-		if err := s.position().Check(); err != nil {
+	p := s.position()
+	if s.GPS != "" && p.Lat == 0 && p.Lon == 0 {
+		p.Lat = 1 // none has to be typed in, but the rest is checked all the same
+	}
+	if s.Share || p.Lat != 0 || p.Lon != 0 {
+		if err := p.Check(); err != nil {
 			return fmt.Errorf("Check the position: %w.", err)
 		}
 	}
@@ -112,13 +120,73 @@ func (a *App) SetPasscode(s string) error {
 	return nil
 }
 
-// sharePosition gives the running station its position settings. A GPS
-// receiver would go in here, in place of the position typed in by hand.
+// keyPort is the serial port that keys the radio, which the GPS must leave
+// alone: opening a port can key whatever hangs on it.
+func (s *Settings) keyPort() string {
+	if s.Radio.PTT == "com" {
+		return s.Radio.ComPort
+	}
+	return ""
+}
+
+// startGPS starts, restarts or stops the GPS to match the settings. It runs
+// whether or not the place is shared, so its owner can see it work first and
+// have the map follow.
+func (a *App) startGPS() {
+	a.stopGPS()
+	if a.set.APRS.GPS != "" {
+		a.gps = gps.Start(a.set.APRS.GPS, a.set.keyPort())
+	}
+}
+
+func (a *App) stopGPS() {
+	if a.gps != nil {
+		a.gps.Stop()
+		a.gps = nil
+	}
+}
+
+// GPSChoices lists what the GPS could be on this computer.
+func (a *App) GPSChoices() []gps.Choice {
+	a.mu.Lock()
+	avoid := a.set.keyPort()
+	a.mu.Unlock()
+	return gps.Choices(avoid)
+}
+
+// gpsSource hands the GPS's place to the station, with the symbol and comment
+// its owner chose.
+type gpsSource struct {
+	r *gps.Receiver
+	p core.Position
+}
+
+func (g gpsSource) Position(now time.Time) (core.Position, bool) {
+	f, ok := g.r.Fix()
+	if !ok {
+		return core.Position{}, false
+	}
+	p := g.p
+	p.Lat, p.Lon, p.Fix = f.Lat, f.Lon, now.Add(-time.Since(f.At))
+	if f.Speed >= 0 {
+		// A receiver that hardly moves has no course, and may send none.
+		p.Motion, p.Speed, p.Course = true, f.Speed, max(0, f.Course)
+	}
+	if !math.IsNaN(f.Alt) {
+		p.High, p.Alt = true, f.Alt
+	}
+	return p, true
+}
+
+// sharePosition gives the running station its position settings.
 func (a *App) sharePosition(n *core.Node) {
 	s := a.set.APRS
 	c := core.PositionConfig{Every: time.Duration(s.Minutes) * time.Minute, Hops: s.Hops}
 	if s.Share {
 		c.Source = core.Fixed(s.position())
+		if a.gps != nil {
+			c.Source, c.Follow = gpsSource{a.gps, s.position()}, s.Follow
+		}
 	}
 	n.SharePosition(c)
 }
@@ -150,7 +218,8 @@ func (a *App) startGate() {
 	e.loop.Do(func() {
 		e.node.OnPosition = func(from core.Addr, p core.Position) {
 			if !p.Private {
-				g.Offer(aprs.Report{Call: from.String(), Lat: p.Lat, Lon: p.Lon, Symbol: p.Symbol, Comment: p.Comment, Fix: p.Fix})
+				g.Offer(aprs.Report{Call: from.String(), Lat: p.Lat, Lon: p.Lon, Symbol: p.Symbol, Comment: p.Comment, Fix: p.Fix,
+					Motion: p.Motion, Speed: p.Speed, Course: p.Course, High: p.High, Alt: p.Alt})
 			}
 		}
 		e.node.TellPositions()
@@ -163,10 +232,14 @@ type aprsView struct {
 	HaveCode  bool                `json:"haveCode"` // a passcode is saved; never the passcode
 	Server    string              `json:"server"`   // the usual one
 	Gate      aprs.View           `json:"gate"`
+	GPS       gps.View            `json:"gps"`
 }
 
 func (a *App) aprsView(e *engine) aprsView {
 	v := aprsView{Positions: e.node.Positions(), HaveCode: a.passcode() != "", Server: aprs.Server}
+	if a.gps != nil {
+		v.GPS = a.gps.View()
+	}
 	switch {
 	case e.gate != nil:
 		v.Gate = e.gate.View()

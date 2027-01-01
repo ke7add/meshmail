@@ -273,6 +273,28 @@ program of yours is using. The passcode is kept in the file `aprs-passcode`
 in the data folder, readable by you alone; no screen or log shows it. APRS-IS
 does not encrypt it on the way to the server.
 
+**From a GPS.** The place can come from a GPS instead of being typed in. Pick
+it under "Where the place comes from" on the Positions screen. "Whichever is
+found" takes, in this order, the GPS that `gpsd` looks after on Linux, a USB one
+that says it is a GPS (most u-blox ones do), and the one built into a Windows
+computer. Many GPS units have a plain USB serial chip and look just like a
+radio's cable. Opening a cable's port can key the radio for a moment, so those
+are only listed, for you to pick. The port that keys your radio is never
+opened. Any unit that sends NMEA works, at any usual speed, and it is found again
+after being unplugged. For a built-in GPS, switch on "Let desktop apps access
+your location" in Windows. Only places from satellites are used, never Windows'
+guesses from Wi-Fi.
+
+Using a GPS shares nothing by itself. The screen shows the place first, and the
+local map follows it. Once shared, a report also carries speed, heading and
+height, and aprs.fi gets them too. A moving station reports more often: every 3
+minutes at highway speed and less often in town, and also at corners and when it
+stops somewhere new, but never twice within 2 minutes. Standing still it averages the
+place and keeps to the usual interval. If the GPS loses its satellites for more
+than a minute nothing is sent until they are back. You answer for keeping your
+symbol right: a car is under "Map symbol". Tested with simulated units only, not
+yet with a real GPS.
+
 Going on a real radio from practice switches both off. Practice stations never
 reach the internet. Versions up to 0.3.22 ignore position reports and do not
 pass them on, so the cloud between two stations has to be updated too.
@@ -383,8 +405,9 @@ lost, everyone has to install the next version by hand.
 - `core/board.go`, `board.go` the bulletin board.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
-- `aprs/`, `aprs.go` the one-way gateway to APRS-IS. A GPS receiver would be a
-  `PositionSource`, in `core/position.go`.
+- `aprs/`, `aprs.go` the one-way gateway to APRS-IS.
+- `gps/` finds and reads a GPS: NMEA on a port, `gpsd`, or Windows' location
+  service. It reaches a station as a `PositionSource` (`core/position.go`).
 - `modem/build.sh` fetches and builds modem73 for the three kinds of computer.
 - `launcher.go`, `update.go`, `release/` updates and rollback.
 - `web/`, `app.go`, `main.go` the screens and the program around them.

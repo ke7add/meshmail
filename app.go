@@ -18,6 +18,7 @@ import (
 
 	"meshmail/aprs"
 	"meshmail/core"
+	"meshmail/gps"
 	"meshmail/maps"
 	"meshmail/radio"
 	"meshmail/sim"
@@ -77,7 +78,8 @@ type App struct {
 	up    *Updater
 	tune  tuneView // the last transmit level test
 	maps  *maps.Store
-	old   []string // earlier callsigns with mail on this computer
+	gps   *gps.Receiver // nil unless the owner has chosen one
+	old   []string      // earlier callsigns with mail on this computer
 }
 
 func OpenApp(dir string) (*App, error) {
@@ -114,6 +116,7 @@ func OpenApp(dir string) (*App, error) {
 		}
 		os.Remove(note)
 	}
+	a.startGPS()
 	if a.set.Call != "" {
 		if err := a.start(); err != nil {
 			a.err = err.Error()
@@ -458,6 +461,12 @@ func (a *App) Change(b []byte) error {
 			return err
 		}
 	}
+	gpsSame := next.APRS.GPS == old.APRS.GPS && next.keyPort() == old.keyPort()
+	if !gpsSame {
+		if err := gps.CheckChoice(next.APRS.GPS, next.keyPort()); err != nil {
+			return err
+		}
+	}
 	next.Testing = old.Testing // only SetTesting changes it, and tells the updater
 	if next.Board != old.Board {
 		if err := next.Board.Check(); err != nil {
@@ -471,6 +480,9 @@ func (a *App) Change(b []byte) error {
 	if err := a.save(); err != nil {
 		a.set = old
 		return fmt.Errorf("The settings could not be saved: %w", err)
+	}
+	if !gpsSame {
+		a.startGPS() // before the modem, which may want the port it had
 	}
 	// The transmit level alone changes while the modem runs.
 	radioSame := next.Radio == old.Radio
@@ -506,7 +518,7 @@ func (a *App) Change(b []byte) error {
 		a.startGate()
 	}
 	return a.do(func(e *engine) error {
-		if next.APRS != old.APRS {
+		if next.APRS != old.APRS || !gpsSame {
 			a.sharePosition(e.node)
 		}
 		if next.TxOff != old.TxOff {
@@ -772,7 +784,7 @@ func (a *App) Devices() (radio.Devices, error) {
 }
 
 // Close stops the station. Everything it needs is already on disk.
-func (a *App) Close() { a.maps.Close(); a.mu.Lock(); a.stop(); a.mu.Unlock() }
+func (a *App) Close() { a.maps.Close(); a.mu.Lock(); a.stop(); a.stopGPS(); a.mu.Unlock() }
 
 // Restart lets messages in progress finish, for up to two minutes, and hands
 // over to the launcher.

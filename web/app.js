@@ -37,7 +37,7 @@ async function refresh() {
     if (loaded && loaded !== S.version && !draft) return location.reload();
     loaded = loaded || S.version;
   } catch (e) { gone++; }
-  draw();
+  draw(); liveGPS();
 }
 let timer = 0;
 async function tick() { clearTimeout(timer); await refresh(); timer = setTimeout(tick, 1000); }
@@ -517,9 +517,19 @@ function bowner() {
 const symbols = [["\\(", "Cloud"], ["/-", "House"], ["/>", "Car"], ["/k", "Truck"], ["/[", "Person on foot"], ["/;", "Campsite"], ["/Y", "Boat"], ["/#", "Repeater"], ["/r", "Tower"]];
 // What is being typed is kept here, so a redraw does not undo it.
 let pdraft = null;
-const pfresh = () => { const a = S.settings.aprs; return { lat: a.lat || a.lon ? String(a.lat) : "", lon: a.lat || a.lon ? String(a.lon) : "", symbol: a.symbol, comment: a.comment, meshOnly: a.meshOnly, minutes: String(a.minutes), hops: String(a.hops), login: a.login, server: a.server }; };
+const pfresh = () => { const a = S.settings.aprs; return { lat: a.lat || a.lon ? String(a.lat) : "", lon: a.lat || a.lon ? String(a.lon) : "", symbol: a.symbol, comment: a.comment, meshOnly: a.meshOnly, minutes: String(a.minutes), hops: String(a.hops), follow: a.follow, login: a.login, server: a.server }; };
+// The place may come from a GPS. gpsList is what this computer has, asked for
+// when the screen is opened, because looking takes a moment.
+let gpsList = null, gpsLine = null;
+async function loadGPS() { gpsList = gpsList || []; try { gpsList = await call("/api/gps"); } catch (e) { fail(e); } last = ""; draw(true); }
+const ways = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
+const moving = p => p.speed >= 1.4 ? Math.round(p.speed * 2.237) + " mph " + ways[Math.round(p.course / 45) % 8] : "";
+const gpsText = g => (g.status || "") + (g.ok ? " " + g.lat.toFixed(5) + ", " + g.lon.toFixed(5) + (moving(g) ? ", moving " + moving(g) : "") + (g.sats ? ", from " + g.sats + " satellites" : "") + "." : "");
+// liveGPS keeps the line and the map current without redrawing the screen.
+function liveGPS() { if (page === "positions" && gpsLine && gpsLine.isConnected && S && S.aprs) { const t = gpsText(S.aprs.gps || {}); if (gpsLine.textContent !== t) gpsLine.textContent = t; if (posMap && posMap.el.isConnected) positionsMap(S.aprs.positions || []); } }
+async function setGPS(id, more) { pblur(); try { await call("/api/settings", { aprs: { gps: id, ...more } }); if (more) Object.assign(pdraft, { lat: String(more.lat), lon: String(more.lon) }); problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
 const pbody = d => { const n = (t, what) => { const v = Number(t); if (!String(t).trim() || !isFinite(v)) throw new Error("Enter the " + what + " as a number, such as " + (what === "latitude" ? "44.05823" : "-121.31531") + ". West and south are negative."); return v; };
-  return { lat: n(d.lat, "latitude"), lon: n(d.lon, "longitude"), symbol: d.symbol, comment: d.comment, meshOnly: d.meshOnly, minutes: +d.minutes, hops: +d.hops }; };
+  return { ...(S.settings.aprs.gps ? { follow: d.follow } : { lat: n(d.lat, "latitude"), lon: n(d.lon, "longitude") }), symbol: d.symbol, comment: d.comment, meshOnly: d.meshOnly, minutes: +d.minutes, hops: +d.hops }; };
 // fromUTM reads a UTM place such as "10T 634960 4879840" (WGS 84). The letter
 // is a latitude band: N and later lie north of the equator. It is null for
 // anything else, and for a place that is not in the band named.
@@ -539,12 +549,17 @@ function fromUTM(t) {
 const pblur = () => { if (document.activeElement) document.activeElement.blur(); }; // a screen is not redrawn under someone's typing
 async function psave(o) { pblur(); try { await call("/api/settings", { aprs: typeof o === "function" ? o() : o }); pdraft = null; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
 show.positions = {
-  key: () => { const a = S.aprs || {}; return [S.settings.aprs, S.settings.mode, S.settings.txOff, a.haveCode, a.gate, (a.positions || []).map(p => [p.call, p.lat, p.lon, p.symbol, p.comment, p.private, p.via, Math.floor(p.ago / 60)])]; },
+  key: () => { const a = S.aprs || {}; return [S.settings.aprs, S.settings.mode, S.settings.txOff, a.haveCode, a.gate, !!(a.gps && a.gps.ok), (a.positions || []).map(p => [p.call, p.lat, p.lon, p.symbol, p.comment, p.private, p.via, p.speed, p.course, Math.floor(p.ago / 60)])]; },
   draw(root) {
     const c = S.settings, a = c.aprs, v = S.aprs || {}, ps = v.positions || [], real = c.mode === "radio", d = pdraft || (pdraft = pfresh());
     const txt = (k, o) => h("input", { value: d[k], spellcheck: "false", autocomplete: "off", "data-k": "p" + k, ...o, oninput: e => { d[k] = e.target.value; } });
     const pick = (k, l) => { if (!l.some(x => x[0] === d[k])) l = [...l, [d[k], d[k]]]; const e = h("select", { "data-k": "p" + k, onchange: () => { d[k] = e.value; } }, l.map(([x, t]) => h("option", { value: x }, t))); e.value = d[k]; return e; };
     const me = ps.find(p => p.call === c.call);
+    if (!gpsList) setTimeout(loadGPS);
+    const g = v.gps || {}, list = [["", "Typed in by hand"], ["auto", "A GPS: whichever is found"], ...(gpsList || []).map(x => [x.id, x.label])];
+    if (!list.some(x => x[0] === a.gps)) list.push([a.gps, a.gps.replace(/^port:/, "") + (g.ok || !gpsList ? "" : " (not plugged in)")]);
+    const from = h("select", { "data-k": "pgps", onchange: () => setGPS(from.value) }, list.map(([x, t]) => h("option", { value: x }, t))); from.value = a.gps;
+    gpsLine = a.gps ? h("span", {}, gpsText(g)) : null;
     const utm = h("input", { spellcheck: "false", autocomplete: "off", "data-k": "putm", placeholder: "10T 634960 4879840", oninput: () => {
       const q = fromUTM(utm.value); utmErr.textContent = q || !utm.value.trim() ? "" : "Give the zone with its letter, then easting and northing in metres, such as 10T 634960 4879840.";
       if (q) ["lat", "lon"].forEach(k => { d[k] = q[k].toFixed(5); root.querySelector(`[data-k=p${k}]`).value = d[k]; });
@@ -554,16 +569,22 @@ show.positions = {
     root.replaceChildren(h("h1", {}, "Positions"),
       h("p", {}, ps.length ? "Stations that share where they are, heard directly or passed on by a cloud." : "No station has shared its position yet."),
       ps.length ? positionsMap(ps) : "",
-      ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), p.lat.toFixed(5) + ", " + p.lon.toFixed(5), me && p !== me ? mi(miles(me, p)) : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
+      ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), [p.lat.toFixed(5) + ", " + p.lon.toFixed(5), moving(p)].filter(Boolean).join(", moving "), me && p !== me ? mi(miles(me, p)) : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
       h("div", { class: "cols" },
         h("form", { class: "stack", onsubmit: e => { e.preventDefault(); psave(() => pbody(d)); } }, h("h2", {}, "This station's position"),
           h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh exactly where you are. An internet cloud (iGate) may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request."),
+          h("label", { class: "f" }, "Where the place comes from", from),
+          h("div", { class: "row" }, btn("Look for GPS units again", loadGPS)),
+          (gpsList || []).some(x => x.id.startsWith("port:")) ? h("p", { class: "note" }, "“Whichever is found” uses only units that say they are a GPS. Pick a port yourself if yours does not. Never pick a radio's cable: opening its port can key the radio for a moment.") : null,
+          a.gps ? [h("p", { class: "box" }, h("strong", {}, g.ok ? "The GPS has a place. " : "No place from the GPS yet. "), gpsLine),
+            check("Report more often while moving: about every 3 minutes on the highway, and at turns and stops", d.follow, x => { d.follow = x; }, "pfollow"),
+            g.ok ? h("div", { class: "row" }, btn("Keep this place and stop using the GPS", () => { const q = S.aprs.gps; if (q.ok) setGPS("", { lat: +q.lat.toFixed(5), lon: +q.lon.toFixed(5) }); })) : null] : [
           h("label", { class: "f" }, "Latitude, in degrees (south is negative)", txt("lat", { placeholder: "44.05823", maxlength: 20 })),
           h("label", { class: "f" }, "Longitude, in degrees (west is negative)", txt("lon", { placeholder: "-121.31531", maxlength: 20 })),
-          h("label", { class: "f" }, "Or UTM: zone, easting and northing, in WGS 84", utm), utmErr,
+          h("label", { class: "f" }, "Or UTM: zone, easting and northing, in WGS 84", utm), utmErr],
           h("label", { class: "f" }, "Map symbol", pick("symbol", symbols)),
           h("label", { class: "f" }, "Comment, up to 43 characters", txt("comment", { maxlength: 43 })),
-          h("label", { class: "f" }, "Send it every", pick("minutes", [["10", "10 minutes"], ["20", "20 minutes"], ["30", "30 minutes"], ["60", "hour"], ["120", "2 hours"]])),
+          h("label", { class: "f" }, a.gps && d.follow ? "While standing still, send it every" : "Send it every", pick("minutes", [["10", "10 minutes"], ["20", "20 minutes"], ["30", "30 minutes"], ["60", "hour"], ["120", "2 hours"]])),
           h("label", { class: "f" }, "Hop limit", pick("hops", [["1", "1: stations that hear you"], ["2", "2: one cloud passes it on"], ["3", "3: two clouds pass it on"], ["4", "4: three clouds pass it on"]])),
           check("For the mesh only: ask internet clouds (iGates) not to put it on the internet", d.meshOnly, x => { d.meshOnly = x; }, "pmesh"),
           h("div", { class: "row" }, a.share ? [h("button", { type: "submit", class: "b main" }, "Save"), btn("Stop sharing", () => psave({ share: false }))] : [btn("Start sharing my position", () => psave(() => ({ ...pbody(d), share: true })), { main: true }), h("button", { type: "submit", class: "b" }, "Save without sharing")]),

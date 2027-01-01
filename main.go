@@ -206,6 +206,7 @@ func (a *App) routes() http.Handler {
 		d, err := a.Devices()
 		reply(w, d, err)
 	})
+	m.HandleFunc("GET /api/gps", func(w http.ResponseWriter, r *http.Request) { reply(w, a.GPSChoices(), nil) })
 	postUpTo := func(most int64, path string, f func([]byte) (any, error)) {
 		m.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, most))
