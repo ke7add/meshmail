@@ -77,6 +77,7 @@ type App struct {
 	up    *Updater
 	tune  tuneView // the last transmit level test
 	maps  *maps.Store
+	old   []string // earlier callsigns with mail on this computer
 }
 
 func OpenApp(dir string) (*App, error) {
@@ -139,6 +140,7 @@ func (a *App) start() error {
 	if err != nil {
 		return err
 	}
+	a.old = a.oldBoxes(call.String())
 	now := time.Now()
 	e := &engine{}
 	role := core.Role(s.Role)
@@ -659,6 +661,7 @@ type State struct {
 	APRS     aprsView               `json:"aprs"`
 	Map      mapView                `json:"map"`
 	Boards   *core.BoardsView       `json:"boards"`
+	Boxes    []string               `json:"boxes"` // earlier callsigns with mail here
 }
 
 // radioView is what the screens show about a real modem.
@@ -706,17 +709,7 @@ func (a *App) State(view string) *State {
 		if err := e.node.Store.Err; err != nil {
 			s.Error = "Messages cannot be saved on this computer: " + err.Error()
 		}
-		for _, box := range []core.Box{core.Inbox, core.Sent, core.Held, core.Trash} {
-			s.Mail[string(box)] = []*mailView{}
-			for _, it := range e.node.Store.List(box) {
-				if it.Mail.Kind != core.KindMail && box != core.Held || len(s.Mail[string(box)]) >= 300 {
-					continue
-				}
-				m := it.Mail
-				s.Mail[string(box)] = append(s.Mail[string(box)], &mailView{m.ID.String(), m.Kind, m.From, m.To, m.Time, m.Subject, m.Body,
-					it.Status, it.HeldAt, it.Read, it.KeyState, append([]core.Step(nil), it.Steps...)})
-			}
-		}
+		s.Mail, s.Boxes = mailViews(e.node.Store), a.old
 		for _, p := range e.stations {
 			v := siteView{Call: p.Call, Role: p.Role.String(), Note: p.Note, Off: p.node == nil,
 				Held: len(p.store.List(core.Held)), Inbox: len(p.store.List(core.Inbox))}

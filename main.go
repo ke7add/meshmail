@@ -198,6 +198,10 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, a.State(r.URL.Query().Get("view")), nil)
 	})
+	m.HandleFunc("GET /api/oldmail", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.OldMail(r.URL.Query().Get("call"))
+		reply(w, v, err)
+	})
 	m.HandleFunc("GET /api/radio/devices", func(w http.ResponseWriter, r *http.Request) {
 		d, err := a.Devices()
 		reply(w, d, err)

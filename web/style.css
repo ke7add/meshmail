@@ -109,3 +109,4 @@ tbody tr.on{background:var(--pale)}
 .lmap .credit{position:absolute;right:0;bottom:0;padding:1px 6px;background:#ffffffd9;border-radius:4px 0 0 0;font-size:11px;z-index:1}.lmap .credit a{color:var(--ink)}
 .note a{color:inherit}
 .pickcloud select{flex:1 1 180px;width:auto}.threads .row>input{flex:1 1 220px;width:auto}.threads{max-width:560px}
+.whose{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.whose select{flex:0 1 300px;width:auto}

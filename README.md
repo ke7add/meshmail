@@ -158,6 +158,8 @@ From 0.3.24:
   is not sent. The first position report goes out twice, a few minutes apart.
 - The Dashboard with a local map, bulletins on a cloud, a callsign in Morse, and
   a choice between stable and testing versions: see below.
+- After a change of callsign, the mail under the old one is still there: choose
+  it under "Mail under the callsign" on the Mailbox page.
 - An update carries on where it stopped when the connection drops, has no time
   limit while anything still arrives, and shows how far it is.
 

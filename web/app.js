@@ -116,20 +116,39 @@ function incoming(unread) {
   if (bar.dataset.k === key && !bar.hidden) return;
   bar.dataset.k = key;
   bar.replaceChildren(h("span", {}, fresh.length > 1 ? fresh.length + " new messages. The newest is from " : "New message from ", h("strong", {}, m.from), m.subject ? ": " + m.subject : ""),
-    h("button", { type: "button", class: "go", onclick: () => { folder = "inbox"; page = "mail"; pick(m); window.scrollTo(0, 0); } }, "Read it"),
+    h("button", { type: "button", class: "go", onclick: () => { leave(); folder = "inbox"; page = "mail"; pick(m); window.scrollTo(0, 0); } }, "Read it"),
     h("button", { type: "button", onclick: () => { hushed = m.id; bar.hidden = true; } }, "Close"));
   bar.hidden = false;
 }
-function go(p) { page = p; bdraft = null; bset = null; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
+function go(p) { page = p; leave(); bdraft = null; bset = null; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
 
 const show = {};
 
 // ---- mailbox ----
 const folders = [["inbox", "Inbox"], ["sent", "Sent"], ["held", "Held for others"], ["trash", "Deleted"]];
 const notes = { inbox: "Mail for you, saved on this computer.", sent: "Mail you wrote, and where each message is now.", held: "Mail this station is keeping for others until they are heard.", trash: "Kept for 14 days, then removed." };
+const oldNotes = { inbox: "Mail received under ", sent: "Mail written under ", held: "Mail kept for others under ", trash: "Mail deleted under " };
+// Mail kept under a callsign this station used before: to read only.
+let whose = "", oldMail = null;
+const box = () => whose ? oldMail : S.mail;
+function leave() { whose = ""; oldMail = null; }
+async function lookAt(c) {
+  open = null; draft = null; undo = null; sel = null; arm = null; folder = "inbox";
+  if (c === S.settings.call) leave();
+  else try { const m = await call("/api/oldmail?call=" + encodeURIComponent(c)); whose = c; oldMail = m; if (!m.inbox.length && m.sent.length) folder = "sent"; } catch (e) { leave(); fail(e); }
+  draw(true);
+}
+function callsigns() {
+  if (!(S.boxes || []).length) return null;
+  const e = h("select", { "data-k": "whose", onchange: x => { x.target.blur(); lookAt(x.target.value); } }, h("option", { value: S.settings.call }, S.settings.call + " (your callsign now)"), S.boxes.map(c => h("option", { value: c }, c + " (before)")));
+  e.value = whose || S.settings.call;
+  return h("label", { class: "whose" }, "Mail under the callsign", e);
+}
 function status(m, box = folder) {
   if (box === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
   if (box === "held") return "For " + m.to + (m.kind === 1 ? ", a receipt" : m.kind === 2 ? ", a delivery notice" : "");
+  if (whose && m.status === "waiting") return "Not delivered when the callsign changed";
+  if (whose && m.status === "sending") return "On its way when the callsign changed";
   return { waiting: "Waiting on this computer", sending: "On its way", held: "Waiting in the mailbox at " + m.heldAt, delivered: "Delivered" + took(m), expired: "Not delivered", received: "" }[m.status];
 }
 // took says how long a delivered message was on its way, from its own steps.
@@ -164,13 +183,14 @@ async function bulk(action) {
   await refresh();
 }
 show.mail = {
-  key: () => [S.mail[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm, (S.me.neighbors || []).map(n => [n.call, n.down, n.said, n.rate, n.step6, Math.round(n.their6 || 0), Math.round(n.snr), Math.round(n.their)])],
+  key: () => [whose, S.boxes, box()[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm, (S.me.neighbors || []).map(n => [n.call, n.down, n.said, n.rate, n.step6, Math.round(n.their6 || 0), Math.round(n.snr), Math.round(n.their)])],
   draw(root) {
-    const list = S.mail[folder], cur = list.find(m => m.id === open);
+    if (whose && !(S.boxes || []).includes(whose)) leave(); // the callsign was changed back
+    const list = box()[folder], cur = list.find(m => m.id === open);
     const left = h("div", { class: "stack" },
-      h("p", { class: "note" }, notes[folder]),
-      folder === "inbox" ? check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound") : null,
-      list.length ? (sel ? h("div", { class: "row bulk" },
+      whose ? h("p", { class: "note" }, oldNotes[folder], mono(whose), ". You can read it here, and it stays as it is. Nothing here is sent. Messages you write go out as ", mono(S.settings.call), ".") : h("p", { class: "note" }, notes[folder]),
+      folder === "inbox" && !whose ? check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound") : null,
+      list.length && !whose ? (sel ? h("div", { class: "row bulk" },
         h("span", { class: "note" }, sel.size + " chosen"),
         btn("All", () => { sel = new Set(list.map(m => m.id)); draw(true); }), btn("None", () => { sel = new Set(); draw(true); }),
         folder === "inbox" ? btn("Mark as read", () => bulk("read"), { disabled: !sel.size }) : null,
@@ -179,17 +199,17 @@ show.mail = {
         btn("Done", () => { sel = null; arm = null; draw(true); }),
         arm === "bulk" ? h("span", { class: "note" }, "This cannot be undone. Press again to remove them.") : null)
         : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }), h("span", { class: "note" }, "or Ctrl-click to add one, Shift-click to take a run"))) : null,
-      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: e => choose(e, m, list) },
+      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || whose || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: e => whose ? pick(m) : choose(e, m, list) },
         h("span", { class: "top" }, mono((sel ? (sel.has(m.id) ? "\u2611 " : "\u2610 ") : "") + (folder === "sent" ? m.to : m.from)), h("span", {}, when(m.time))),
-        h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, "Nothing here yet."));
+        h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, whose ? "Nothing here." : "Nothing here yet." + (folder === "inbox" && (S.boxes || []).length ? " Mail from before you changed your callsign is under “Mail under the callsign” above." : "")));
     let right = $("compose");
     if (!draft) right = cur ? reader(cur) : h("p", { class: "note" }, list.length ? "Pick a message to read it." : "");
     else if (!right || right.dataset.id !== String(draft.id)) right = compose();
-    const heads = [h("div", { class: "row between" }, h("h1", {}, "Mailbox"), btn("Write a message", () => write(""), { main: true })),
-      h("div", { class: "row", role: "group", "aria-label": "Folders" }, folders.filter(f => f[0] !== "held" || S.settings.hold || S.mail.held.length).map(([id, name]) => {
-        const n = id === "inbox" ? S.mail.inbox.filter(m => !m.read).length : id === "held" ? S.mail.held.length : 0;
+    const heads = [h("div", { class: "row between" }, h("h1", {}, "Mailbox"), btn("Write a message", () => write(""), { main: true })), callsigns(),
+      h("div", { class: "row", role: "group", "aria-label": "Folders" }, folders.filter(f => f[0] !== "held" || (!whose && S.settings.hold) || box().held.length).map(([id, name]) => {
+        const n = whose ? box()[id].length : id === "inbox" ? S.mail.inbox.filter(m => !m.read).length : id === "held" ? S.mail.held.length : 0;
         return btn(name + (n ? " (" + n + ")" : ""), () => { folder = id; open = null; draft = null; undo = null; sel = null; arm = null; draw(true); }, { on: folder === id });
-      })), signals(), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
+      })), whose ? null : signals(), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
     if (draft && right.isConnected) { // keep the form, with its cursor, where it is
       const cols = right.parentNode;
       cols.firstChild.replaceWith(left);
@@ -237,7 +257,7 @@ function fileLink(x) {
   return a;
 }
 async function act(action, id) { try { await call("/api/mail", { action, id }); } catch (e) { fail(e); } await refresh(); }
-function pick(m) { open = m.id; draft = null; undo = null; if (folder === "inbox" && !m.read) act("read", m.id); draw(true); }
+function pick(m) { open = m.id; draft = null; undo = null; if (folder === "inbox" && !m.read && !whose) act("read", m.id); draw(true); }
 function reader(m) {
   const key = { first: "Signed. This is the first message seen from this callsign, so its key is now remembered.", same: "Signed with the same key as before.", changed: "Warning: this callsign used a different key before. Someone else may be using the callsign, or the sender set up a new computer." }[m.keyState];
   const P = parts(m.body);
@@ -247,15 +267,15 @@ function reader(m) {
     P.files.length ? h("div", { class: "box" }, h("h3", {}, P.files.length > 1 ? "Files sent with this message" : "File sent with this message"), h("div", { class: "row" }, P.files.map(fileLink)), h("p", { class: "note" }, "SkyHop73 cannot tell what is in a file. Open it only if you trust ", mono(m.from), ".")) : null, key ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
     m.steps && m.steps.length ? h("div", { class: "box" }, h("h3", {}, folder === "inbox" ? "How it got here" : "Where this message is"), h("ol", { class: "steps", "aria-live": "polite" }, m.steps.map(x => h("li", {}, x.text, h("time", {}, clock(x.at)))))) : null,
     h("div", { class: "row" }, folder === "inbox" ? btn("Reply", () => write(m.from, /^Re: /.test(m.subject) ? m.subject : [..."Re: " + m.subject].slice(0, 60).join("")), { main: true }) : null,
-      folder === "trash" ? btn("Put back", () => { open = null; act("restore", m.id); }) : null,
-      btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => {
+      whose ? null : folder === "trash" ? btn("Put back", () => { open = null; act("restore", m.id); }) : null,
+      whose ? null : btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => {
         if (folder === "held" && !confirmOnce(m.id)) return;
         open = null; if (folder === "inbox" || folder === "sent") undo = m.id; act("delete", m.id);
       }), arm === m.id ? h("span", { class: "note" }, "This cannot be undone. Press again to remove it.") : null));
 }
 let arm = null;
 function confirmOnce(id) { if (arm === id) { arm = null; return true; } arm = id; draw(true); return false; }
-function write(to, subject) { page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) f.elements[to ? 2 : 0].focus(); }); }
+function write(to, subject) { if (whose) { leave(); folder = "inbox"; open = null; } page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) f.elements[to ? 2 : 0].focus(); }); }
 function known() {
   const all = new Set();
   for (const m of [...S.mail.inbox.map(m => m.from), ...S.mail.sent.map(m => m.to)]) all.add(m);
