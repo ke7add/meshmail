@@ -308,7 +308,7 @@ function openMail(id, out) { const m = S.mail[out ? "sent" : "inbox"].find(x => 
 
 function drawList(ps) {
   const me = S.map.here ? S.map : null;
-  const rows = ps.map(p => [p.call, p.placed && me ? far(me, p) : p.placed ? p.lat.toFixed(3) + ", " + p.lon.toFixed(3) : "Not given", heard(p), p.db == null ? "" : Math.round(p.db) + " dB" + (p.their != null ? ", hears you at " + Math.round(p.their) + " dB" : "") + (p.down ? ", not answering" : ""), ago(p.ago), [p.cloud ? "Cloud: repeater" + (p.mailbox ? " and mailbox" : "") : "", p.comment, p.secret ? "(for the mesh only)" : ""].filter(Boolean).join(". ")]);
+  const rows = ps.map(p => [p.call, p.placed && me ? far(me, p) : p.placed ? p.lat.toFixed(5) + ", " + p.lon.toFixed(5) : "Not given", heard(p), p.db == null ? "" : Math.round(p.db) + " dB" + (p.their != null ? ", hears you at " + Math.round(p.their) + " dB" : "") + (p.down ? ", not answering" : ""), ago(p.ago), [p.cloud ? "Cloud: repeater" + (p.mailbox ? " and mailbox" : "") : "", p.comment, p.secret ? "(for the mesh only)" : ""].filter(Boolean).join(". ")]);
   set(D.list, [rows, D.peer], () => {
     const t = table(["Station", "Where", "Heard", "Signal", "Last heard", "About"], rows.map(([c, ...r]) => [h("button", { type: "button", class: "link mono", "data-k": "s" + c, onclick: () => choosePeer(c) }, c), ...r]), "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes.");
     t.querySelectorAll("tbody tr").forEach((e, i) => e.classList.toggle("on", rows[i][0] === D.peer));

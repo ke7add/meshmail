@@ -163,7 +163,7 @@ func TestGatewayStation(t *testing.T) {
 	c.Write(kiss(b))
 	got := []string{line(), line()} // the station's own, and the one it heard, in either order
 	all := strings.Join(got, "\n")
-	for _, want := range []string{"W7AAA>APZMSH,qAO,W7AAA-10:!4403.49N/12118.92W-test", "W7BBB-7>APZMSH,qAO,W7AAA-10:!4530.00N/12230.00W>"} {
+	for _, want := range []string{"W7AAA>APZMSH,qAO,W7AAA-10:!4403.49N/12118.91W-test!w3j!", "W7BBB-7>APZMSH,qAO,W7AAA-10:!4530.00N/12230.00W>"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no %s in\n%s", want, all)
 		}

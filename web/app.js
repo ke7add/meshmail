@@ -320,23 +320,36 @@ function compose() {
 
 // ---- stations ----
 function table(heads, rows, empty) { return rows.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map(x => h("th", { scope: "col" }, x)))), h("tbody", {}, rows.map(r => h("tr", {}, r.map((c, i) => h(i ? "td" : "th", i ? {} : { scope: "row" }, c))))))) : h("p", { class: "note" }, empty); }
-const KM = 79.85;
-function miles(a, b) { const x = (b.lon - a.lon) * KM, y = (b.lat - a.lat) * 111; return Math.hypot(x, y) * 0.621; }
+const KM = lat => 111.32 * Math.cos(lat * Math.PI / 180); // kilometres in a degree of longitude
+function miles(a, b) { const x = (b.lon - a.lon) * KM((a.lat + b.lat) / 2), y = (b.lat - a.lat) * 111.2; return Math.hypot(x, y) * 0.6214; }
+const mi = d => d < 0.1 ? Math.round(d * 5280) + " ft" : (d < 10 ? d.toFixed(1) : d.toFixed(0)) + " mi";
 function map(points, links, label) {
-  const xs = points.map(p => p.lon * KM), ys = points.map(p => -p.lat * 111);
-  // Never zoom in so far that two stations fill the whole map.
-  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-  const w = Math.max(Math.max(...xs) - Math.min(...xs) + 32, 110), hh = Math.max(Math.max(...ys) - Math.min(...ys) + 28, 36), at = {};
-  const x0 = cx - w / 2, y0 = cy - hh / 2;
+  const k = KM(points.reduce((a, p) => a + p.lat, 0) / points.length), lons = points.map(p => p.lon * k), lats = points.map(p => -p.lat * 111.2);
+  const span = l => Math.max(...l) - Math.min(...l), mid = l => (Math.max(...l) + Math.min(...l)) / 2;
+  // The picture is 110 wide or more. Stations close together are drawn larger,
+  // until the whole of it is about a mile across.
+  const zoom = Math.max(1, Math.min(78 / Math.max(span(lons), .01), 30 / Math.max(span(lats), .01), 110 / 1.6));
+  const xs = lons.map(x => (x - mid(lons)) * zoom), ys = lats.map(y => (y - mid(lats)) * zoom), at = {};
+  const w = Math.max(span(xs) + 32, 110), hh = Math.max(span(ys) + 28, 36), x0 = -w / 2, y0 = -hh / 2;
   points.forEach((p, i) => at[p.call] = [xs[i], ys[i]]);
   const g = s("svg", { class: "map", viewBox: `${x0} ${y0} ${w} ${hh}`, role: "img", "aria-label": label });
   for (const [a, b, strong] of links) if (at[a] && at[b]) g.append(s("line", { x1: at[a][0], y1: at[a][1], x2: at[b][0], y2: at[b][1], stroke: strong ? "#f0a07f" : "#5f8d93", "stroke-width": strong ? .7 : .5 }));
   const f = Math.max(2.6, w / 62);
+  // Each callsign goes above or below its mark, or beside it, where it covers
+  // no mark and no other callsign.
+  const taken = points.map((p, i) => [xs[i] - f * .8, ys[i] - f * .8, xs[i] + f * .8, ys[i] + f * .6]);
+  const clear = b => b[0] > x0 && b[2] < x0 + w && b[1] > y0 && b[3] < y0 + hh && !taken.some(t => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
   for (const p of points) {
-    const [x, y] = at[p.call];
+    const [x, y] = at[p.call], name = p.call + (p.off ? " off" : ""), half = name.length * f * .29;
     g.append(p.role === "station" ? s("circle", { cx: x, cy: y, r: f * .45, fill: p.off ? "none" : p.me ? "#f0a07f" : "#fff", stroke: "#fff", "stroke-width": .3 }) : s("path", { d: `M${x} ${y - f * .8}l${f * .8} ${f * 1.4}h${-f * 1.6}z`, fill: p.off ? "none" : p.role[0] === "b" ? "#fff" : "#9cc3c8", stroke: "#fff", "stroke-width": .3 }));
-    g.append(s("text", { x, y: p.role === "station" ? y - f * .8 : y + f * 1.6, "text-anchor": "middle", "font-size": f, "font-family": "Consolas,monospace", "font-weight": 600, fill: p.off ? "#9cc3c8" : "#fff" }, p.call + (p.off ? " off" : "")));
+    const over = [x, y - f * 1.05], under = [x, y + f * 1.65], spots = p.role === "station" ? [over, under] : [under, over];
+    for (const n of [1, 2, 3]) spots.push([x + half + f, y + f * (.35 + 1.1 * (n - 1))], [x - half - f, y + f * (.35 + 1.1 * (n - 1))], [x, y - f * (1.05 + 1.1 * n)], [x, y + f * (1.65 + 1.1 * n)]);
+    const box = ([a, b]) => [a - half, b - f * .75, a + half, b + f * .2], spot = spots.find(q => clear(box(q))) || spots[0];
+    taken.push(box(spot));
+    g.append(s("text", { x: spot[0], y: spot[1], "text-anchor": "middle", "font-size": f, "font-family": "Consolas,monospace", "font-weight": 600, fill: p.off ? "#9cc3c8" : "#fff" }, name));
   }
+  const unit = zoom * 1.609, size = [100, 50, 20, 10, 5, 2, 1, .5, .2].find(n => n * unit < w / 4) || .1, sx = x0 + f, sy = y0 + hh - f * .8;
+  g.append(s("path", { d: `M${sx} ${sy - f * .5}v${f * .5}h${size * unit}v${-f * .5}`, fill: "none", stroke: "#fff", "stroke-width": .3 }), s("text", { x: sx + size * unit + f * .5, y: sy, "font-size": f * .8, fill: "#fff" }, size + (size === 1 ? " mile" : " miles")));
   return g;
 }
 const meAt = () => ({ call: S.settings.call, role: S.me.role, lat: S.lat, lon: S.lon, me: true });
@@ -349,7 +362,7 @@ show.stations = {
     root.replaceChildren(h("h1", {}, "Stations heard"), h("p", {}, ns.length ? "These stations reach you directly. Everyone else is reached through a cloud." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
       h("p", { class: "note" }, "A cloud is what hams know as a repeater or an iGate: a station that passes messages on for others, or passes positions on to the internet. An area cloud serves the stations near it. A backbone cloud also keeps the routes between clouds. Most clouds hold mail for stations that are off."),
       pts.length > 1 ? map(pts, ns.map(n => [S.settings.call, n.call, n.call === S.me.home]), "Map of stations heard directly") : "",
-      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home cloud" : ""), n.lat ? miles(meAt(), n).toFixed(0) + " mi" : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : "", n.signed ? "" : "not yet signed"].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""),
+      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home cloud" : ""), n.lat ? mi(miles(meAt(), n)) : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : "", n.signed ? "" : "not yet signed"].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""),
       (S.me.keyChanged || []).map(c => h("p", { class: "err" }, c + " is signing with a different key than the one this station has on file, so what it says about itself and about routes is being ignored. If you know that station was set up again, accept its new key. ", btn("Accept the new key for " + c, () => call("/api/key/accept", { call: c }).then(refresh)))));
   }
 };
@@ -485,8 +498,24 @@ const symbols = [["/-", "House"], ["/>", "Car"], ["/k", "Truck"], ["/[", "Person
 // What is being typed is kept here, so a redraw does not undo it.
 let pdraft = null;
 const pfresh = () => { const a = S.settings.aprs; return { lat: a.lat || a.lon ? String(a.lat) : "", lon: a.lat || a.lon ? String(a.lon) : "", symbol: a.symbol, comment: a.comment, meshOnly: a.meshOnly, minutes: String(a.minutes), hops: String(a.hops), login: a.login, server: a.server }; };
-const pbody = d => { const n = (t, what) => { const v = Number(t); if (!String(t).trim() || !isFinite(v)) throw new Error("Enter the " + what + " as a number, such as " + (what === "latitude" ? "44.05" : "-121.3") + ". West and south are negative."); return v; };
+const pbody = d => { const n = (t, what) => { const v = Number(t); if (!String(t).trim() || !isFinite(v)) throw new Error("Enter the " + what + " as a number, such as " + (what === "latitude" ? "44.05823" : "-121.31531") + ". West and south are negative."); return v; };
   return { lat: n(d.lat, "latitude"), lon: n(d.lon, "longitude"), symbol: d.symbol, comment: d.comment, meshOnly: d.meshOnly, minutes: +d.minutes, hops: +d.hops }; };
+// fromUTM reads a UTM place such as "10T 634960 4879840" (WGS 84). The letter
+// is a latitude band: N and later lie north of the equator. It is null for
+// anything else, and for a place that is not in the band named.
+function fromUTM(t) {
+  const m = /^\s*(\d{1,2})\s*([C-HJ-NP-X])[\s,]+(\d{6}(?:\.\d+)?)\s*m?\s*E?[\s,]+(\d{1,8}(?:\.\d+)?)\s*m?\s*N?\s*$/i.exec(t);
+  if (!m || +m[1] < 1 || +m[1] > 60) return null;
+  const a = 6378137, e = .00669437999014, band = "CDEFGHJKLMNPQRSTUVWX".indexOf(m[2].toUpperCase()), north = band >= 10;
+  const x = +m[3] - 500000, y = north ? +m[4] : +m[4] - 1e7, e2 = e / (1 - e), g = (1 - Math.sqrt(1 - e)) / (1 + Math.sqrt(1 - e));
+  const u = y / .9996 / (a * (1 - e / 4 - 3 * e * e / 64 - 5 * e ** 3 / 256));
+  const p = u + (3 * g / 2 - 27 * g ** 3 / 32) * Math.sin(2 * u) + (21 * g * g / 16 - 55 * g ** 4 / 32) * Math.sin(4 * u) + 151 * g ** 3 / 96 * Math.sin(6 * u) + 1097 * g ** 4 / 512 * Math.sin(8 * u);
+  const T = Math.tan(p) ** 2, C = e2 * Math.cos(p) ** 2, w = 1 - e * Math.sin(p) ** 2, N = a / Math.sqrt(w), R = a * (1 - e) / w ** 1.5, D = x / (N * .9996);
+  const lat = p - N * Math.tan(p) / R * (D * D / 2 - (5 + 3 * T + 10 * C - 4 * C * C - 9 * e2) * D ** 4 / 24 + (61 + 90 * T + 298 * C + 45 * T * T - 252 * e2 - 3 * C * C) * D ** 6 / 720);
+  const lon = (D - (1 + 2 * T + C) * D ** 3 / 6 + (5 - 2 * C + 28 * T - 3 * C * C + 8 * e2 + 24 * T * T) * D ** 5 / 120) / Math.cos(p);
+  const q = { lat: lat * 180 / Math.PI, lon: lon * 180 / Math.PI + +m[1] * 6 - 183 }, low = band * 8 - 80;
+  return q.lat >= low - .1 && q.lat <= low + (band === 19 ? 12 : 8) + .1 ? q : null;
+}
 const pblur = () => { if (document.activeElement) document.activeElement.blur(); }; // a screen is not redrawn under someone's typing
 async function psave(o) { pblur(); try { await call("/api/settings", { aprs: typeof o === "function" ? o() : o }); pdraft = null; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
 show.positions = {
@@ -496,17 +525,22 @@ show.positions = {
     const txt = (k, o) => h("input", { value: d[k], spellcheck: "false", autocomplete: "off", "data-k": "p" + k, ...o, oninput: e => { d[k] = e.target.value; } });
     const pick = (k, l) => { if (!l.some(x => x[0] === d[k])) l = [...l, [d[k], d[k]]]; const e = h("select", { "data-k": "p" + k, onchange: () => { d[k] = e.value; } }, l.map(([x, t]) => h("option", { value: x }, t))); e.value = d[k]; return e; };
     const me = ps.find(p => p.call === c.call);
+    const utm = h("input", { spellcheck: "false", autocomplete: "off", "data-k": "putm", placeholder: "10T 634960 4879840", oninput: () => {
+      const q = fromUTM(utm.value); utmErr.textContent = q || !utm.value.trim() ? "" : "Give the zone with its letter, then easting and northing in metres, such as 10T 634960 4879840.";
+      if (q) ["lat", "lon"].forEach(k => { d[k] = q[k].toFixed(5); root.querySelector(`[data-k=p${k}]`).value = d[k]; });
+    } }), utmErr = h("p", { class: "note", role: "status" });
     const code = h("input", { type: "password", autocomplete: "off", "aria-label": "APRS-IS passcode", inputmode: "numeric", maxlength: 5 });
     const saveCode = async t => { pblur(); try { await call("/api/aprs/passcode", { passcode: t }); code.value = ""; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); };
     root.replaceChildren(h("h1", {}, "Positions"),
       h("p", {}, ps.length ? "Stations that share where they are, heard directly or passed on by a cloud." : "No station has shared its position yet."),
       ps.length ? positionsMap(ps) : "",
-      ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), p.lat.toFixed(4) + ", " + p.lon.toFixed(4), me && p !== me ? miles(me, p).toFixed(0) + " mi" : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
+      ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), p.lat.toFixed(5) + ", " + p.lon.toFixed(5), me && p !== me ? mi(miles(me, p)) : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
       h("div", { class: "cols" },
         h("form", { class: "stack", onsubmit: e => { e.preventDefault(); psave(() => pbody(d)); } }, h("h2", {}, "This station's position"),
-          h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh where you are. An internet cloud (iGate) may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request. For less exact, give fewer decimals: two is good to about half a mile."),
-          h("label", { class: "f" }, "Latitude, in degrees (south is negative)", txt("lat", { placeholder: "44.05", maxlength: 12 })),
-          h("label", { class: "f" }, "Longitude, in degrees (west is negative)", txt("lon", { placeholder: "-121.3", maxlength: 12 })),
+          h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh exactly where you are. An internet cloud (iGate) may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request."),
+          h("label", { class: "f" }, "Latitude, in degrees (south is negative)", txt("lat", { placeholder: "44.05823", maxlength: 20 })),
+          h("label", { class: "f" }, "Longitude, in degrees (west is negative)", txt("lon", { placeholder: "-121.31531", maxlength: 20 })),
+          h("label", { class: "f" }, "Or UTM: zone, easting and northing, in WGS 84", utm), utmErr,
           h("label", { class: "f" }, "Map symbol", pick("symbol", symbols)),
           h("label", { class: "f" }, "Comment, up to 43 characters", txt("comment", { maxlength: 43 })),
           h("label", { class: "f" }, "Send it every", pick("minutes", [["10", "10 minutes"], ["20", "20 minutes"], ["30", "30 minutes"], ["60", "hour"], ["120", "2 hours"]])),

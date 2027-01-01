@@ -32,3 +32,15 @@ func TestHelloWithMore(t *testing.T) {
 	b.onHello(&port{n: b, name: "x"}, &Frame{Type: THello, Prev: a.Cfg.Call, Payload: append(a.helloBytes(&port{n: a}, false, false)[:1], append([]byte{capMore}, make([]byte, 24)...)...)}, 20)
 	b.onHello(&port{n: b, name: "x"}, &Frame{Type: THello, Prev: a.Cfg.Call, Payload: append([]byte{0, capMore}, append(make([]byte, 24), 0, 200, 1)...)}, 20) // says 200 follow, has 1
 }
+
+// The example in docs/PROTOCOL.md, for people who read callsigns off the air.
+func TestCallsignBytes(t *testing.T) {
+	want := Addr{0, 0, 0x19, 0x08, 0x0F, 0x53, 4}
+	if a := MustAddr("KE7ADD-4"); a != want || want.String() != "KE7ADD-4" {
+		t.Errorf("% X", a[:])
+	}
+	f := Frame{Type: TAck, Prev: want, Src: want}
+	if b := f.Encode(); Addr(b[3:10]) != want {
+		t.Errorf("% X", b)
+	}
+}

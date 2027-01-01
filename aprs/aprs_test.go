@@ -96,11 +96,11 @@ func TestGate(t *testing.T) {
 		t.Fatal(l)
 	}
 	g.Offer(report("W7BBB-9"))
-	if l := s.line(t); l != "W7BBB-9>APZMSH,qAO,W7AAA:!4403.49N/12118.92W-hello" {
+	if l := s.line(t); l != "W7BBB-9>APZMSH,qAO,W7AAA:!4403.49N/12118.91W-hello!w3j!" {
 		t.Fatal(l)
 	}
 	g.Offer(report("W7AAA")) // the gateway's own place
-	if l := s.line(t); l != "W7AAA>APZMSH,TCPIP*:!4403.49N/12118.92W-hello" {
+	if l := s.line(t); l != "W7AAA>APZMSH,TCPIP*:!4403.49N/12118.91W-hello!w3j!" {
 		t.Fatal(l)
 	}
 	// None of these may go: too soon, too old, from the future, a callsign
@@ -165,9 +165,10 @@ func TestFormat(t *testing.T) {
 		ends string
 		want string
 	}{
-		{44.99999, 2, "NS", "4500.00N"}, {-0.5, 2, "NS", "0030.00S"}, {-121.3153, 3, "EW", "12118.92W"}, {179.99999, 3, "EW", "18000.00E"}, {5, 3, "EW", "00500.00E"},
+		{44.99999, 2, "NS", "4459.99Nw"}, {-0.5, 2, "NS", "0030.00S!"}, {-121.3153, 3, "EW", "12118.91Wj"}, {180, 3, "EW", "18000.00E!"}, {5, 3, "EW", "00500.00E!"}, {44.05823, 2, "NS", "4403.49ND"},
 	} {
-		if got := degrees(c.v, c.w, c.ends); got != c.want {
+		s, more := degrees(c.v, c.w, c.ends)
+		if got := s + string(more); got != c.want {
 			t.Error(got, " not ", c.want)
 		}
 	}

@@ -234,14 +234,15 @@ says how the map is made.
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, on the Positions screen. This has not yet been tried on the air or
-against the real APRS-IS.
+them on, on the Positions screen. Sharing has worked on the air between two
+stations. The link to the real APRS-IS has not been tried yet.
 
 **Sharing your position** publishes where you are. Anyone listening can read
 it, and once an iGate has passed it on it is on public maps. aprs.fi keeps it
 for up to two years and does not remove it on request. Type in a latitude and
-longitude, with fewer decimals if you would rather not show your house. A
-report is signed, goes out every 30 minutes (10 at the least) and only while
+longitude, or a UTM place such as `10T 634960 4879840`. Places are kept, sent
+and shown to about a metre, and go to APRS-IS as exactly as APRS can carry
+them. A report is signed, goes out every 30 minutes (10 at the least) and only while
 transmit is on, waits for mail to pass, and is not acknowledged. The hop limit
 is 2 unless changed: your own transmission and one cloud. Clouds pass
 each report on once, never further than 4 hops, and at most one a minute for a
