@@ -21,6 +21,9 @@ const (
 	folder  = "upload"
 )
 
+// project is the GitHub address where releases go, set by build.sh.
+var project string
+
 // guided is what a double-click gets: it works in the program's own folder.
 func guided(in io.Reader, out io.Writer) {
 	r := bufio.NewReader(in)
@@ -72,6 +75,14 @@ func guidedKey(dir string, ask func(string) string, out io.Writer) error {
 
 func yes(s string) bool { return strings.EqualFold(s, "yes") || strings.EqualFold(s, "y") }
 
+// newRelease is the page for a new release, marked as a pre-release.
+func newRelease(v string) string {
+	if !strings.HasPrefix(project, "https://github.com/") {
+		return "your project on GitHub, then Releases, then \"Draft a new release\", tag v" + v
+	}
+	return strings.TrimSuffix(project, "/") + "/releases/new?tag=v" + v + "&title=SkyHop73+" + v + "&prerelease=1"
+}
+
 func guidedSign(dir string, ask func(string) string, out io.Writer) error {
 	up := filepath.Join(dir, folder)
 	e, err := load(up)
@@ -114,10 +125,13 @@ func guidedSign(dir string, ask func(string) string, out io.Writer) error {
 	if err := pack(up, filepath.Join(dir, whole)); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\nSigned. On GitHub, make a new release named v%s and add these files\nfrom the \"upload\" folder:\n\n  %s\n", l.Version, release.ListName)
+	fmt.Fprintf(out, "\nSigned. Now put it on GitHub as a TESTING version.\n\n1. Open this page:\n\n  %s\n", newRelease(l.Version))
+	fmt.Fprintf(out, "\n2. Add these files from the \"upload\" folder:\n\n  %s\n", release.ListName)
 	for _, f := range l.Files {
 		fmt.Fprintf(out, "  %s\n", f.Name)
 	}
+	fmt.Fprintln(out, "\n3. Check that \"Set as a pre-release\" is ticked, then publish. Only stations\n   set to Testing will get it.")
+	fmt.Fprintln(out, "\nLater, to make it STABLE for everyone: edit that release on GitHub, untick\n\"Set as a pre-release\", tick \"Set as the latest release\", and save.\nNothing has to be signed or uploaded again.")
 	fmt.Fprintf(out, "\nTo install without the internet, use this file from this folder:\n\n  %s\n", whole)
 	return nil
 }

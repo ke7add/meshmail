@@ -175,7 +175,7 @@ func TestFromWebsite(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(up, file), good, 0o600)
 	out := run(kit, `"`+keyPath+"\"\nyes\n\n", "./sign")
-	if !strings.Contains(out, "Signed. On GitHub, make a new release named v1.1.0") || strings.Contains(out, strings.TrimSpace(string(private))) {
+	if !strings.Contains(out, "Signed. Now put it on GitHub as a TESTING version") || strings.Contains(out, strings.TrimSpace(string(private))) {
 		t.Fatal(out)
 	}
 	t.Log("\n" + out)
