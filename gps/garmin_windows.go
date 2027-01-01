@@ -241,6 +241,7 @@ func openGarmin(path string, quit chan struct{}) (pipes, error) {
 // packetSize asks how many bytes go to a packet. Programs ask this in different
 // ways, and a driver may take only one of them. If none works it is taken for
 // 64, which full-speed USB has: it matters only for messages of just that size.
+// A GPS 18x USB with Garmin's driver 2.3.1.2 answers in 2 bytes, not 4.
 func packetSize(h syscall.Handle) uint32 {
 	for _, size := range []uint32{4, garminChunk} {
 		for _, in := range []uint32{0, 4} {
