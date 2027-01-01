@@ -28,6 +28,7 @@ func prioFor(f *Frame) int {
 }
 
 type txItem struct {
+	looks     int  // times a quick frame found the channel still busy
 	wide6     bool // sent in the wide layout on this try
 	six       int  // and at which wide step
 	step      int  // the speed step a full-size piece goes at on this try
@@ -356,7 +357,9 @@ func (p *port) enqueue(t *txItem) {
 		return
 	}
 	i := len(p.q)
-	for i > 0 && p.q[i-1].prio > t.prio {
+	for i > 0 && (p.q[i-1].prio > t.prio || t.quick && p.q[i-1].prio > prioAck && !p.q[i-1].quick) {
+		// What was told to go at once goes ahead of all but answers. A call
+		// that was waiting for the channel once kept it back for seconds.
 		i--
 	}
 	p.q = append(p.q, nil)
@@ -438,12 +441,18 @@ func (p *port) kick() {
 				gap += p.n.jitter(0, 2400)
 			}
 		}
-	case t.tries == 0 && p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && p.n.othersNear(t.f.Next):
+	case (t.tries == 0 || p.lost%2 == 1) && p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && !isList(t.f) && p.n.othersNear(t.f.Next):
 		// The last frame from here went unanswered, most likely because
-		// another station sent at the same moment. A new frame, such as the
-		// next try at a run of pieces, would otherwise go out at once, and
-		// so would the other station's: again and again.
-		gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
+		// another station sent at the same moment. That station is about to
+		// go on too. As above they go by the order of their callsigns, each
+		// leaving the ones before it long enough to be heard. Stations that
+		// do not all hear each other may reckon that order differently, so
+		// every second wait is drawn instead.
+		if p.lost%2 == 1 {
+			gap = p.n.jitter(50, 300) + time.Duration(p.n.turn())*1500*time.Millisecond
+		} else {
+			gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
+		}
 	case t.quick && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
@@ -467,6 +476,21 @@ func (p *port) kick() {
 		gap += max(0, p.hold.Sub(p.n.L.Now()))
 	}
 	p.tryTm = p.n.after(gap, p.attempt)
+}
+
+// turn is this station's place in the order of callsigns among those heard in
+// the last quarter of an hour, counted from 0 and 3 at most.
+func (n *Node) turn() int {
+	k, now := 0, n.L.Now()
+	for a, nb := range n.nb {
+		for _, lk := range nb.Links {
+			if lk != nil && now.Sub(lk.Heard) < 15*time.Minute && bytes.Compare(a[:], n.Cfg.Call[:]) < 0 {
+				k++
+				break
+			}
+		}
+	}
+	return min(k, 3)
 }
 
 func (p *port) attempt() {
@@ -539,6 +563,12 @@ func (p *port) attempt() {
 		// starting together.
 		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
 		if t.prio == prioAck {
+			gap = p.n.jitter(60, 200)
+		} else if t.quick && t.tries == 0 && t.looks < 8 {
+			// The channel was handed to this station, and what it hears is
+			// most likely the last of the answer that did so. Waiting longer
+			// would run into whoever reckons that the turn is over.
+			t.looks++
 			gap = p.n.jitter(60, 200)
 		}
 		p.tryTm = p.n.after(gap, p.attempt)
