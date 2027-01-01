@@ -226,6 +226,12 @@ From 0.3.29:
   and a station keyed directly is answered about half a second sooner too. The
   signal on the air is the same, so this needs nothing from other stations: a
   station gains by it as soon as it has 0.3.29 itself.
+- Mail is squeezed (compressed) on its way to a station that can read it so,
+  which takes English text in under half the bytes. Stations find out by
+  themselves, from the first few answers they get from each other. One with an
+  older version gets its mail as before, and a cloud in between may be of any
+  version. Nothing is hidden: [docs/PROTOCOL.md](docs/PROTOCOL.md) says how to
+  read it, word list included.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.

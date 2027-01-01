@@ -52,6 +52,7 @@ type Config struct {
 	TxOff    bool
 	HopLimit int
 	MailFrom time.Time // hold all mail until then; zero for no wait
+	Plain    bool      // neither squeeze mail nor say that it reads it squeezed, like a station before 0.3.29: for tests
 
 	// Trace, when set, is told each step a frame takes: queued, sending,
 	// sent, heard, unanswered. It is for timing exchanges in tests.

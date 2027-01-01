@@ -119,7 +119,7 @@ func newTrio(t *testing.T, seed int64, blind time.Duration, calls ...string) *tr
 	for i, c := range calls {
 		st, _ := core.OpenStore(t.TempDir())
 		rc := Config{Call: c, TxDelay: 100, FastAt: 15}
-		cc := core.Config{Call: core.MustAddr(c), Role: core.Client, Wide: true, HopLimit: 8}
+		cc := core.Config{Call: core.MustAddr(c), Role: core.Client, Wide: true, HopLimit: 8, Plain: true} // what it sends must be as long as it looks
 		if strings.Contains(c, "-") {
 			rc.PTT, rc.VoxLead, rc.VoxTail = "vox", 250, 150
 			cc.Role, cc.Mailbox = core.Area, true

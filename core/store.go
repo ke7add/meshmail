@@ -23,6 +23,7 @@ type State struct {
 	Stamp    uint32            `json:"stamp,omitempty"`   // our own last stamp, roughly
 	Done     map[string]int64  `json:"done"`              // messages already accepted, so copies are dropped
 	Refused  map[string]int64  `json:"refused"`           // messages the operator removed
+	Squeeze  map[string]bool   `json:"squeeze,omitempty"` // stations that read squeezed mail: see squeeze.go
 }
 
 // Store keeps messages and state in a folder, or only in memory if dir is "".

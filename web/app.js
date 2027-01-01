@@ -387,10 +387,12 @@ function compose() {
       return;
     }
     files.replaceChildren(...att.map((a, i) => h("div", { class: "row" }, h("span", {}, a.name + " (" + a.size.toLocaleString() + " bytes)"), btn("Remove", () => { att.splice(i, 1); count(); }))));
-    const all = bytes(whole()), n = 130 + bytes(subj.value) + all, one = n <= 205, me = S.me, over = all > 60000;
+    const all = bytes(whole()), me = S.me, over = all > 60000;
     // From this station's own radio. A repeater answers every piece; a station
     // in reach answers once for a run of about twelve seconds of them.
     const nb = me.neighbors.find(x => x.call === to.value.trim().toUpperCase() && !x.down);
+    // A station that reads squeezed mail gets English text in under half the bytes, and a file in three quarters.
+    const text = bytes(body.value), n = 130 + bytes(subj.value) + (nb && nb.squeeze && all > 60 ? .45 * text + .77 * (all - text) : all), one = n <= 205;
     const run = nb ? Math.ceil(n / nb.piece) * nb.secs : 0;
     const sec = one ? me.shortSecs + me.ackSecs : nb ? run + Math.ceil(run / 12) * me.ackSecs : Math.ceil(n / me.piece) * (me.pieceSecs + me.ackSecs);
     const time = sec < 90 ? sec.toFixed(0) + " seconds" : (sec / 60).toFixed(sec < 600 ? 1 : 0) + " minutes";

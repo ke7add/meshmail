@@ -35,11 +35,12 @@ const (
 )
 
 // noteRides learns from an acknowledgement whether its sender takes chat ahead
-// of an answer, and waits longer for our own answer when chat comes first.
+// of an answer and reads squeezed mail, and waits longer for our own answer when chat comes first.
 func (p *port) noteRides(f *Frame) {
 	if f.Type == TAck {
 		if nb := p.n.nb[f.Prev]; nb != nil {
 			nb.rides = len(f.Payload) >= 7 && f.Payload[6]&ackRides != 0
+			p.n.noteSqueeze(f.Prev, len(f.Payload) >= 7 && f.Payload[6]&ackSqueeze != 0)
 		}
 		return
 	}

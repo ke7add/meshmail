@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +56,7 @@ type Item struct {
 	N         uint64    `json:"n,omitempty"`         // order of arrival here, whatever any clock says
 	Outside   *OutState `json:"outside,omitempty"`   // to or from APRS, see outside.go
 	retry     *Timer
+	form      map[Addr]byte // how it has gone to each station so far: see squeeze.go
 	lastTry   time.Time
 }
 
@@ -336,7 +338,7 @@ func (x *xfer) begin() {
 	for _, a := range it.Trail {
 		b = append(b, a[:]...)
 	}
-	b = append(b, it.Mail.Encode()...)
+	b = append(b, x.pack()...)
 	n := x.n
 	if nb := n.nb[x.target]; nb != nil {
 		x.stumbled = x.stumbles(nb)
@@ -761,7 +763,11 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 	// which it does only after more than a minute.
 	var try func(left int)
 	try = func(left int) {
-		n.route(TStatus, to, b, func(ok bool) {
+		out := b
+		if code == stAccepted && !n.Cfg.Plain {
+			out = append(slices.Clip(b), squeezeTail...)
+		}
+		n.route(TStatus, to, out, func(ok bool) {
 			if !ok && left > 0 && !n.stopped {
 				n.after(n.jitter(4000, 6000), func() { try(left - 1) })
 			}
@@ -796,6 +802,9 @@ func (n *Node) onStatus(f *Frame) {
 		return
 	}
 	it := x.it
+	if code == stAccepted && tailSays(r.b) {
+		n.noteSqueeze(f.Src, true)
+	}
 	switch code {
 	case stPartial:
 		m := r.take(min(len(r.b), listBytes(len(x.frags))))
@@ -937,6 +946,11 @@ func (n *Node) onStatus(f *Frame) {
 		}
 		n.Store.Save(it)
 	case stDamaged:
+		if x.plainAgain() {
+			x.has, x.hasAt = nil, None
+			x.begin()
+			return
+		}
 		x.failed(whyDamaged, None)
 	default:
 		x.failed(whySilent, None)
@@ -1148,13 +1162,8 @@ func (n *Node) askMissing(k rxKey, m *rxMail) {
 }
 
 func (n *Node) complete(from Addr, id MailID, blob []byte) {
-	r := reader{b: blob}
-	var trail []Addr
-	for k := int(r.u8()); k > 0 && !r.bad; k-- {
-		trail = append(trail, r.addr())
-	}
-	m, err := DecodeMail(r.b)
-	if r.bad || err != nil || m.ID != id {
+	trail, m, err := openMail(blob)
+	if err != nil || m.ID != id {
 		n.logf("Refused mail from %s: %v", from, err)
 		n.sendStatus(from, id, stDamaged, nil)
 		return
