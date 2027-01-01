@@ -163,7 +163,7 @@ func TestGatewayStation(t *testing.T) {
 	c.Write(kiss(b))
 	got := []string{line(), line()} // the station's own, and the one it heard, in either order
 	all := strings.Join(got, "\n")
-	for _, want := range []string{"W7AAA>APZMSH,qAO,W7AAA-10:!4403.49N/12118.91W-test!w3j!", "W7BBB-7>APZMSH,qAO,W7AAA-10:!4530.00N/12230.00W>"} {
+	for _, want := range []string{"W7AAA>APZMSH,qAO,W7AAA-10:!4403.49N\\12118.91W(test!w3j!", "W7BBB-7>APZMSH,qAO,W7AAA-10:!4530.00N/12230.00W>"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no %s in\n%s", want, all)
 		}
@@ -213,5 +213,27 @@ func TestBadPositionSettings(t *testing.T) {
 	}
 	if a.set.APRS != aprsDefaults {
 		t.Error("a refused change was kept")
+	}
+}
+
+// The cloud is the symbol of a new setup, and of an old one that never saved a
+// position. A house that was saved with a position stays a house.
+func TestDefaultSymbol(t *testing.T) {
+	for saved, want := range map[string]string{"": "\\(", `{"aprs":{"symbol":"/-","minutes":30,"hops":2}}`: "\\(",
+		`{"aprs":{"symbol":"/-","lat":44.1,"lon":-121.2,"minutes":30,"hops":2}}`: "/-", `{"aprs":{"symbol":"/>","minutes":30,"hops":2}}`: "/>"} {
+		dir := t.TempDir()
+		if saved != "" {
+			os.WriteFile(filepath.Join(dir, "settings.json"), []byte(saved), 0o600)
+		}
+		a, err := OpenApp(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.set.APRS.Symbol; got != want {
+			t.Errorf("%s: %q", saved, got)
+		}
+		if p := (core.Position{Lat: 44.1, Lon: -121.2, Symbol: want}); p.Check() != nil {
+			t.Error(p.Check())
+		}
 	}
 }

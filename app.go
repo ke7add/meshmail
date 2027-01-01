@@ -97,6 +97,9 @@ func OpenApp(dir string) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not read settings.json: %w", err)
 	}
+	if p := &a.set.APRS; p.Symbol == "/-" && p.Lat == 0 && p.Lon == 0 {
+		p.Symbol = aprsDefaults.Symbol // the default up to 0.3.23; nobody has chosen it, as no position was ever saved
+	}
 	if a.set.Mode == "radio" {
 		// A real radio never starts keyed: after every start the owner
 		// switches transmit on by hand. The one exception is the restart

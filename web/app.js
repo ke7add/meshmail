@@ -494,7 +494,7 @@ function bowner() {
 }
 
 // ---- positions ----
-const symbols = [["/-", "House"], ["/>", "Car"], ["/k", "Truck"], ["/[", "Person on foot"], ["/;", "Campsite"], ["/Y", "Boat"], ["/#", "Repeater"], ["/r", "Tower"]];
+const symbols = [["\\(", "Cloud"], ["/-", "House"], ["/>", "Car"], ["/k", "Truck"], ["/[", "Person on foot"], ["/;", "Campsite"], ["/Y", "Boat"], ["/#", "Repeater"], ["/r", "Tower"]];
 // What is being typed is kept here, so a redraw does not undo it.
 let pdraft = null;
 const pfresh = () => { const a = S.settings.aprs; return { lat: a.lat || a.lon ? String(a.lat) : "", lon: a.lat || a.lon ? String(a.lon) : "", symbol: a.symbol, comment: a.comment, meshOnly: a.meshOnly, minutes: String(a.minutes), hops: String(a.hops), login: a.login, server: a.server }; };

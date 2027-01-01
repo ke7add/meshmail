@@ -15,6 +15,9 @@ function apart(a, b) { // miles and bearing from a to b
   const way = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"][(Math.round(Math.atan2(x, y) * 4 / Math.PI) + 8) % 8];
   return { miles: Math.hypot(x, y) * 3958.8, way };
 }
+// Our map's cloud means a repeater. The APRS cloud symbol does not say that:
+// every new station starts with it.
+const cloudy = s => s === "/#";
 const far = (a, b) => { const d = apart(a, b); return (d.miles < 10 ? d.miles.toFixed(1) : Math.round(d.miles)) + " mi " + d.way; };
 const DOT = "M-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0z", CLOUD = "M-6 7a5 5 0 0 1 -.5 -9.9a6.5 6.5 0 0 1 12.3 -1.2a5.6 5.6 0 0 1 .7 11.1z";
 const stale = p => !p.me && (p.down || p.ago >= 7200);
@@ -51,15 +54,15 @@ class LocalMap {
     this.el.addEventListener("dblclick", e => { if (!e.target.closest("button")) this.zoom(1.5); });
     new ResizeObserver(() => { const w = this.el.clientWidth, t = this.el.clientHeight; if (w && t && (w !== this.w || t !== this.h)) { this.w = w; this.h = t; if (!this.moved) this.fit(); this.draw(); } }).observe(this.el);
   }
-  zoom(f) { if (!this.v) return; this.v.s = Math.max(.012, Math.min(2.4, this.v.s * f)); this.moved = true; this.draw(); }
-  // fit shows every station, but never closer than about 20 miles across.
+  zoom(f) { if (!this.v) return; this.v.s = Math.max(.012, Math.min(14, this.v.s * f)); this.moved = true; this.draw(); }
+  // fit shows every station, but never closer than about a mile across.
   fit() {
     const ps = this.pts.map(p => spot(p.lat, p.lon)), m = S && S.map;
     if (!this.w || !ps.length && !(m && m.here)) { if (!ps.length) this.v = null; return; }
     if (m && m.here) ps.push(spot(m.lat, m.lon));
     const xs = ps.map(p => p[0]), ys = ps.map(p => p[1]), a = Math.min(...xs), b = Math.max(...xs), c = Math.min(...ys), d = Math.max(...ys);
-    const least = (this.pts.length > 1 ? 20 : 50) * mileAt(this.pts.length ? this.pts[0].lat : m.lat);
-    const k = Math.min(Math.max(this.w - 190, 120) / Math.max(b - a, least), Math.max(this.h - 90, 120) / Math.max(d - c, least * .7));
+    const least = (this.pts.length > 1 ? 1 : 50) * mileAt(this.pts.length ? this.pts[0].lat : m.lat);
+    const k = Math.min(14, Math.max(this.w - 190, 120) / Math.max(b - a, least), Math.max(this.h - 90, 120) / Math.max(d - c, least * .7));
     this.v = { s: k, x: (a + b) / 2 + 25 / k, y: (c + d) / 2 };
   }
   update(pts, sel) {
@@ -105,14 +108,14 @@ class LocalMap {
     this.pts.forEach(p => { const q = spot(p.lat, p.lon); at[p.call] = [X(q[0]), Y(q[1])]; });
     if (me) {
       const c = spot(me.lat, me.lon), mi = mileAt(me.lat) * v.s, x = X(c[0]), y = Y(c[1]);
-      const step = [1, 2, 5, 10, 20, 50, 100, 200].find(n => n * mi > 75) || 500;
-      for (const n of [1, 2, 3]) { const r = n * step * mi; lines.push(s("circle", { class: "ring", cx: x, cy: y, r })); label.push([n * step + " mi", x + r * .819, y + r * .574]); }
+      const step = [.1, .2, .5, 1, 2, 5, 10, 20, 50, 100, 200].find(n => n * mi > 75) || 500;
+      for (const n of [1, 2, 3]) { const r = n * step * mi; lines.push(s("circle", { class: "ring", cx: x, cy: y, r })); label.push([+(n * step).toFixed(1) + " mi", x + r * .819, y + r * .574]); }
       for (const p of this.pts) if (!p.me) {
         const via = p.hops > 1 && at[p.via], end = p.hops > 1 && !via ? null : [x, y];
         lines.push(s("path", { class: "way" + (p.call === this.sel ? " on" : "") + (stale(p) || !end || p.hops > 2 ? " dash" : ""), d: "M" + [at[p.call], via, end || [x, y]].filter(Boolean).map(q => q.map(n => n.toFixed(1)).join(" ")).join("L") }));
       }
       lines.sort((a, b) => a.classList.contains("on") - b.classList.contains("on"));
-      const nice = [1, 2, 5, 10, 20, 50, 100, 200].filter(n => n * mi < 130).pop() || 1;
+      const nice = [.1, .2, .5, 1, 2, 5, 10, 20, 50, 100, 200].filter(n => n * mi < 130).pop() || .1;
       this.bar.style.width = px(nice * mi); this.barText.textContent = nice + " mi";
     }
     this.bar.parentNode.hidden = !me;
@@ -163,7 +166,7 @@ function around() {
   for (const p of (S.aprs && S.aprs.positions) || []) {
     if (p.call === mine) continue;
     const o = all[p.call];
-    all[p.call] = { cloud: p.symbol === "/#", hops: p.hops, via: p.via, ...o, call: p.call, lat: p.lat, lon: p.lon, comment: p.comment, secret: p.private, ago: o ? Math.min(o.ago, p.ago) : p.ago };
+    all[p.call] = { cloud: cloudy(p.symbol), hops: p.hops, via: p.via, ...o, call: p.call, lat: p.lat, lon: p.lon, comment: p.comment, secret: p.private, ago: o ? Math.min(o.ago, p.ago) : p.ago };
   }
   return Object.values(all).map(p => ({ ...p, placed: !!(p.lat || p.lon) })).sort((a, b) => a.hops - b.hops || (b.cloud - a.cloud) || (a.call < b.call ? -1 : 1));
 }
@@ -341,6 +344,6 @@ show.dashboard = {
 let posMap = null;
 function positionsMap(ps) {
   if (!posMap) posMap = new LocalMap(c => { if (c === S.settings.call) return; go("dashboard"); if (!D) buildDash(); choosePeer(c); });
-  posMap.update([...mePoint(), ...ps.filter(p => p.call !== S.settings.call).map(p => ({ ...p, cloud: p.symbol === "/#" }))], null);
+  posMap.update([...mePoint(), ...ps.filter(p => p.call !== S.settings.call).map(p => ({ ...p, cloud: cloudy(p.symbol) || S.me.neighbors.some(n => n.call === p.call && n.role !== "station") }))], null);
   return posMap.el;
 }
