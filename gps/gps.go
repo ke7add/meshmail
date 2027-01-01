@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +53,7 @@ type Choice struct {
 
 // Choices lists what this computer has. No port is opened for it: opening one
 // can key a radio that hangs on it.
-func Choices(avoid string) []Choice {
+func Choices(avoid ...string) []Choice {
 	out := []Choice{}
 	if c, err := net.DialTimeout("tcp", gpsdAddr, 300*time.Millisecond); err == nil {
 		c.Close()
@@ -63,7 +64,7 @@ func Choices(avoid string) []Choice {
 	}
 	var rest []Choice
 	for _, p := range ports() {
-		if SamePort(p.Path, avoid) {
+		if anyPort(p.Path, avoid) {
 			continue
 		}
 		c := Choice{"port:" + p.Path, p.Label}
@@ -80,17 +81,22 @@ func Choices(avoid string) []Choice {
 }
 
 // CheckChoice says whether a saved choice can be one of ours.
-func CheckChoice(s, avoid string) error {
+func CheckChoice(s string, avoid ...string) error {
 	p, isPort := strings.CutPrefix(s, "port:")
 	switch {
 	case s == "" || s == Auto || s == GPSD || s == Garmin || s == Windows:
 		return nil
 	case !isPort || !goodPort(p):
 		return errors.New("Choose the GPS from the list.")
-	case SamePort(p, avoid):
-		return errors.New("The GPS cannot be on the port that keys the radio. Choose another port for one of them.")
+	case anyPort(p, avoid):
+		return errors.New("The GPS cannot be on a port that keys a radio. Choose another port for one of them.")
 	}
 	return nil
+}
+
+// anyPort tells whether a port is one of those.
+func anyPort(p string, of []string) bool {
+	return slices.ContainsFunc(of, func(o string) bool { return SamePort(p, o) })
 }
 
 // View is what the screens show.
@@ -121,8 +127,9 @@ const (
 // Receiver keeps one GPS going: it finds it, reads it, and looks for it again
 // when it is unplugged. All methods may be called from anywhere.
 type Receiver struct {
-	choice, avoid string
-	quit, done    chan struct{}
+	choice     string
+	avoid      []string
+	quit, done chan struct{}
 
 	mu     sync.Mutex
 	status string
@@ -134,9 +141,9 @@ type Receiver struct {
 	speeds map[string]int // at which each port was last understood
 }
 
-// Start begins looking. avoid is the port that keys the radio, which is never
+// Start begins looking. avoid is the ports that key radios, which are never
 // opened here.
-func Start(choice, avoid string) *Receiver {
+func Start(choice string, avoid ...string) *Receiver {
 	r := &Receiver{choice: choice, avoid: avoid, quit: make(chan struct{}), done: make(chan struct{}), status: "Looking for a GPS.", speeds: map[string]int{}}
 	go r.loop()
 	return r
@@ -274,7 +281,7 @@ func (r *Receiver) read(c Choice) error {
 		return r.location()
 	}
 	path := strings.TrimPrefix(c.ID, "port:")
-	if SamePort(path, r.avoid) {
+	if anyPort(path, r.avoid) {
 		return errors.New("That port keys the radio, so the GPS is not looked for there.")
 	}
 	return r.serial(path, c.Label)

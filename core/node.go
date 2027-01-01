@@ -56,14 +56,22 @@ type Config struct {
 	// Trace, when set, is told each step a frame takes: queued, sending,
 	// sent, heard, unanswered. It is for timing exchanges in tests.
 	Trace func(step string, f *Frame, n int)
+	// TraceOn is the same with the name of the radio, for a station with several.
+	TraceOn func(radio, step string, f *Frame, n int)
 }
 
 type Port struct {
 	Name  string
 	Modem Modem
+	TxOff bool // this radio only listens, whatever the station's own switch says
+	// Turns is set on radios that share an antenna or deafen each other.
+	// Those never transmit at the same moment, and one waits while another
+	// is being answered or is hearing something.
+	Turns bool
 }
 
 type Neighbor struct {
+	via        int // the radio last chosen for it, counted from 1; 0 for none yet
 	Addr       Addr
 	Role       Role
 	Caps       byte
@@ -236,7 +244,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 	n.lastStamp = st.State.Stamp
 	n.loadCopies()
 	for i, p := range ports {
-		pt := &port{n: n, i: i, name: p.Name, m: p.Modem}
+		pt := &port{n: n, i: i, name: p.Name, m: p.Modem, txOff: p.TxOff, turns: p.Turns}
 		n.ports = append(n.ports, pt)
 		p.Modem.SetReceiver(func(rx Rx) {
 			if !n.stopped {
@@ -265,6 +273,24 @@ func (n *Node) Start() {
 // Reconnected says the channel is back after a break.
 func (n *Node) Reconnected() {
 	n.sendHelloIn(n.jitter(300, 1500), true)
+	n.kickAll()
+}
+
+// PortUp says one radio of several is ready after the others: only it calls.
+// A modem that keeps failing and starting does not call each time.
+func (n *Node) PortUp(i int) {
+	if i < 0 || i >= len(n.ports) {
+		return
+	}
+	p, now := n.ports[i], n.L.Now()
+	if !p.upAt.IsZero() && now.Sub(p.upAt) < time.Minute {
+		return
+	}
+	p.upAt = now
+	n.after(n.jitter(300, 1500), func() {
+		f := &Frame{Type: THello, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: n.helloBytes(p, true, false)}
+		p.enqueue(&txItem{f: f, prio: prioControl})
+	})
 	n.kickAll()
 }
 
@@ -396,6 +422,18 @@ func (n *Node) hello(ask bool) {
 		n.plainRun++
 	}
 	for _, p := range n.ports {
+		if p.mute() {
+			continue
+		}
+		if p.longRange() && ask {
+			// Asking over and over is for a quick local channel. A call here
+			// takes four seconds, and may be heard a thousand miles away.
+			if p.asks > 0 && n.lastHello.Sub(p.askedAt) < 15*time.Second<<min(p.asks-1, 4) {
+				continue
+			}
+			p.asks++
+		}
+		p.askedAt = n.lastHello
 		f := &Frame{Type: THello, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: n.helloBytes(p, ask, signed)}
 		p.enqueue(&txItem{f: f, prio: prioControl})
 	}
@@ -712,19 +750,54 @@ func (n *Node) sortedNeighbors() []*Neighbor {
 	return out
 }
 
+// live says whether a radio can send now, as far as this station knows.
+func (p *port) live() bool {
+	u, ok := p.m.(Upper)
+	return !p.txOff && (!ok || u.Up())
+}
+
+// viaSlack is how much sooner a second radio must have a frame across before
+// frames to a neighbour move over to it. Without it a message would hop
+// between two radios that do equally well.
+const viaSlack = 0.85
+
+// cost is the time a full-size piece of mail takes on a link, for each byte
+// that arrives: shorter on a faster radio, longer where frames are lost.
+func (n *Node) cost(p *port, a Addr, lk *Link) float64 {
+	if len(n.ports) == 1 {
+		return 1 / max(lk.Quality, 0.01)
+	}
+	size, air := n.pieceTo(p, a)
+	return air.Seconds() / float64(max(size, 1)) / max(lk.Quality, 0.01)
+}
+
 // bestLink returns the usable link with the least expected airtime, or nil.
+// A radio that only listens, or whose modem is down, is passed over, unless
+// that is so of all of them: then mail waits for it as for a single radio.
 func (n *Node) bestLink(nb *Neighbor) (*port, *Link) {
 	now := n.L.Now()
 	var bp *port
 	var bl *Link
+	var best float64
+	anyLive := false
+	for _, p := range n.ports {
+		anyLive = anyLive || p.live()
+	}
 	for i, p := range n.ports {
 		lk := nb.Links[i]
-		if lk == nil || now.Sub(lk.Heard) > neighborExpiry || now.Before(lk.DownUntil) {
+		if lk == nil || now.Sub(lk.Heard) > neighborExpiry || now.Before(lk.DownUntil) || anyLive && !p.live() {
 			continue
 		}
-		if bl == nil || lk.Quality > bl.Quality {
-			bp, bl = p, lk
+		c := n.cost(p, nb.Addr, lk)
+		if nb.via == i+1 {
+			c *= viaSlack
 		}
+		if bl == nil || c < best {
+			bp, bl, best = p, lk, c
+		}
+	}
+	if bp != nil {
+		nb.via = bp.i + 1
 	}
 	return bp, bl
 }

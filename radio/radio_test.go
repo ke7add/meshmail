@@ -48,7 +48,7 @@ func TestParse(t *testing.T) {
 		t.Fatalf("%v %v", in, out)
 	}
 	got := parseCM108("CM108-compatible devices:\n  CM119A [USB PnP Sound Device]\n    serial: (none)\n    path:   x\n")
-	if len(got) != 1 || got[0] != "CM119A [USB PnP Sound Device]" {
+	if len(got) != 1 || got[0].Name != "CM119A [USB PnP Sound Device]" || got[0].ID != "x" {
 		t.Fatalf("%v", got)
 	}
 	// The Windows modem73 refuses a dash, so none may ever be passed to it.

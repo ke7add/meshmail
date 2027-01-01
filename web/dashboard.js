@@ -250,11 +250,11 @@ function buildDash() {
 }
 
 function drawStats(ps) {
-  const c = S.settings, real = c.mode === "radio", r = S.radio, a = c.aprs, g = (S.aprs && S.aprs.gate) || {}, home = S.me.home, hn = home && ps.find(p => p.call === home);
+  const c = S.settings, real = c.mode === "radio", rs = S.radios || [], a = c.aprs, g = (S.aprs && S.aprs.gate) || {}, home = S.me.home, hn = home && ps.find(p => p.call === home);
   const one = ps.filter(p => p.hops === 1).length, two = ps.length - one, unread = S.mail.inbox.filter(m => !m.read).length;
   const waiting = S.mail.sent.filter(m => ["waiting", "sending", "held"].includes(m.status)).length, use = "Channel " + Math.round(S.me.load * 100) + "% in use";
   const tiles = [
-    ["radio", "Radio", !real ? "Practice" : !r.ok ? "Not working" : c.txOff ? "Transmit is off" : r.keyed ? "Transmitting" : "Transmit is on", !real ? "Nothing goes on the air" : !r.ok ? r.status || "The modem is not running" : use],
+    ["radio", rs.length > 1 ? "Radios" : "Radio", !real ? "Practice" : rs.every(x => x.off) ? "Switched off" : !S.linkOk ? "Not working" : c.txOff ? "Transmit is off" : rs.some(x => x.keyed) ? "Transmitting" : "Transmit is on", !real ? "Nothing goes on the air" : rs.every(x => x.off) ? "Other programs can use it" : !S.linkOk ? S.link || "The modem is not running" : (rs.length > 1 ? rs.filter(x => !x.off).map(x => x.name).join(" and ") + ". " : "") + use],
     ["routes", "Home cloud (repeater)", home || (c.role === 2 ? "Not needed" : "Looking"), hn && hn.db != null ? "You hear it at " + Math.round(hn.db) + " dB" + (hn.their != null ? ", it hears you at " + Math.round(hn.their) + " dB" : "") : home ? "" : c.role === 2 ? "This station is a backbone cloud" : "Nobody has answered yet"],
     ["stations", "In reach", ps.length + (ps.length === 1 ? " station" : " stations"), one + " heard directly, " + two + " through a cloud"],
     ["mail", "Mail", unread ? unread + " new" : "Nothing new", waiting ? waiting + " waiting to be delivered" : "Nothing waiting to go"],

@@ -32,6 +32,7 @@ type tuneStep struct {
 }
 
 type tuneView struct {
+	Radio   int        `json:"radio"` // which one, from 0
 	With    string     `json:"with"`
 	Running bool       `json:"running"`
 	Steps   []tuneStep `json:"steps"`
@@ -71,7 +72,7 @@ func bestLevel(steps []tuneStep) (level int, ok bool) {
 
 // LevelTest starts the test with one neighbour. It returns at once; the
 // screens follow it through State.
-func (a *App) LevelTest(with string) error {
+func (a *App) LevelTest(i int, with string) error {
 	to, err := core.ParseAddr(with)
 	if err != nil {
 		return errors.New("Choose a station to test with.")
@@ -80,34 +81,37 @@ func (a *App) LevelTest(with string) error {
 	defer a.mu.Unlock()
 	e := a.eng
 	switch {
-	case e == nil || e.link == nil || a.set.Mode != "radio":
+	case e == nil || i < 0 || i >= len(e.links) || a.set.Mode != "radio":
 		return errors.New("The level test needs a real radio.")
-	case a.set.Radio.Kind != "builtin":
+	case a.set.radios()[i].Kind != "builtin":
 		return errors.New("The level test works with the built-in modem only.")
 	case a.set.TxOff:
 		return errors.New("Transmit is off. Switch it on first: the test sends twenty or more short frames.")
+	case a.set.radios()[i].Mute:
+		return errors.New("This radio only listens. Let it transmit first: the test sends twenty or more short frames.")
 	case a.tune.Running:
 		return errors.New("A level test is already running.")
 	}
-	known := false
+	known, name := false, radioNames(a.set.radios())[i]
 	e.loop.Do(func() {
 		for _, nb := range e.node.Snapshot().Neighbors {
-			known = known || nb.Call == to && !nb.Down
+			known = known || nb.Call == to && nb.Band == name && !nb.Down
 		}
 	})
 	if !known {
 		return fmt.Errorf("%s is not in reach on the radio right now. Choose a station from the Stations screen.", to)
 	}
-	a.tune = tuneView{With: to.String(), Running: true, Before: e.link.Level(), Steps: []tuneStep{}}
-	go a.runTune(e, to)
+	a.tune = tuneView{Radio: i, With: to.String(), Running: true, Before: e.links[i].Level(), Steps: []tuneStep{}}
+	go a.runTune(e, i, to)
 	return nil
 }
 
-func (a *App) runTune(e *engine, to core.Addr) {
-	before := e.link.Level()
+func (a *App) runTune(e *engine, i int, to core.Addr) {
+	link := e.links[i]
+	before := link.Level()
 	finish := func(level int, note string) {
-		e.link.SetLevel(level)
-		e.loop.Do(e.node.LevelChanged)
+		link.SetLevel(level)
+		e.loop.Do(func() { e.node.LevelChangedOn(i) })
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.tune.Running, a.tune.Note = false, note
@@ -116,7 +120,9 @@ func (a *App) runTune(e *engine, to core.Addr) {
 		}
 		if level != before {
 			a.tune.Best = level
-			a.set.Radio.TxLevel = level
+			c := a.set.radios()[i]
+			c.TxLevel = level
+			a.set.setRadio(i, c)
 			if err := a.save(); err != nil {
 				a.tune.Note += " The new level could not be saved: " + err.Error()
 			}
@@ -132,7 +138,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 	done := map[int]bool{}
 	try := func(level int) (stop bool) {
 		done[level] = true
-		if !e.link.SetLevel(level) {
+		if !link.SetLevel(level) {
 			finish(before, "The modem did not take the new level, so the test stopped and the level is as before.")
 			return true
 		}
@@ -146,10 +152,10 @@ func (a *App) runTune(e *engine, to core.Addr) {
 		if !anyHeard {
 			tries = tuneNeed
 		}
-		for i := 0; i < tries && step.Heard < tuneNeed; i++ {
+		for n := 0; n < tries && step.Heard < tuneNeed; n++ {
 			ch := make(chan result, 1)
 			if !e.loop.Do(func() {
-				e.node.Measure(to, 110, func(ok, said bool, snr float64) { ch <- result{ok, said, snr} })
+				e.node.MeasureOn(i, to, 110, func(ok, said bool, snr float64) { ch <- result{ok, said, snr} })
 			}) {
 				finish(before, "SkyHop73 was stopped during the test. The level is as before.")
 				return true

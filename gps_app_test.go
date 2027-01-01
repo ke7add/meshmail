@@ -57,7 +57,7 @@ func TestGPSSetting(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		return
 	}
-	if err := a.Change([]byte(`{"aprs":{"gps":"port:/dev/ttyUSB0"}}`)); err == nil || !strings.Contains(err.Error(), "keys the radio") {
+	if err := a.Change([]byte(`{"aprs":{"gps":"port:/dev/ttyUSB0"}}`)); err == nil || !strings.Contains(err.Error(), "keys a radio") {
 		t.Error(err)
 	}
 	must(`{"aprs":{"gps":"port:/dev/ttyUSB1"}}`)

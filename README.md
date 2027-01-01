@@ -170,6 +170,10 @@ From 0.3.25:
   change of a radio setting.
 - When both stations send at the same moment, the pieces lost no longer lower
   the speed of the next messages.
+- A station can have several radios at once, and one of them can be on HF: see
+  "Several radios" and "HF" below.
+- A radio can be keyed by command over its USB cable, so an FTDX3000 or an
+  IC-7300 needs no interface beside it.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
@@ -232,6 +236,61 @@ It needs the built-in modem. It has worked on the air.
 "Another modem you start yourself" connects to any modem with KISS over TCP,
 such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
 set in that modem. Every station on a channel must use the same modem.
+
+### Several radios
+
+"Add a radio" on the "Radio and setup" screen gives the station another one,
+on another band or another frequency. Each has its own sound card, its own
+keying, and its own name. Mail goes out on the radio that gets it to the next
+station soonest, and moves over to another if that one stops working. A cloud
+with two radios passes mail from one to the other, so a station with only VHF
+can reach one that has only HF.
+
+Each radio has two switches of its own:
+
+- **Let this radio transmit.** It may send only while this and the station's
+  own transmit switch are both on. A radio that has just been added, or just
+  been set to HF, starts with this off.
+- **Switch this radio off.** SkyHop73 then lets go of its port and its sound,
+  so that another program, such as Winlink, can use it. The other radios carry
+  on. Two programs cannot have one radio at the same time. If another program
+  has it when you switch it on here, the screen says so.
+
+Two radios that share an antenna, or whose antennas are close together, can
+drown each other. Tick "Take turns" on both, and they never send at the same
+moment. The program does not replace a filter or an antenna switch: one
+radio's transmitter can damage another's receiver.
+
+On Linux, two sound interfaces of the same kind are told apart by the USB
+socket they are in, so keep each in its own. Version 0.3.24 knows only the
+first radio. Going back to it leaves the others out until you update again.
+
+### HF
+
+Set "What the radio is for" to HF. SkyHop73 then uses modem73's "robust" modes
+in place of the FM ones: RDM-600, and RDM-1200 to a station that reports 12 dB
+or more. They carry about 600 and 1,150 bits a second, are at most 2.6 kHz
+wide, and stand the fading of HF. Short messages take about 15 seconds with
+their receipt. **This has been tried only in software so far, not yet on the
+air.**
+
+You tune the radio, on upper sideband in its data mode (DATA-USB, USB-D), with
+the widest filter. All stations must be on the same dial frequency. A first
+one to try is 10.144 MHz on 30 metres; listen before you send. In the United
+States that takes a General licence or higher at no more than 200 watts, for
+the operators of the HF stations only: others may reach them by VHF. Between
+10.140 and 10.150 MHz a station may send data with nobody at the controls
+(97.221). In most other places on HF, stay with it while transmit is on. Other
+countries have their own rules.
+
+Positions are not sent on HF, and a station looking for others calls less often
+there.
+
+Choose "By command" for the keying, and the make of the radio. The Radio
+screen shows what to set on an FTDX3000 and an IC-7300. For a radio that is
+not listed, start Hamlib's rigctld and give its address. Set the radio's own
+time-out timer too, so that it lets go by itself if the computer stops in the
+middle of a transmission.
 
 ## The dashboard and the local map
 
@@ -363,8 +422,8 @@ Real: messages, signatures, receipts, mailboxes, hop limit, route tables,
 directory, retries and storage on disk, and the modem when "A real radio" is
 chosen. Simulated: the practice channel, with guessed range, collisions and loss.
 
-Not in this version: more than one radio per station, links to other regions
-by HF or internet, APRS messages, and links to Winlink.
+Not in this version: links to other regions by internet, APRS messages, and
+links to Winlink. HF is in this version, but has not been tried on the air.
 
 Known limits:
 

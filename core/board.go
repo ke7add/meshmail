@@ -653,7 +653,7 @@ func (n *Node) boardSend(to Addr, payload []byte, until time.Time, done func(boo
 	}
 	var again func()
 	again = func() {
-		if n.Cfg.TxOff || n.L.Now().After(until) {
+		if n.txOff() || n.L.Now().After(until) {
 			done(false)
 			return
 		}
@@ -708,7 +708,7 @@ func (n *Node) nextJob() {
 	if len(b.jobs) == 0 || b.busy {
 		return
 	}
-	if n.Cfg.TxOff || !b.cfg.On {
+	if n.txOff() || !b.cfg.On {
 		b.jobs = nil
 		return
 	}
@@ -836,7 +836,7 @@ func (n *Node) ask(cloud Addr, op byte, num uint32) error {
 		return errors.New("Enter the callsign of a cloud.")
 	case cloud == n.Cfg.Call:
 		return errors.New("That is your own board.")
-	case n.Cfg.TxOff:
+	case n.txOff():
 		return errors.New("Transmit is off, so the cloud cannot be asked.")
 	}
 	for _, a := range n.bd.asks {

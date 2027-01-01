@@ -46,6 +46,22 @@ type Config struct {
 	CWID    bool   `json:"cwId"`    // send the callsign in Morse about every 10 minutes while the station transmits
 	FastAt  int    `json:"fastAt"`  // dB at which the far station must hear us for the fastest step; 0 means the usual 20
 
+	// From 0.3.25, for a station with several radios, and for HF.
+	Name    string `json:"name"`    // what the owner calls this radio
+	Band    string `json:"band"`    // "hf" for the sturdy modes HF needs; "" for FM on VHF and UHF
+	Off     bool   `json:"off"`     // the modem does not run, so other programs can use the radio
+	Mute    bool   `json:"mute"`    // listen only, whatever the station's own transmit switch says
+	Turns   bool   `json:"turns"`   // never send while another radio of this station with this set is sending or listening for an answer
+	Chip    string `json:"chip"`    // which CM108 chip keys it; "" is the first one found
+	Cat     string `json:"cat"`     // for PTT "cat": yaesu, kenwood, icom, or rigctld (at Addr)
+	CatBaud int    `json:"catBaud"` // speed of the command port; 0 means the usual one for the make
+	CatAddr string `json:"catAddr"` // Icom's address of the radio, two hex digits
+
+	InAt  string `json:"inAt"`  // the USB socket of the card in In, when that is known
+	OutAt string `json:"outAt"` // and of the one in Out
+
+	Slot  int    `json:"-"` // which of the station's radios this is, from 0
+	Alone bool   `json:"-"` // it is the station's only radio
 	Call  string `json:"-"` // the station's callsign, which modem73 puts in every frame's header
 	Audio string `json:"-"` // tests only: "tcp:host:port" in place of sound cards
 }
@@ -75,6 +91,12 @@ func (c *Config) Defaults() {
 	}
 	if c.TxDelay == 0 {
 		c.TxDelay = 300
+	}
+	if c.PTT == "cat" && c.Cat == "" {
+		c.Cat = "yaesu"
+	}
+	if c.Cat == "icom" && c.CatAddr == "" {
+		c.CatAddr = "94" // the IC-7300 as it leaves the factory
 	}
 }
 
@@ -113,10 +135,26 @@ func (c *Config) Check() error {
 		return errors.New("Choose which modem to use.")
 	case c.Kind == "kiss" && c.Addr == "":
 		return errors.New("Enter the modem's address, such as 127.0.0.1:8001.")
-	case c.PTT != "none" && c.PTT != "cm108" && c.PTT != "com" && c.PTT != "vox":
+	case c.PTT != "none" && c.PTT != "cm108" && c.PTT != "com" && c.PTT != "vox" && c.PTT != "cat":
 		return errors.New("Choose how the radio is keyed.")
 	case c.PTT == "com" && c.ComPort == "":
 		return errors.New("Enter the serial port that keys the radio, such as COM4.")
+	case c.Band != "" && c.Band != "hf":
+		return errors.New("Choose which bands the radio is for.")
+	case c.Band == "hf" && c.Kind != "builtin":
+		return errors.New("HF works with the built-in modem only.")
+	case len([]rune(c.Name)) > 20:
+		return errors.New("The radio's name can have 20 characters at most.")
+	case c.PTT == "cat" && c.Cat != "yaesu" && c.Cat != "kenwood" && c.Cat != "icom" && c.Cat != "rigctld":
+		return errors.New("Choose which commands the radio takes.")
+	case c.PTT == "cat" && c.Cat != "rigctld" && c.ComPort == "":
+		return errors.New("Enter the serial port the radio takes commands on, such as COM5.")
+	case c.PTT == "cat" && c.Cat == "rigctld" && !hostPort(c.Addr):
+		return errors.New("Enter the address of rigctld, such as 127.0.0.1:4532.")
+	case c.CatBaud != 0 && c.CatBaud != 4800 && c.CatBaud != 9600 && c.CatBaud != 19200 && c.CatBaud != 38400 && c.CatBaud != 57600 && c.CatBaud != 115200:
+		return errors.New("The command speed must be 4800, 9600, 19200, 38400, 57600 or 115200.")
+	case c.PTT == "cat" && c.Cat == "icom" && !icomAddr(c.CatAddr):
+		return errors.New("The radio's CI-V address is two characters, such as 94 for the IC-7300.")
 	case c.ComLine != "rts" && c.ComLine != "dtr" && c.ComLine != "both" && c.ComLine != "-rts" && c.ComLine != "-dtr" && c.ComLine != "-both":
 		return errors.New("The serial line must be rts, dtr or both.")
 	case c.Gpio < 1 || c.Gpio > 8:
@@ -133,12 +171,22 @@ func (c *Config) Check() error {
 	case c.FastAt != 0 && (c.FastAt < 15 || c.FastAt > 40):
 		return errors.New("The signal needed for the fastest step must be 15 to 40 dB.")
 	}
-	for _, s := range []string{c.In, c.Out, c.ComPort, c.Addr} {
+	for _, s := range []string{c.In, c.Out, c.ComPort, c.Addr, c.Name, c.Chip} {
 		if strings.ContainsAny(s, "\r\n\x00") || len(s) > 200 {
 			return errors.New("That name has characters that cannot be used.")
 		}
 	}
 	return nil
+}
+
+func hostPort(s string) bool {
+	h, p, err := net.SplitHostPort(s)
+	return err == nil && h != "" && p != ""
+}
+
+func icomAddr(s string) bool {
+	n, err := strconv.ParseUint(s, 16, 8)
+	return err == nil && len(s) == 2 && n >= 2 && n <= 0xDF
 }
 
 // ---- modes ----
@@ -185,6 +233,9 @@ func pick(n int, fast bool) mode {
 const DefaultCenter = 2400
 
 func (c Config) center() int {
+	if c.Band == "hf" {
+		return 1500 // see hf.go
+	}
 	if c.Center == 0 {
 		return DefaultCenter
 	}
@@ -217,7 +268,7 @@ func wideTime(symbols int) time.Duration {
 
 // Wide6 says whether the owner has switched the wide layout on: this radio's
 // audio connection must pass up to 6.3 kHz.
-func (k *Link) Wide6() bool { return k.cfg.Wide6 && k.cfg.Kind == "builtin" }
+func (k *Link) Wide6() bool { return k.cfg.Wide6 && k.cfg.Kind == "builtin" && !k.cfg.hf() }
 
 // Step6 gives the wide step, 1 to 3, for a station that measures our wide
 // frames at snr dB, or 0 if even the sturdiest would not get through.
@@ -242,7 +293,7 @@ func (k *Link) Send6(data []byte, step int, done func()) {
 // where the sturdy mode needs twice as long. It needs less signal than the
 // fastest step, so the mesh uses it for small frames on a middling link too.
 func (k *Link) Quick() int {
-	if k.cfg.Kind != "builtin" {
+	if k.cfg.Kind != "builtin" || k.cfg.hf() {
 		return 0
 	}
 	return modeFastS.room
@@ -321,22 +372,36 @@ func (k *Link) Steps() int {
 	if k.cfg.Kind != "builtin" {
 		return 0
 	}
+	if k.cfg.hf() {
+		return 1
+	}
 	return len(rungs)
 }
 
 // FastStep is the step that small frames' quick modes and the wide layout wait for.
-func (k *Link) FastStep() int { return fastStep }
+func (k *Link) FastStep() int {
+	if k.cfg.hf() {
+		return 1
+	}
+	return fastStep
+}
 
 // Need is the report from the far station that the table asks for before a step.
 func (k *Link) Need(step int) float64 {
 	if step < 1 || step > k.Steps() {
 		return 0
 	}
+	if k.cfg.hf() {
+		return hfNeed
+	}
 	return k.cfg.needs()[step-1]
 }
 
 // StepName is a step's mode, for the screen.
 func (k *Link) StepName(step int) string {
+	if k.cfg.hf() {
+		return k.pick(hfSure.room, step >= 1).name
+	}
 	if step < 1 || step > k.Steps() {
 		return modeSure.name
 	}
@@ -347,7 +412,7 @@ func (k *Link) StepName(step int) string {
 // pieces matter as much as the mode's own speed, because every exchange
 // costs two changes of direction.
 func (k *Link) Frame(step int) int {
-	if step < 1 || step > k.Steps() {
+	if step < 1 || step > k.Steps() || k.cfg.hf() {
 		return k.Largest()
 	}
 	return rungs[step-1].m.room
@@ -355,7 +420,15 @@ func (k *Link) Frame(step int) int {
 
 // Room is the largest frame that can go at a step or below it: a piece cut
 // for a step is still sent after the link has moved to another, if it fits.
+// Below 0 it is the largest small frame on HF, where a piece of any step is
+// of one size.
 func (k *Link) Room(step int) int {
+	if k.cfg.hf() {
+		if step < 0 {
+			return hfSureS.room
+		}
+		return hfSure.room
+	}
 	room := k.Largest()
 	for i := 0; i < step && i < k.Steps(); i++ {
 		room = max(room, rungs[i].m.room)
@@ -392,22 +465,22 @@ func stepMode(n, step int) (mode, bool) {
 // the key-up, the VOX tone and the tail are paid once for the run, not once a
 // piece. If nothing follows after all, the kept pieces go by themselves.
 func (k *Link) SendStep(data []byte, step int, more bool, done func()) {
-	m, ok := stepMode(len(data), step)
+	m, ok := k.stepMode(len(data), step)
 	if k.cfg.Kind != "builtin" {
-		k.Send(data, step >= fastStep, done)
+		k.Send(data, step >= k.FastStep(), done)
 		return
 	}
 	k.mu.Lock()
 	chain := more && k.ctl != nil && k.ok
 	k.mu.Unlock()
 	if !ok {
-		m = pick(len(data), step >= fastStep) // a sturdy piece: these are kept and sent together too
+		m = k.pick(len(data), step >= k.FastStep()) // a sturdy piece: these are kept and sent together too
 	}
 	if !chain {
 		if ok {
 			k.stepped = &m
 		}
-		k.Send(data, step >= fastStep, done)
+		k.Send(data, step >= k.FastStep(), done)
 		return
 	}
 	// Handed to the modem at once, marked as followed by another (0x2000):
@@ -460,7 +533,7 @@ type heldFrame struct {
 
 // StepAirtime is how long a full-size piece at a speed step holds the channel.
 func (k *Link) StepAirtime(n, step int) time.Duration {
-	if m, ok := stepMode(n, step); ok && k.cfg.Kind == "builtin" {
+	if m, ok := k.stepMode(n, step); ok && k.cfg.Kind == "builtin" {
 		return k.onAir(m)
 	}
 	return k.Airtime(n, false)
@@ -494,6 +567,12 @@ func (k *Link) Lag() time.Duration { return 400 * time.Millisecond }
 // are harsher. A step that fails is given up for a while by the mesh.
 func (k *Link) Rate(snr float64) int {
 	if k.cfg.Kind != "builtin" {
+		return 0
+	}
+	if k.cfg.hf() {
+		if snr >= hfNeed {
+			return 1
+		}
 		return 0
 	}
 	step := 0
@@ -547,6 +626,9 @@ type Link struct {
 	status  string
 	ok      bool
 	stopped bool
+	rested  bool   // switched off by the owner: no modem runs, and the radio's ports are free
+	wrong   string // the modem took another sound card than the one chosen
+	turned  *keyer // keys the radio by command, for PTT "cat"
 	cmd     *exec.Cmd
 	kiss    net.Conn
 	ctl     *control
@@ -596,7 +678,41 @@ type rxInfo struct {
 // New prepares a link. bin is the unpacked modem73 program, or "" for kind "kiss".
 func New(l *core.Loop, cfg Config, bin string) *Link {
 	cfg.Defaults()
-	return &Link{l: l, cfg: cfg, bin: bin, status: "Starting the modem"}
+	return &Link{l: l, cfg: cfg, bin: bin, status: "Starting the modem", rested: cfg.Off}
+}
+
+// Up says whether the modem is running, so that a frame would be sent.
+func (k *Link) Up() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.ok
+}
+
+// Rest stops the modem and lets go of the radio's port and sound, or starts
+// it again. Other radios of the station carry on.
+func (k *Link) Rest(off bool) {
+	k.mu.Lock()
+	same := k.rested == off
+	k.rested, k.cfg.Off = off, off
+	kiss, ctl, cmd, cat := k.kiss, k.ctl, k.cmd, k.turned
+	k.mu.Unlock()
+	if same || !off {
+		return
+	}
+	k.hangUp(kiss, ctl, cmd, cat)
+}
+
+func (k *Link) hangUp(kiss net.Conn, ctl *control, cmd *exec.Cmd, cat *keyer) {
+	if cat != nil {
+		cat.Close() // first, so that the radio is back on receive
+	}
+	if kiss != nil {
+		kiss.Close()
+	}
+	if ctl != nil {
+		ctl.c.Close()
+	}
+	kill(cmd)
 }
 
 // CanWide is false for now. The mesh turns the fast modes on when it hears
@@ -625,7 +741,7 @@ func (k *Link) Busy() bool {
 // yet recognise, but also voice or packet. A receiver that never goes quiet
 // has its squelch open, and is then not believed. Called with the lock held.
 func (k *Link) heardAudio() bool {
-	return k.cfg.Sense && k.live && !k.stuck && !k.ptt && k.quiet < 250
+	return k.cfg.Sense && !k.cfg.hf() && k.live && !k.stuck && !k.ptt && k.quiet < 250
 }
 
 // Sense is for the Radio screen: whether the modem reports the channel's
@@ -650,8 +766,8 @@ func (k *Link) Airtime(n int, wide bool) time.Duration {
 	if k.cfg.Kind != "builtin" {
 		return 500*time.Millisecond + time.Duration(n+20)*8*time.Second/1200 // 1200 baud packet
 	}
-	m := pick(n, wide)
-	if n > m.room {
+	m := k.pick(n, wide)
+	if n > m.room && !k.cfg.hf() {
 		// Bigger than the old fastest frame: one of the upper steps' frames.
 		if big, ok := stepMode(n, len(rungs)); ok {
 			m = big
@@ -777,7 +893,7 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 		k.l.After(air, finish)
 		return
 	}
-	m := pick(len(data), wide)
+	m := k.pick(len(data), wide)
 	if stepped != nil {
 		m = *stepped
 	}
@@ -814,7 +930,13 @@ func (k *Link) Send(data []byte, wide bool, done func()) {
 	})
 }
 
-func (k *Link) recPath() string { return filepath.Join(filepath.Dir(k.bin), "receive-audio.wav") }
+func (k *Link) recPath() string {
+	name := "receive-audio.wav"
+	if k.cfg.Slot > 0 {
+		name = "receive-audio-" + strconv.Itoa(k.cfg.Slot+1) + ".wav"
+	}
+	return filepath.Join(filepath.Dir(k.bin), name)
+}
 
 // Record has the built-in modem write the last 40 seconds of receive audio,
 // as it came from the sound card, to a WAV file, and gives the file's path.
@@ -844,25 +966,32 @@ func (k *Link) Record() (string, error) {
 func (k *Link) Stop() {
 	k.mu.Lock()
 	k.stopped = true
-	kiss, ctl, cmd := k.kiss, k.ctl, k.cmd
+	kiss, ctl, cmd, cat := k.kiss, k.ctl, k.cmd, k.turned
 	k.mu.Unlock()
-	if kiss != nil {
-		kiss.Close()
-	}
-	if ctl != nil {
-		ctl.c.Close()
-	}
-	kill(cmd)
+	k.hangUp(kiss, ctl, cmd, cat)
 }
 
 // Run starts the modem, and keeps it running, until Stop. onUp runs on the
 // loop each time the modem becomes ready.
 func (k *Link) Run(onUp func()) {
 	for {
+		k.mu.Lock()
+		rest, over := k.rested, k.stopped
+		k.mu.Unlock()
+		if over {
+			return
+		}
+		if rest {
+			k.set("Switched off. Its port and sound are free for other programs.", false)
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		k.set("Starting the modem", false)
 		err := k.once(onUp)
 		k.mu.Lock()
-		stop := k.stopped
-		k.kiss, k.ctl = nil, nil
+		stop, rest := k.stopped, k.rested
+		k.kiss, k.ctl, k.ok = nil, nil, false
+		k.live, k.rxNow = false, false
 		k.chBusy, k.ptt = false, false
 		cmd := k.cmd
 		k.cmd = nil
@@ -871,8 +1000,16 @@ func (k *Link) Run(onUp func()) {
 		if stop {
 			return
 		}
+		if rest {
+			continue
+		}
 		k.set(err.Error(), false)
-		time.Sleep(3 * time.Second)
+		for i := 0; i < 15 && !rest; i++ {
+			time.Sleep(200 * time.Millisecond)
+			k.mu.Lock()
+			rest = k.rested || k.stopped
+			k.mu.Unlock()
+		}
 	}
 }
 
@@ -883,15 +1020,36 @@ func (k *Link) once(onUp func()) error {
 		if k.bin == "" {
 			return errors.New("This build of SkyHop73 has no built-in modem for this kind of computer. Choose “Another modem” and give its address.")
 		}
+		var use Config
+		var err error
+		if use, err = k.found(); err != nil {
+			return err
+		}
+		if use.PTT == "cat" && use.Cat != "rigctld" {
+			key, err := startKeyer(use, k.note)
+			if err != nil {
+				return err
+			}
+			k.mu.Lock()
+			k.turned = key
+			k.mu.Unlock()
+			defer func() {
+				key.Close()
+				k.mu.Lock()
+				k.turned = nil
+				k.mu.Unlock()
+			}()
+			use.Addr = key.addr()
+		}
 		kp, cp, err := freePorts()
 		if err != nil {
 			return err
 		}
 		var out io.ReadCloser
 		cmd, err := exe.Start(k.bin, func(p string) *exec.Cmd {
-			cmd := exec.Command(p, k.args(kp, cp)...)
+			cmd := exec.Command(p, use.args(kp, cp)...)
 			cmd.Env = append(os.Environ(), "MESHMAIL_REC="+k.recPath()) // see modem/wide_apply.py
-			if k.cfg.Wide6 {
+			if k.Wide6() {
 				cmd.Env = append(cmd.Env, "MESHMAIL_WIDE=1") // see modem/build.sh
 			}
 			hide(cmd)
@@ -904,8 +1062,8 @@ func (k *Link) once(onUp func()) error {
 		}
 		tie(cmd)
 		k.mu.Lock()
-		k.cmd = cmd
-		stop := k.stopped
+		k.cmd, k.wrong = cmd, ""
+		stop := k.stopped || k.rested
 		k.mu.Unlock()
 		if stop {
 			return errors.New("stopped")
@@ -916,6 +1074,14 @@ func (k *Link) once(onUp func()) error {
 			s := bufio.NewScanner(out)
 			for s.Scan() {
 				k.note(s.Text())
+				if strings.Contains(s.Text(), "using system default") && (!k.cfg.Alone || k.cfg.hf()) {
+					// The usual sound card belongs to the computer, or to
+					// another radio. Never send there in place of this one.
+					k.mu.Lock()
+					k.wrong = "The sound card chosen for this radio could not be opened. Check that it is plugged in, and that no other program, such as Winlink, is using it."
+					k.mu.Unlock()
+					kill(cmd)
+				}
 			}
 			cmd.Wait()
 			close(exited)
@@ -927,6 +1093,9 @@ func (k *Link) once(onUp func()) error {
 	}
 	kiss, err := dial(kissAddr, 15*time.Second, k, gone)
 	if err != nil {
+		if s := k.wrongCard(); s != "" {
+			return errors.New(s)
+		}
 		if k.cfg.Kind == "builtin" {
 			return errors.New("The built-in modem did not start. " + k.lastLine())
 		}
@@ -946,7 +1115,7 @@ func (k *Link) once(onUp func()) error {
 	}
 	k.mu.Lock()
 	k.kiss, k.ctl = kiss, ctl
-	stop := k.stopped
+	stop := k.stopped || k.rested
 	k.mu.Unlock()
 	if stop {
 		return errors.New("stopped")
@@ -986,10 +1155,44 @@ func (k *Link) once(onUp func()) error {
 			}
 		})
 	})
+	if s := k.wrongCard(); s != "" {
+		return errors.New(s)
+	}
 	if k.cfg.Kind == "builtin" {
 		return errors.New("The built-in modem stopped. " + k.lastLine() + " Starting it again.")
 	}
 	return errors.New("Lost the modem at " + kissAddr + ". Trying again.")
+}
+
+func (k *Link) wrongCard() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.wrong
+}
+
+// found is the configuration with each interface called what it is called now.
+func (k *Link) found() (Config, error) {
+	k.mu.Lock()
+	c := k.cfg
+	k.mu.Unlock()
+	var err error
+	if c.Audio == "" {
+		for _, v := range []struct {
+			id *string
+			at string
+		}{{&c.In, c.InAt}, {&c.Out, c.OutAt}} {
+			if v.at == "" {
+				continue
+			}
+			if *v.id, err = cardNow(v.at); err != nil {
+				return c, err
+			}
+		}
+	}
+	if c.PTT == "cm108" {
+		c.Chip, err = chipNow(c.chip())
+	}
+	return c, err
 }
 
 func (k *Link) lastLine() string {
@@ -1004,11 +1207,11 @@ func (k *Link) lastLine() string {
 		said := "It said: " + strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(s, "(!)"), "error")) + "."
 		switch {
 		case strings.Contains(low, "audio") && (strings.Contains(low, "fail") || strings.Contains(low, "error") || strings.Contains(low, "unhealthy")):
-			return "It could not open the sound card. Check the two sound card choices, and that no other program, such as VARA FM, is using the interface. " + said
+			return "It could not open the sound card. Check the two sound card choices, and that no other program, such as Winlink or VARA, is using the interface. " + said
 		case strings.Contains(low, "cm108") && (strings.Contains(low, "fail") || strings.Contains(low, "error") || strings.Contains(low, "not found") || strings.Contains(low, "no ")):
 			return "It could not find the keying interface on the sound card. Check that it is plugged in. " + said
 		case strings.Contains(low, "serial") || strings.Contains(low, "com port"):
-			return "It could not open the serial port that keys the radio. " + said
+			return "It could not open the serial port that keys the radio. Another program may be using it. " + said
 		case strings.Contains(s, "(!)") || strings.Contains(low, "error") || strings.Contains(low, "fail"):
 			return said
 		}
@@ -1022,8 +1225,9 @@ func (k *Link) lastLine() string {
 // args is the command line for modem73. The KISS and control ports listen on
 // this computer only. modem73's own channel timing is off because the mesh
 // already takes turns; two layers of waiting would only make acknowledgements late.
-func (k *Link) args(kissPort, ctlPort int) []string {
-	c := k.cfg
+func (k *Link) args(kissPort, ctlPort int) []string { return k.cfg.args(kissPort, ctlPort) }
+
+func (c Config) args(kissPort, ctlPort int) []string {
 	a := []string{"--headless", "--config", os.DevNull, "-p", strconv.Itoa(kissPort), "--bind", "127.0.0.1",
 		"--control-port", strconv.Itoa(ctlPort), "--control-bind", "127.0.0.1",
 		"-m", "QPSK", "-r", "1/2", "--short", "--no-frag", "--no-csma", "--no-probe-reply",
@@ -1033,6 +1237,9 @@ func (k *Link) args(kissPort, ctlPort int) []string {
 	// 1500 Hz came through 6 dB weaker one way than audio around 2400.
 	if ctr := c.center(); ctr != 1500 {
 		a = append(a, "--freq", strconv.Itoa(ctr))
+	}
+	if c.hf() {
+		a = append(a, "--modem", "robust", "--robust-mode", "RDM-600", "--no-ofdm-rx", "--no-mfsk-rx")
 	}
 	if call := modemCall(c.Call); call != "" {
 		a = append(a, "-c", call)
@@ -1045,6 +1252,11 @@ func (k *Link) args(kissPort, ctlPort int) []string {
 	switch c.PTT {
 	case "cm108":
 		a = append(a, "--ptt", "cm108", "--cm108-gpio", strconv.Itoa(c.Gpio))
+		if c.Chip != "" {
+			a = append(a, "--cm108-device", c.Chip)
+		}
+	case "cat":
+		a = append(a, "--ptt", "rigctl", "--rigctl", c.Addr)
 	case "com":
 		a = append(a, "--ptt", "com", "--com-port", c.ComPort, "--com-line", c.ComLine)
 	case "vox":
@@ -1337,14 +1549,14 @@ func (c *control) poll() {
 			c.k.chBusy, c.k.ptt = s.state != "idle" || s.queue > 0, s.ptt || s.state == "tx"
 			now := time.Now()
 			if !first && s.syncs > syncs && !c.k.ptt {
-				c.k.carrier = now.Add(longestFrame)
+				c.k.carrier = now.Add(c.k.longest())
 			}
 			if !first && s.errs > errs && c.k.carrier.After(now.Add(frameOver)) {
 				c.k.carrier = now.Add(frameOver)
 			}
 			syncs, errs, first = s.syncs, s.errs, false
 			c.k.rxNow = s.rx && !c.k.ptt
-			if !c.k.cfg.Wide6 { // the wide layout has signal where the hiss is measured
+			if !c.k.cfg.Wide6 && !c.k.cfg.hf() { // the wide layout has signal where the hiss is measured, and an HF receiver never goes quiet
 				c.k.hiss.hear(now, s.hiss, c.k.rxNow, c.k.ptt)
 				c.k.hissNow = s.hiss
 			}

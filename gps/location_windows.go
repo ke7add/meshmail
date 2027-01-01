@@ -143,7 +143,7 @@ func (r *Receiver) location() error {
 				return errNone
 			}
 			for _, p := range ports() {
-				if p.GPS && !SamePort(p.Path, r.avoid) {
+				if p.GPS && !anyPort(p.Path, r.avoid) {
 					return errNone // one has been plugged in: go and read it
 				}
 			}

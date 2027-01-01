@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -236,7 +237,8 @@ func (a *App) routes() http.Handler {
 	})
 	// The last 40 seconds of receive audio, for finding out why frames fail.
 	m.HandleFunc("GET /api/radio/recording.wav", func(w http.ResponseWriter, r *http.Request) {
-		path, err := a.Record()
+		i, _ := strconv.Atoi(r.URL.Query().Get("radio"))
+		path, err := a.Record(i)
 		if err != nil {
 			reply(w, nil, err)
 			return
@@ -246,9 +248,12 @@ func (a *App) routes() http.Handler {
 		http.ServeFile(w, r, path)
 	})
 	post("/api/radio/tune", func(b []byte) (any, error) {
-		var q struct{ With string }
+		var q struct {
+			With  string
+			Radio int
+		}
 		json.Unmarshal(b, &q)
-		return nil, a.LevelTest(q.With)
+		return nil, a.LevelTest(q.Radio, q.With)
 	})
 	// Room for the longest message even if JSON writes every character as six.
 	postUpTo(6*core.MaxBody+4096, "/api/send", func(b []byte) (any, error) {

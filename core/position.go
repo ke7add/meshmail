@@ -254,7 +254,7 @@ func (n *Node) posTick() {
 		}
 		airSoon, noteSoon = n.posAired.early(p, now), n.posNoted.early(p, now)
 	}
-	air := (airSoon || !now.Before(n.posDue)) && !n.Cfg.TxOff && !n.started.IsZero() && (n.posSent.IsZero() || now.Sub(n.posSent) >= posGap)
+	air := (airSoon || !now.Before(n.posDue)) && !n.txOff() && !n.started.IsZero() && (n.posSent.IsZero() || now.Sub(n.posSent) >= posGap)
 	note := noteSoon || !now.Before(n.posNote)
 	if !air && !note {
 		return
@@ -293,6 +293,9 @@ func (n *Node) floodPosition(f *Frame) {
 	}
 	until := n.L.Now().Add(wait)
 	for _, p := range n.ports {
+		if p.mute() || p.longRange() {
+			continue // it only listens, or is for mail; the others carry the report
+		}
 		p.sendPosition(f, until)
 	}
 }
@@ -309,7 +312,7 @@ func (p *port) sendPosition(f *Frame, until time.Time) {
 		}
 	}
 	switch now := n.L.Now(); {
-	case n.Cfg.TxOff:
+	case p.mute():
 		drop()
 	case n.mailMoving(p):
 		if now.After(until) {

@@ -120,13 +120,15 @@ func (a *App) SetPasscode(s string) error {
 	return nil
 }
 
-// keyPort is the serial port that keys the radio, which the GPS must leave
+// keyPorts are the serial ports that key the radios, which the GPS must leave
 // alone: opening a port can key whatever hangs on it.
-func (s *Settings) keyPort() string {
-	if s.Radio.PTT == "com" {
-		return s.Radio.ComPort
+func (s *Settings) keyPorts() (out []string) {
+	for _, r := range s.radios() {
+		if (r.PTT == "com" || r.PTT == "cat") && r.ComPort != "" {
+			out = append(out, r.ComPort)
+		}
 	}
-	return ""
+	return out
 }
 
 // startGPS starts, restarts or stops the GPS to match the settings. It runs
@@ -135,7 +137,7 @@ func (s *Settings) keyPort() string {
 func (a *App) startGPS() {
 	a.stopGPS()
 	if a.set.APRS.GPS != "" {
-		a.gps = gps.Start(a.set.APRS.GPS, a.set.keyPort())
+		a.gps = gps.Start(a.set.APRS.GPS, a.set.keyPorts()...)
 	}
 }
 
@@ -149,9 +151,9 @@ func (a *App) stopGPS() {
 // GPSChoices lists what the GPS could be on this computer.
 func (a *App) GPSChoices() []gps.Choice {
 	a.mu.Lock()
-	avoid := a.set.keyPort()
+	avoid := a.set.keyPorts()
 	a.mu.Unlock()
-	return gps.Choices(avoid)
+	return gps.Choices(avoid...)
 }
 
 // gpsSource hands the GPS's place to the station, with the symbol and comment

@@ -86,7 +86,9 @@ function draw(force) {
   last = key;
   if (need) { if (!$("setup")) $("page").replaceChildren(setupForm(true)); return; }
   const focus = f && f.dataset ? f.dataset.k : null;
+  const folds = [...document.querySelectorAll("details[open][data-k]")].map(e => e.dataset.k); // a redraw does not fold up what was being read
   show[body].draw($("page"));
+  for (const k of folds) { const e = document.querySelector(`details[data-k="${CSS.escape(k)}"]`); if (e) e.open = true; }
   if (focus) { const e = document.querySelector(`[data-k="${CSS.escape(focus)}"]`); if (e) e.focus(); }
 }
 // New mail shows three ways: a count in the browser tab's title, a bar across
@@ -166,9 +168,9 @@ function meter(db, label) {
 }
 // signals is a strip of the stations heard by radio, with how well each way.
 function signals() {
-  const ns = (S.me.neighbors || []).filter(n => n.band === "radio" && !n.down).slice(0, 3);
+  const ns = (S.me.neighbors || []).filter(n => S.settings.mode === "radio" && !n.down).slice(0, 4);
   if (!ns.length) return null;
-  return h("div", { class: "sig" }, ns.map(n => h("span", { class: "sigone" }, mono(n.call),
+  return h("div", { class: "sig" }, ns.map(n => h("span", { class: "sigone" }, mono(n.call), (S.radios || []).length > 1 ? " on " + n.band : "",
     h("span", {}, "you hear it ", meter(n.snr, "You hear " + n.call + " at"), " " + Math.round(n.snr) + " dB"),
     n.said ? h("span", {}, "it hears you ", meter(n.their, n.call + " hears you at"), " " + Math.round(n.their) + " dB") : h("span", { class: "note" }, "it has not yet said how it hears you"),
     h("span", { class: "note" }, n.step6 ? "wide, step " + n.step6 + " of 3" + (n.their6 ? " (it hears your wide frames at " + Math.round(n.their6) + " dB)" : "") : n.steps ? (n.rate ? "long messages at speed step " + n.rate + " of " + n.steps + " (" + n.mode + ")" : "long messages the sturdy way (" + n.mode + ")") : ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0]))));
@@ -618,7 +620,7 @@ function setupForm(first) {
   const go = h("button", { type: "submit", class: "b main" }, first ? "Start" : "Save setup");
   return h("form", { id: "setup", class: "stack", onsubmit: async e => {
     e.preventDefault(); go.disabled = true; err.hidden = true;
-    try { await call("/api/settings", { call: callI.value, mode: mode.value, join: join.value, role: +role.value, place: +place.value }); rdraft = null; if (document.activeElement) document.activeElement.blur(); if (first) $("setup").remove(); page = first ? "mail" : page; draw.top = last = ""; await refresh(); }
+    try { await call("/api/settings", { call: callI.value, mode: mode.value, join: join.value, role: +role.value, place: +place.value }); rdraft = {}; if (document.activeElement) document.activeElement.blur(); if (first) $("setup").remove(); page = first ? "mail" : page; draw.top = last = ""; await refresh(); }
     catch (x) { err.textContent = x.message; err.hidden = false; }
     go.disabled = false;
   } }, first ? [h("h1", {}, "Set up your station"), h("p", {}, "Start on the practice channel: it is simulated and never transmits, so you can try anything. A real radio can be chosen here later.")] : h("h2", {}, "Station setup"),
@@ -627,75 +629,140 @@ function setupForm(first) {
 const check = (text, on, f, k) => h("label", { class: "c" }, h("input", { type: "checkbox", checked: on, "data-k": k, onchange: e => f(e.target.checked) }), h("span", {}, text));
 // The real-radio form keeps what is being chosen here, so a redraw while
 // the modem reports does not undo it.
-let rdev = null, rdevErr = "", rdraft = null, rsaving = false;
+let rdev = null, rdevErr = "", rdraft = {}, rsaving = false;
 async function loadDevices() {
   try { rdev = await call("/api/radio/devices"); rdevErr = ""; } catch (e) { rdev = { in: [], out: [], cm108: [] }; rdevErr = e.message; }
   last = ""; draw(true);
 }
-function radioForm() {
-  const c = S.settings.radio || {};
-  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense, cwId: !!c.cwId };
-  const d = rdraft, err = h("p", { class: "err", role: "alert", hidden: true });
-  const sel = (k, opts) => { const e = h("select", { "data-k": "r" + k, onchange: () => { d[k] = e.value; last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
-  const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
+const radios = () => [S.settings.radio || {}, ...(S.settings.moreRadios || [])];
+// saveRadio changes one radio and leaves the others as they are.
+const saveRadio = (i, patch) => { const all = radios(); all[i] = { ...all[i], ...patch }; return call("/api/settings", i ? { moreRadios: all.slice(1) } : { radio: all[0] }); };
+async function setRadio(i, patch) { try { await saveRadio(i, patch); problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
+async function addRadio() {
+  const n = radios().length;
+  try {
+    await call("/api/settings", { ...(n === 1 && !S.settings.radio.name ? { radio: { ...S.settings.radio, name: S.settings.radio.band === "hf" ? "HF" : "VHF" } } : {}), moreRadios: [...(S.settings.moreRadios || []), { name: n === 1 && S.settings.radio.band !== "hf" ? "HF" : "Radio " + (n + 1), band: n === 1 && S.settings.radio.band !== "hf" ? "hf" : "", kind: S.radio.builtin ? "builtin" : "kiss", addr: S.radio.builtin ? "" : "127.0.0.1:8002", off: true }] });
+    ropen = n; problem = "";
+  } catch (e) { fail(e); }
+  rdraft = {}; last = ""; await refresh();
+}
+async function removeRadio(i) {
+  if (!confirmOnce("radio" + i)) return;
+  const all = radios(); all.splice(i, 1);
+  try { await call("/api/settings", { radio: all[0], moreRadios: all.slice(1) }); problem = ""; } catch (e) { fail(e); }
+  rdraft = {}; ropen = -1; last = ""; await refresh();
+}
+let ropen = -1; // the radio whose setup is open, when there are several
+const catBauds = { yaesu: 38400, icom: 19200, kenwood: 9600 };
+// What to set on the radio itself. The menu numbers are from the makers' manuals.
+const rigNotes = {
+  yaesu: ["Yaesu FTDX3000", ["One USB cable carries the sound, the keying and the commands. On Windows, install the Silicon Labs CP210x driver first. The radio then shows up as two serial ports: use the one called “Enhanced”.",
+    "Menu 037 CAT SELECT: USB. Menu 038 CAT RATE: 38400. Menu 040 CAT RTS: DISABLE.",
+    "Menu 075 DATA IN SELECT: USB. Menu 077 DATA OUT LEVEL: start at 1, because its sound is loud.",
+    "Menu 043 TX TIME OUT TIMER: 5 minutes, so that the radio lets go by itself if the computer ever stops in the middle of a transmission.",
+    "Mode DATA-USB, speech processor off. Choose “USB Audio CODEC” for both sound cards here."]],
+  icom: ["Icom IC-7300", ["One USB cable carries the sound, the keying and the commands. On Windows, install Icom's USB driver first.",
+    "MENU, SET, Connectors: DATA MOD: USB. CI-V Address: 94h, unless it has been changed.",
+    "CI-V USB Port: Unlink from [REMOTE], and CI-V USB Baud Rate the same as chosen here. With “Auto”, any speed will do.",
+    "If Winlink or another program already works with this radio, change nothing on the radio. Choose the same port and speed here as in that program.",
+    "Mode USB-D with the widest filter (FIL1, 3.0 kHz), speech compressor off. Choose “USB Audio CODEC” for both sound cards here."]],
+  kenwood: ["Kenwood", ["The radio's menus must take the transmit sound from USB, or from the data socket, when it is keyed by command. The speed here must match the radio's menu."]],
+  rigctld: ["Hamlib's rigctld", ["For radios not listed here. Start rigctld yourself for your model and enter its address."]],
+};
+function radioForm(i) {
+  const c = radios()[i] || {}, many = radios().length > 1;
+  const from = c => ({ name: c.name || "", band: c.band || "", turns: !!c.turns, kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, chip: c.chip || "", cat: c.cat || "yaesu", catBaud: String(c.catBaud || catBauds[c.cat || "yaesu"] || 0), catAddr: c.catAddr || "94", txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense, cwId: !!c.cwId });
+  if (!rdraft[i]) rdraft[i] = from(c);
+  const d = rdraft[i], err = h("p", { class: "err", role: "alert", hidden: true }), hf = d.band === "hf";
+  const again = () => { last = ""; draw(true); };
+  const sel = (k, opts) => { const e = h("select", { "data-k": "r" + i + k, onchange: () => { d[k] = e.value; if (k === "cat") d.catBaud = String(catBauds[d.cat] || 0); last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
+  const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + i + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
   const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
   const builtin = d.kind === "builtin";
   if (builtin && !rdev) loadDevices();
-  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense, cwId: !!c.cwId });
+  const changed = JSON.stringify(d) !== JSON.stringify(from(c));
   const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save" : "Restart the modem");
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault(); rsaving = true; err.hidden = true;
-    try { await call("/api/settings", { radio: { ...d, center: +d.center } }); rdraft = null; problem = ""; } catch (x) { err.textContent = x.message; err.hidden = false; rsaving = false; return; }
+    try { await saveRadio(i, { ...d, center: +d.center, catBaud: d.ptt === "cat" ? +d.catBaud : 0 }); rdraft = {}; problem = ""; } catch (x) { err.textContent = x.message; err.hidden = false; rsaving = false; return; }
     rsaving = false; last = ""; await refresh();
   } },
+    many ? h("label", { class: "f" }, "Name", txt("name", "HF")) : null,
+    d.kind === "builtin" ? h("label", { class: "f" }, "What the radio is for", sel("band", [["", "VHF and UHF, on FM"], ["hf", "HF, on single sideband"]])) : null,
+    d.kind === "builtin" && hf ? h("div", { class: "box stack" }, h("p", {}, "On HF, SkyHop73 uses slower, sturdier modes that stand fading. A page of text takes about a minute. Every HF station must be set to HF here, on the same frequency, upper sideband."),
+      h("p", {}, "You tune the radio yourself. To start with, try a dial setting of 10.144 MHz on 30 metres, and listen first. In the United States this takes a General licence or higher, at 200 watts or less, and 10.140 to 10.150 MHz is one of the few places where a station may send data by itself. Elsewhere on HF, stay at the controls while transmit is on."),
+      h("p", { class: "note" }, "Positions are not sent on HF, and mail goes by VHF or UHF where that is quicker.")) : null,
     h("label", { class: "f" }, "Modem", sel("kind", [...(S.radio.builtin ? [["builtin", "Built in: modem73 " + S.radio.modem73 + ", run by SkyHop73"]] : []), ["kiss", "Another modem you start yourself (KISS over TCP)"]])),
     builtin ? [
       rdevErr ? h("p", { class: "err" }, rdevErr) : null,
       h("label", { class: "f" }, "Sound card the radio's receive audio comes in on", cards("in", rdev && rdev.in)),
       h("label", { class: "f" }, "Sound card the transmit audio goes out on", cards("out", rdev && rdev.out)),
       h("div", { class: "row" }, btn("Look for sound cards again", () => { rdev = null; loadDevices(); })),
-      h("label", { class: "f" }, "How the radio is keyed", sel("ptt", [["none", "Not at all: listen only"], ["cm108", "Through the sound card's chip (CM108 or CM119, as on a DRA)"], ["com", "A serial port line (RTS or DTR)"], ["vox", "The interface keys itself from the audio (VOX)"]])),
-      d.ptt === "cm108" ? [h("p", { class: "note" }, rdev && (rdev.cm108 || []).length ? "Found: " + rdev.cm108.join(", ") + "." : "No CM108 keying interface is connected right now."), h("label", { class: "f" }, "Pin on the chip (3 on nearly every interface)", txt("gpio", "3", true))] : null,
+      h("label", { class: "f" }, "How the radio is keyed", sel("ptt", [["none", "Not at all: listen only"], ["cm108", "Through the sound card's chip (CM108 or CM119, as on a DRA)"], ["cat", "By command over the radio's USB or CAT cable (most HF radios)"], ["com", "A serial port line (RTS or DTR)"], ["vox", "The interface keys itself from the audio (VOX)"]])),
+      d.ptt === "cm108" ? [h("p", { class: "note" }, rdev && (rdev.cm108 || []).length ? "Found: " + rdev.cm108.map(x => x.name).join(", ") + "." : "No CM108 keying interface is connected right now."),
+        many || d.chip ? h("label", { class: "f" }, "Which chip", sel("chip", [["", "The one on the transmit sound card, or the first one found"], ...((rdev && rdev.cm108) || []).map(x => [x.id, x.name + ", " + x.id]), ...(d.chip && !((rdev && rdev.cm108) || []).some(x => x.id === d.chip) ? [[d.chip, d.chip + " (not connected now)"]] : [])])) : null, h("label", { class: "f" }, "Pin on the chip (3 on nearly every interface)", txt("gpio", "3", true))] : null,
       d.ptt === "com" ? [h("label", { class: "f" }, "Serial port", txt("comPort", "COM4 or /dev/ttyUSB0")), h("label", { class: "f" }, "Line", sel("comLine", [["rts", "RTS"], ["dtr", "DTR"], ["both", "Both"], ["-rts", "RTS, inverted"], ["-dtr", "DTR, inverted"]]))] : null,
+      d.ptt === "cat" ? [h("label", { class: "f" }, "Commands", sel("cat", [["yaesu", "Yaesu, such as the FTDX3000, FTDX10, FT-991A and FT-710"], ["icom", "Icom, such as the IC-7300"], ["kenwood", "Kenwood, such as the TS-590 and TS-890"], ["rigctld", "Hamlib's rigctld, for any other radio"]])),
+        d.cat === "rigctld" ? h("label", { class: "f" }, "Address of rigctld", txt("addr", "127.0.0.1:4532")) : [h("label", { class: "f" }, "Serial port for commands", txt("comPort", "COM5 or /dev/ttyUSB0")), h("label", { class: "f" }, "Speed, the same as in the radio's menu", sel("catBaud", [4800, 9600, 19200, 38400, 57600, 115200].map(x => [String(x), x + " baud"])))],
+        d.cat === "icom" ? h("label", { class: "f" }, "CI-V address (94 is the IC-7300)", txt("catAddr", "94")) : null,
+        h("details", { "data-k": "rig" + i }, h("summary", {}, "How to set up the radio: " + rigNotes[d.cat][0]), h("ul", {}, rigNotes[d.cat][1].map(x => h("li", {}, x))))] : null,
       h("label", { class: "f" }, "Transmit audio level, 5 to 100 percent", txt("txLevel", "60", true)),
       h("label", { class: "f" }, "Wait after keying before data, 20 to 2500 ms", txt("txDelay", "300", true)),
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone before each frame, 50 to 2000 ms. Shorter is faster; too short and the start of each frame is lost", txt("voxLead", "550", true)) : null,
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone after each frame, 50 to 2000 ms", txt("voxTail", "500", true)) : null,
-      h("label", { class: "f" }, "Signal the other station must report before 64-QAM 2/3 (speed step 5 of 12) is used, 15 to 40 dB. The other steps are set from this one. Lower is faster, but frames are lost more often; a step that fails is left alone for a while", txt("fastAt", "20", true)),
-      h("label", { class: "f" }, "Where the signal sits in the audio. Every station must use the same, or they cannot hear each other", sel("center", [["1500", "Centre 1500 Hz (before 0.3.17)"], ["1800", "Centre 1800 Hz"], ["2100", "Centre 2100 Hz"], ["2400", "Centre 2400 Hz (usual)"], ["2700", "Centre 2700 Hz"], ["3000", "Centre 3000 Hz"], ["3300", "Centre 3300 Hz"]])),
-      check("Hold off while the receiver passes any sound. A station then knows within a quarter of a second that another has keyed up, not after a second, so far fewer transmissions meet. Only for a radio whose squelch is set so that an empty channel is silent" + (S.radio && S.radio.live && S.radio.open ? ". Your squelch is open, and SkyHop73 already hears other stations key up by the hiss going quiet, so you do not need this" : S.radio && S.radio.live && S.radio.stuck ? ". Right now the sound never stops, so the squelch looks open and this is not being used" : ""), d.sense, v => { d.sense = v; last = ""; draw(true); }, "rsense"),
-      check("Send your callsign in Morse too, about every 10 minutes while the station is transmitting. Every frame already carries your callsign as data; this lets anyone listening by ear know who it is. It waits for a quiet channel and takes about 4 seconds", d.cwId, v => { d.cwId = v; last = ""; draw(true); }, "rcwid"),
-      check("Wide mode, a trial: long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way", d.wide6, v => { d.wide6 = v; last = ""; draw(true); }, "rwide6"),
+      hf ? null : h("label", { class: "f" }, "Signal the other station must report before 64-QAM 2/3 (speed step 5 of 12) is used, 15 to 40 dB. The other steps are set from this one. Lower is faster, but frames are lost more often; a step that fails is left alone for a while", txt("fastAt", "20", true)),
+      hf ? null : h("label", { class: "f" }, "Where the signal sits in the audio. Every station must use the same, or they cannot hear each other", sel("center", [["1500", "Centre 1500 Hz (before 0.3.17)"], ["1800", "Centre 1800 Hz"], ["2100", "Centre 2100 Hz"], ["2400", "Centre 2400 Hz (usual)"], ["2700", "Centre 2700 Hz"], ["3000", "Centre 3000 Hz"], ["3300", "Centre 3300 Hz"]])),
+      hf ? null : check("Hold off while the receiver passes any sound. A station then knows within a quarter of a second that another has keyed up, not after a second, so far fewer transmissions meet. Only for a radio whose squelch is set so that an empty channel is silent" + (rv(i).live && rv(i).open ? ". Your squelch is open, and SkyHop73 already hears other stations key up by the hiss going quiet, so you do not need this" : rv(i).live && rv(i).stuck ? ". Right now the sound never stops, so the squelch looks open and this is not being used" : ""), d.sense, v => { d.sense = v; last = ""; draw(true); }, "r" + i + "sense"),
+      check("Send your callsign in Morse too, about every 10 minutes while the station is transmitting. Every frame already carries your callsign as data; this lets anyone listening by ear know who it is. It waits for a quiet channel and takes about 4 seconds", d.cwId, v => { d.cwId = v; last = ""; draw(true); }, "r" + i + "cwid"),
+      hf ? null : check("Wide mode, a trial: long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way", d.wide6, v => { d.wide6 = v; last = ""; draw(true); }, "r" + i + "wide6"),
     ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
       h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. SkyHop73 cannot tell when its channel is busy, and sends everything at one speed.")],
+    many ? check("Take turns with my other radios. For radios that share an antenna, or whose antennas are so close that one drowns the other. They never send at the same moment, and one waits while another is being answered. Switch this on for each radio it concerns", d.turns, v => { d.turns = v; again(); }, "r" + i + "turns") : null,
     err, h("div", { class: "row" }, save),
-    builtin ? h("p", { class: "note" }, h("a", { href: "/api/radio/recording.wav" }, "Save the last 40 seconds of what the radio heard"), " as a sound file, for finding out why frames are lost. Nothing is sent.") : null);
+    builtin ? h("p", { class: "note" }, h("a", { href: "/api/radio/recording.wav?radio=" + i }, "Save the last 40 seconds of what the radio heard"), " as a sound file, for finding out why frames are lost. Nothing is sent.") : null);
 }
 // The transmit level test: the stations work out the best level between them.
 let tuneWith = "", tuneWas = false;
-function tuneBox() {
-  const t = S.radio.tune || { steps: [] }, ns = ((S.me && S.me.neighbors) || []).filter(n => n.band === "radio" && !n.down);
-  if (tuneWas && !t.running) rdraft = null; // the form shows the level the test chose
+const rv = i => (S.radios || [])[i] || S.radio || {};
+function tuneBox(i) {
+  const all = S.radio.tune || { steps: [] }, t = all.radio === i || all.running ? all : { steps: [] }, ns = ((S.me && S.me.neighbors) || []).filter(n => n.band === rv(i).name && !n.down), off = S.settings.txOff || radios()[i].mute;
+  if (tuneWas && !t.running) rdraft = {}; // the form shows the level the test chose
   tuneWas = !!t.running;
   if (!ns.some(n => n.call === tuneWith)) tuneWith = ns.length ? ns[0].call : "";
-  const pick = h("select", { "data-k": "tunewith", disabled: t.running, onchange: e => { tuneWith = e.target.value; } }, ns.map(n => h("option", { value: n.call }, n.call + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : ""))));
+  const pick = h("select", { "data-k": "tunewith" + i, disabled: t.running, onchange: e => { tuneWith = e.target.value; } }, ns.map(n => h("option", { value: n.call }, n.call + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : ""))));
   pick.value = tuneWith;
   const err = h("p", { class: "err", role: "alert", hidden: true });
   const lop = ns.find(n => n.said && n.their < n.snr - 8);
   return [h("h2", {}, "Transmit level test"),
     h("p", { class: "note" }, "Too loud is as bad as too quiet: a radio that is overdriven distorts, and the other station hears you badly however strong your signal. This test sends about twenty short frames to a station in reach at a row of levels, reads how well that station says it heard each one, and keeps the best. It takes about two minutes. Nobody needs to be at the other station, but it needs SkyHop73 0.3.4 or later."),
     lop && !t.running ? h("p", { class: "err" }, lop.call + " hears you at " + Math.round(lop.their) + " dB, but you hear it at " + Math.round(lop.snr) + " dB. Your transmit level may be wrong. Run this test.") : null,
-    ns.length ? h("div", { class: "row" }, h("label", { class: "f" }, "Test with", pick), btn(t.running ? "Testing…" : "Start the level test", async () => { err.hidden = true; try { await call("/api/radio/tune", { with: tuneWith }); } catch (x) { err.textContent = x.message; err.hidden = false; return; } last = ""; await refresh(); }, { main: true, disabled: t.running || S.settings.txOff }))
+    ns.length ? h("div", { class: "row" }, h("label", { class: "f" }, "Test with", pick), btn(t.running ? "Testing…" : "Start the level test", async () => { err.hidden = true; try { await call("/api/radio/tune", { with: tuneWith, radio: i }); } catch (x) { err.textContent = x.message; err.hidden = false; return; } last = ""; await refresh(); }, { main: true, disabled: t.running || off }))
       : h("p", { class: "note" }, "No station is in reach on the radio yet. The test needs one."),
-    S.settings.txOff && ns.length ? h("p", { class: "note" }, "Transmit is off, so the test cannot run.") : null,
+    off && ns.length ? h("p", { class: "note" }, "Transmit is off, so the test cannot run.") : null,
     err,
     t.with ? [h("p", {}, t.running ? "Testing with " + t.with + ". Transmit level before the test: " + t.before + "." : "Last test, with " + t.with + ":"),
       table(["Level", "Frames answered", t.with + " heard you at"], (t.steps || []).map(x => [String(x.level) + (x.level === t.best ? " (chosen)" : ""), x.heard + " of " + x.sent, x.heard ? x.snr.toFixed(1) + " dB" : "not heard"]), "No level tried yet."),
       t.note ? h("p", {}, h("strong", {}, t.note)) : null] : null];
 }
-function liveText() { const r = S.radio || {}; return r.live ? "Sound from the receiver right now: " + Math.round(r.now) + " dB. " + (r.keyed ? "Transmitting." : "") : ""; }
+function liveText(i) { const r = rv(i); return r.live ? "Sound from the receiver right now: " + Math.round(r.now) + " dB. " + (r.keyed ? "Transmitting." : "") : ""; }
+// radioBox is one radio: how it is, its switches and its setup.
+function radioBox(i) {
+  const c = radios()[i], r = rv(i), many = radios().length > 1, open = !many || ropen === i;
+  const how = r.off ? "Switched off. Other programs can use it." : !r.ok ? r.status : r.keyed ? "Transmitting now." : S.settings.txOff || c.mute ? "Listening only." : "Listening, and may transmit.";
+  return [h("h2", {}, many ? r.name : "Modem"), many && !r.off && r.ok ? null : h("p", { class: r.ok || r.off ? "" : "err" }, many ? how : r.status, !many && r.keyed ? " Transmitting now." : ""),
+    many && !r.off && r.ok ? h("p", {}, how) : null,
+    r.live ? h("p", { class: "note", id: "livelv" + i }, liveText(i)) : null,
+    many || c.mute ? check("Let this radio transmit, when transmit is on for the station", !c.mute, v => setRadio(i, { mute: !v }), "mute" + i) : null,
+    h("div", { class: "row" }, btn(c.off ? "Switch this radio on" : "Switch this radio off", () => setRadio(i, { off: !c.off }), { main: !!c.off }),
+      many ? btn(open ? "Close setup" : "Set up", () => { ropen = open ? -1 : i; last = ""; draw(true); }) : null,
+      many ? btn("Remove", () => removeRadio(i)) : null),
+    c.off ? null : h("p", { class: "note" }, "Switched off, a radio lets go of its port and sound, so that another program such as Winlink can use it." + (many ? " Your other radios carry on." : "")),
+    arm === "radio" + i ? h("p", { class: "note" }, "This forgets the radio's settings. Press Remove again to go on.") : null,
+    open ? [radioForm(i), S.radio.builtin && c.kind === "builtin" && !c.off ? tuneBox(i) : null,
+      h("details", { "data-k": "said" + i }, h("summary", {}, "What the modem last said"), h("pre", { class: "note log" }, (r.lines || []).join("\n") || "Nothing yet."))] : null];
+}
 show.radio = {
-  key: () => { const e = $("livelv"); if (e && S.radio) e.textContent = liveText(); return [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, { ...S.radio, now: 0, quiet: 0, level: 0 }, rdev, rdevErr, rsaving, S.me && S.me.neighbors.map(n => [n.call, n.band, n.down, n.said, Math.round(n.their), Math.round(n.snr)])]; },
+  key: () => { radios().forEach((_, i) => { const e = $("livelv" + i); if (e) e.textContent = liveText(i); }); return [ropen, arm, (S.radios || []).map(r => ({ ...r, now: 0, quiet: 0, level: 0 })), S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, { ...S.radio, now: 0, quiet: 0, level: 0 }, rdev, rdevErr, rsaving, S.me && S.me.neighbors.map(n => [n.call, n.band, n.down, n.said, Math.round(n.their), Math.round(n.snr)])]; },
   draw(root) {
     const c = S.settings, real = c.mode === "radio", r = S.radio;
     root.replaceChildren(h("h1", {}, "Radio and setup"), h("div", { class: "cols" },
@@ -705,10 +772,9 @@ show.radio = {
         check(real ? "Allow transmit on the real radio" : "Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"),
         check(real ? "Use faster modes for long messages to stations that report hearing this one strongly" : "Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide"),
         check("Hold mail here for stations that are off the air", c.hold, v => change({ hold: v }), "hold"),
-        real ? [h("h2", {}, "Modem"), h("p", { class: r.ok ? "" : "err" }, r.status, r.keyed ? " Transmitting now." : ""), r.live ? h("p", { class: "note", id: "livelv" }, liveText()) : null,
-          radioForm(),
-          r.builtin && c.radio && c.radio.kind === "builtin" ? tuneBox() : null,
-          h("details", {}, h("summary", {}, "What the modem last said"), h("pre", { class: "note log" }, (r.lines || []).join("\n") || "Nothing yet."))]
+        real ? [radios().length === 1 ? radioBox(0) : radios().map((_, i) => h("section", { class: "stack box", "aria-label": rv(i).name }, radioBox(i))),
+          h("h2", {}, "Another radio"), h("p", { class: "note" }, "A station can have several radios at once, such as VHF and HF. Mail then goes out on whichever reaches the next station soonest, and a cloud passes mail from one to the other. Each needs a sound card and keying of its own. A new radio starts switched off and listening only."),
+          h("div", { class: "row" }, btn("Add a radio", addRadio))]
           : h("p", { class: "note" }, "The modem in use is a simulation. To use a real radio, choose “A real radio, through a modem” under Station setup."),
         c.mode === "practice" ? [h("h2", {}, "Other computers"), check("Let other computers on this network join this practice channel", c.share, v => change({ share: v }), "share"),
           c.share && S.linkOk ? h("div", { class: "box stack" }, h("p", {}, "On the other computer, choose “The practice channel on another computer” and enter ", (S.address || []).length ? S.address.map((a, i) => [i ? " or " : "", mono(a)]) : "this computer's network address", "."), h("p", {}, (S.peers || []).length ? ["Joined: ", mono(S.peers.join(", "))] : "Nobody has joined yet."), h("p", { class: "note" }, "Windows may ask to allow SkyHop73 on private networks. Turn this on only on a network you trust.")) : null] : real ? null : h("p", {}, S.link)),
