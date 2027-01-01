@@ -100,7 +100,7 @@ func (t Trust) Verify(b []byte, now time.Time) (*List, error) {
 	}
 	var e Envelope
 	if len(b) > MaxList || json.Unmarshal(b, &e) != nil {
-		return nil, errors.New("This is not a Meshmail update.")
+		return nil, errors.New("This is not a SkyHop73 update.")
 	}
 	good := 0
 	for _, k := range t.Keys {
@@ -116,7 +116,7 @@ func (t Trust) Verify(b []byte, now time.Time) (*List, error) {
 	}
 	var l List
 	if json.Unmarshal(e.Signed, &l) != nil || l.App != app {
-		return nil, errors.New("This is not a Meshmail update.")
+		return nil, errors.New("This is not a SkyHop73 update.")
 	}
 	if _, err := parse(l.Version); err != nil {
 		return nil, err

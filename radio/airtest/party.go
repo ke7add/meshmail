@@ -17,7 +17,17 @@ type Party struct {
 	conn  []net.Conn
 	sent  [][]byte // audio each station has sent that has not been played yet
 	noise float64
+	hiss  float64 // above 0, the receivers' squelch is open: the noise of an empty channel
+	keyed []int   // for how many more steps each station still counts as transmitting
 	stop  chan struct{}
+}
+
+// SetHiss opens the squelch of every receiver: with nobody transmitting it
+// hears noise this loud, and a carrier silences it.
+func (w *Party) SetHiss(rms float64) {
+	w.mu.Lock()
+	w.hiss = rms
+	w.mu.Unlock()
 }
 
 func NewParty(t testing.TB, noise float64) *Party {
@@ -36,6 +46,7 @@ func NewParty(t testing.TB, noise float64) *Party {
 			slot := len(w.conn)
 			w.conn = append(w.conn, c)
 			w.sent = append(w.sent, nil)
+			w.keyed = append(w.keyed, 0)
 			w.mu.Unlock()
 			go func() {
 				b := make([]byte, 4096)
@@ -77,14 +88,33 @@ func NewParty(t testing.TB, noise float64) *Party {
 						chunk[s][j/2] = int(int16(uint16(w.sent[s][j]) | uint16(w.sent[s][j+1])<<8))
 					}
 					w.sent[s] = w.sent[s][n:]
+					// The modem gives audio all the time, zeros while it does not
+					// transmit, so its transmitter counts as keyed from the first
+					// sound to a little after the last.
+					w.keyed[s]--
+					for _, v := range chunk[s] {
+						if v != 0 {
+							w.keyed[s] = 10
+							break
+						}
+					}
 				}
 				for i, c := range w.conn {
 					if c == nil {
 						continue
 					}
 					out := make([]byte, 960)
+					noise := w.noise
+					if w.hiss > 0 {
+						noise = w.hiss
+						for s := range w.keyed {
+							if s != i && w.keyed[s] > 0 {
+								noise = w.noise
+							}
+						}
+					}
 					for j := 0; j < 480; j++ {
-						v := int(rng.NormFloat64() * w.noise)
+						v := int(rng.NormFloat64() * noise)
 						for s := range chunk {
 							if s != i {
 								v += chunk[s][j]

@@ -18,7 +18,7 @@ const (
 )
 
 func (r Role) String() string {
-	return [...]string{"station", "area repeater", "backbone repeater"}[min(int(r), 2)]
+	return [...]string{"station", "area cloud", "backbone cloud"}[min(int(r), 2)]
 }
 
 const (
@@ -31,10 +31,16 @@ const (
 const (
 	capWide    = 1
 	capMailbox = 2
-	capAsk     = 4  // just started: please say hello back
-	capShort   = 8  // takes a receipt without the key in it, when it has the key already
-	capBurst   = 16 // takes the pieces of a message in a run, answering once at the end
-	capWide6   = 32 // has the wide layout
+	capAsk     = 4   // just started: please say hello back
+	capShort   = 8   // takes a receipt without the key in it, when it has the key already
+	capBurst   = 16  // takes the pieces of a message in a run, answering once at the end
+	capWide6   = 32  // has the wide layout
+	capResend  = 64  // a piece sent again stands for the acknowledgement of the list that asked for it
+	capMore    = 128 // a length and that many more bytes follow the fixed part of the hello
+
+	// What a station can do, as against what it says it is. Never part of its
+	// claims. docs/PROTOCOL.md lists who uses what.
+	capCan = capAsk | capWide | capShort | capBurst | capWide6 | capResend | capMore
 )
 
 type Config struct {
@@ -141,6 +147,10 @@ type Node struct {
 	// OnMail is called when a message for this station has been saved.
 	OnMail func(*Item)
 
+	// OnPosition is called, on the Loop, with each new position report whose
+	// signature is good, and with this station's own.
+	OnPosition func(Addr, Position)
+
 	rng      *rand.Rand
 	ports    []*port
 	nextID   uint32
@@ -179,6 +189,9 @@ type Node struct {
 	fold       *Frame // the mail piece being handled, which a receipt may acknowledge
 	foldPort   *port
 	folded     bool
+	listOnly   bool      // a list of missing pieces is being handled that the re-sent piece may acknowledge
+	listComes  bool      // the piece just acknowledged was answered with such a list, which is handled next
+	resent     bool      // and the piece has been queued
 	introSoft  bool      // the same, for a station already known that asked again
 	signedAt   time.Time // when a signed call last went to everyone
 	regHome    Addr      // the home repeater last told that we use it, and when
@@ -186,6 +199,13 @@ type Node struct {
 	routeTimer *Timer
 	lastRoute  time.Time
 	stopped    bool
+
+	sharing  PositionConfig
+	posTimer *Timer
+	posDue   time.Time // when our next report may go
+	posNote  time.Time // when our own place is next noted here
+	posSent  time.Time
+	pos      map[Addr]*heardPos
 
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
@@ -204,7 +224,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{}, answered: map[Addr]time.Time{},
 		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
 		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{},
-		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}}
+		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}}
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
@@ -305,7 +325,7 @@ func (n *Node) helloBytes(p *port, ask, signed bool) []byte {
 	if n.Cfg.Wide && p.m.CanWide() {
 		caps |= capWide
 	}
-	caps |= capShort | capBurst
+	caps |= capShort | capBurst | capResend
 	if w, ok := p.m.(Wide6er); ok && w.Wide6() {
 		caps |= capWide6
 	}
@@ -516,6 +536,16 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	if len(r.b) > 0 {
 		hang = time.Duration(r.u8()) * 20 * time.Millisecond
 	}
+	if caps&capMore != 0 {
+		// Room for what the capability byte has no bits left for. Nothing is
+		// sent here yet and what comes is skipped, but it is under the
+		// signature. A station of 0.3.22 or older refuses such a hello, so
+		// send one only when every station can be expected to read it.
+		r.take(int(r.u8()))
+		if r.bad {
+			return
+		}
+	}
 	proven, drop := n.checkIntro(f.Prev, f.Payload[:len(f.Payload)-len(r.b)], r.b)
 	if drop {
 		return
@@ -540,13 +570,13 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	// What a station says of itself counts only under its signature. An
 	// unsigned hello shows that the station is there, and nothing more: it
 	// cannot make itself a repeater or a mailbox, or move its home.
-	if said := (claims{role, caps &^ (capAsk | capWide | capShort | capBurst | capWide6), home, seq}); proven {
+	if said := (claims{role, caps &^ capCan, home, seq}); proven {
 		nb.proved, nb.doubt = &said, false
 	} else if nb.proved == nil || *nb.proved != said {
 		if nb.proved != nil {
-			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&(capAsk|capWide|capShort|capBurst|capWide6)
+			role, home, seq, caps = nb.proved.role, nb.proved.home, nb.proved.seq, nb.proved.caps|caps&capCan
 		} else {
-			role, home, seq, caps = Client, None, 0, caps&(capAsk|capWide|capShort|capBurst|capWide6)
+			role, home, seq, caps = Client, None, 0, caps&capCan
 		}
 		nb.doubt = true
 		n.askIntro(p, f.Prev)
@@ -655,11 +685,11 @@ func (n *Node) chooseHome() {
 	n.Store.State.HomeSeq = max(n.Store.State.HomeSeq+1, uint32(n.L.Now().Unix()))
 	n.Store.SaveState()
 	if best == None {
-		n.logf("No repeater in reach")
+		n.logf("No cloud (repeater) in reach")
 		n.sendHelloIn(max(0, n.lastHello.Add(time.Minute).Sub(n.L.Now()))+n.jitter(5000, 20000), false)
 		return
 	}
-	n.logf("Now using %s as home repeater", best)
+	n.logf("Now using %s as home cloud", best)
 	n.register()
 	n.reportAll()
 	n.kickAll()
@@ -756,6 +786,7 @@ func (n *Node) housekeep() {
 	}
 	n.chooseHome()
 	n.expireMail()
+	n.expirePositions()
 }
 
 // ---- receiving and forwarding ----
@@ -859,6 +890,9 @@ func (n *Node) receive(p *port, rx Rx) {
 	}
 	if f.Next == n.Cfg.Call {
 		if dup {
+			if p.sayAgain(f) {
+				return
+			}
 			p.ack(f) // our earlier acknowledgement was lost
 			return
 		}
@@ -878,6 +912,17 @@ func (n *Node) receive(p *port, rx Rx) {
 			}
 			return
 		}
+		if nb := n.nb[f.Prev]; f.Type == TStatus && f.Src == f.Prev && nb != nil && nb.Caps&capResend != 0 {
+			// If this is a list of missing pieces, the first of them goes at
+			// once and tells the far station that its list arrived.
+			n.listOnly, n.resent = true, false
+			n.handle(p, f, rx.SNR)
+			n.listOnly = false
+			if !n.resent {
+				p.ack(f)
+			}
+			return
+		}
 		p.ack(f)
 	} else if dup {
 		return
@@ -886,6 +931,10 @@ func (n *Node) receive(p *port, rx Rx) {
 }
 
 func (n *Node) handle(p *port, f *Frame, snr float64) {
+	if f.Type == TPos {
+		n.onPosition(f) // checks the signature itself, on a copy
+		return
+	}
 	if !n.proven(f) {
 		return
 	}

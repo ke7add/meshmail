@@ -9,7 +9,8 @@ import (
 // Routing traffic is signed, never encrypted. Mail was always signed; from
 // 0.3.9 so is everything that changes what a station believes about the
 // network: what a station says of itself in its hello, route tables,
-// directory records, answers to a search and "cannot be delivered" notices.
+// directory records, answers to a search, "cannot be delivered" notices and
+// position reports.
 // Questions (a search, a route request) and single-frame acknowledgements are
 // not: a forged one can waste a little air time but cannot mislead.
 //
@@ -19,7 +20,7 @@ import (
 // recorded off the air cannot be played back.
 
 func signedType(t Type) bool {
-	return t == TRoute || t == TDir || t == TFound || t == TUnreach
+	return t == TRoute || t == TDir || t == TFound || t == TUnreach || t == TPos
 }
 
 const (
@@ -65,7 +66,7 @@ func (n *Node) seal(f *Frame) {
 	// A station that has heard our introduction has our key. Anyone further
 	// away may not, so the key goes along.
 	flags := byte(0)
-	if nb := n.nb[f.Dst]; f.Dst != Everyone && (nb == nil || !nb.introduced) {
+	if nb := n.nb[f.Dst]; f.Type == TPos || f.Dst != Everyone && (nb == nil || !nb.introduced) {
 		flags = 1
 	}
 	b := append(append([]byte(nil), f.Payload...), flags)

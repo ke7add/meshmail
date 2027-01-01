@@ -3,24 +3,37 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# Meshmail 0.3.22
+# SkyHop73 0.3.23
 
-A mailbox and mesh router for amateur radio in one program. It starts on a
-**simulated** radio channel, which never transmits. New in this version: it
-can also run a **real radio** through the modem73 modem it carries inside.
-On a real radio, transmit is off until you switch it on, every time.
+SkyHop73 brings packet radio up to date, with faster, more resilient modes
+and robust automatic routing. It also gives new hams new things to do on the
+air, across a wide variety of license privileges and skill levels.
+
+It is a mailbox and mesh router for amateur radio in one program. It starts
+on a **simulated** radio channel, which never transmits, so anyone can learn
+on it. It can also run a **real radio** through the modem73 modem it carries
+inside. On a real radio, transmit is off until you switch it on.
+
+SkyHop73 was called Meshmail before. The program file, the packages, the
+service, the data folder and the update address are still named `meshmail`,
+so that stations already running keep their mail and update themselves.
+
+**Clouds** are what hams know as repeaters and iGates: stations that pass
+messages on for others, or pass positions on to the internet. An *area cloud*
+(area repeater) serves the stations near it. A
+*backbone cloud* (backbone repeater) also keeps the routes between clouds.
 
 ## Start it
 
 **Windows:** unzip, then double-click `meshmail.exe`. Windows will probably
 warn about an unknown publisher, because the program is not code-signed.
 Choose "More info", then "Run anyway". A window opens, then your web browser.
-Closing the window stops Meshmail.
+Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.22_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.22_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.23_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.23_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -54,22 +67,22 @@ DRA, key through the sound chip).
 
 1. Close any other program that uses the interface, such as VARA FM.
 2. In Radio and setup, under Station setup, set "Connect to" to "A real
-   radio, through a modem" and save. Meshmail starts its built-in modem,
+   radio, through a modem" and save. SkyHop73 starts its built-in modem,
    modem73, with transmit off and keying set to "listen only".
 3. Under Modem, choose the interface's sound card for both directions and
    how the radio is keyed, then "Save and restart the modem".
-4. Watch the Stations screen. Other Meshmail stations appear as they are heard.
+4. Watch the Stations screen. Other SkyHop73 stations appear as they are heard.
 5. When you are ready to transmit, tick "Allow transmit on the real radio".
-   From then on Meshmail keys the radio by itself: a hello every ten
+   From then on SkyHop73 keys the radio by itself: a hello every ten
    minutes, answers to other stations, and your mail.
 
-Transmit goes back to off whenever Meshmail starts, except after it has
+Transmit goes back to off whenever SkyHop73 starts, except after it has
 installed an update, when it comes back as it was. You are the control
 operator. Every frame carries your callsign, in the modem's header and in
-Meshmail's own. Messages are signed, never encrypted.
+SkyHop73's own. Messages are signed, never encrypted.
 
 modem73 puts every mode in 2.4 kHz of audio, so it fits a narrow FM voice
-channel. Meshmail sends in a sturdy mode (QPSK, rate 1/2) and cuts a
+channel. SkyHop73 sends in a sturdy mode (QPSK, rate 1/2) and cuts a
 long message into pieces of about 450 bytes, each acknowledged by itself.
 Straight to a station in reach it can go faster. Before a long message it
 asks, if it has not heard lately, how well that station hears yours, and
@@ -108,7 +121,7 @@ From 0.3.22:
 - Small files can go with a message: about 44,000 bytes in all. A file is
   carried inside the message text as a marked block of base64, so it is
   signed with the rest, relayed by any version, and readable by anyone
-  listening. Meshmail never opens a file; it only offers to save it.
+  listening. SkyHop73 never opens a file; it only offers to save it.
 - On the Mailbox page, Ctrl-click adds a message to those chosen and
   Shift-click takes everything from the last one clicked.
 - A message may now be cut into 255 pieces. 0.3.20 and 0.3.21 allowed
@@ -116,6 +129,24 @@ From 0.3.22:
   a weak link (more than about 30,000 characters in sturdy pieces) was not
   delivered, and a sending station that was told which pieces were missing
   stopped with an error.
+
+From 0.3.23:
+
+- A long message that has to change speed on the way is no longer refused as
+  damaged. What had arrived is kept, not sent again.
+- A piece sent again tells the other station that its list of missing pieces
+  arrived, so that list needs no acknowledgement of its own.
+- With the squelch open, a station hears another key up by the receiver's
+  hiss going quiet: in about a third of a second, not one. It learns this by
+  itself from the first frame it receives. Not used in wide mode.
+- The time shown before sending comes from this station's own radio and links.
+- Positions and the iGate: see below.
+- An update no longer fails with "The release site has no file named" when a
+  newer version came out after the last check. If that happens on an older
+  version, press "Check now", then "Install and restart".
+
+Update every station, both ends together. Mail with a 0.3.22 station works, but
+the older one still refuses a long message that changes speed on the way.
 
 Routing traffic is signed, never encrypted. Mail was always signed. From
 0.3.9 so is what a station says of itself (repeater, mailbox, home repeater),
@@ -165,6 +196,35 @@ enhancements" for the interface's input, or modem73 hears nothing.
 such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
 set in that modem. Every station on a channel must use the same modem.
 
+## Positions and aprs.fi
+
+A station can tell the mesh where it is, and a station with internet can pass
+that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
+them on, on the Positions screen. This has not yet been tried on the air or
+against the real APRS-IS.
+
+**Sharing your position** publishes where you are. Anyone listening can read
+it, and once an iGate has passed it on it is on public maps. aprs.fi keeps it
+for up to two years and does not remove it on request. Type in a latitude and
+longitude, with fewer decimals if you would rather not show your house. A
+report is signed, goes out every 30 minutes (10 at the least) and only while
+transmit is on, waits for mail to pass, and is not acknowledged. The hop limit
+is 2 unless changed: your own transmission and one cloud. Clouds pass
+each report on once, never further than 4 hops, and at most one a minute for a
+station. Tick "For the mesh only" to ask iGates to leave yours out.
+
+**The internet cloud (iGate)** needs a real radio, internet, and your own APRS-IS passcode.
+It goes one way: nothing from the internet reaches the radio. It passes on
+only signed reports, at most one a minute for a station, and none whose clock
+is more than 15 minutes off. Give it a callsign and number that no other APRS
+program of yours is using. The passcode is kept in the file `aprs-passcode`
+in the data folder, readable by you alone; no screen or log shows it. APRS-IS
+does not encrypt it on the way to the server.
+
+Going on a real radio from practice switches both off. Practice stations never
+reach the internet. Versions up to 0.3.22 ignore position reports and do not
+pass them on, so the cloud between two stations has to be updated too.
+
 ## Two computers
 
 On the first, open Radio and setup and tick "Let other computers join". On
@@ -179,21 +239,21 @@ directory, retries and storage on disk, and the modem when "A real radio" is
 chosen. Simulated: the practice channel, with guessed range, collisions and loss.
 
 Not in this version: more than one radio per station, links to other regions
-by HF or internet, relayed position beacons, and links to APRS or Winlink.
+by HF or internet, a GPS receiver, APRS messages, and links to Winlink.
 
 Known limits:
 
 - Signing adds about 100 bytes to each message.
 - The first key seen for a callsign is trusted. A later change is flagged.
-- Hellos, routes and directory records are not signed, so a false station
-  could mislead the network. This needs solving before wide use on the air.
+- A plain, unsigned hello shows only that a station is there. What a station
+  says of itself, routes and directory records count only when signed.
 
 Messages and your signing key are kept in `%AppData%\meshmail` on Windows and
 `/var/lib/meshmail` for the Linux package.
 
 ## Updates
 
-Meshmail checks for a new version once a day, and installs it when you say so,
+SkyHop73 checks for a new version once a day, and installs it when you say so,
 or by itself if you switch that on. Before building, the address and the public
 keys go in `release-keys.json`:
 
@@ -204,7 +264,7 @@ It can be changed on the Updates screen. `threshold` is how
 many different keys must sign. The first version with a key in it has to be
 installed by hand; later ones install from the Updates screen.
 
-Meshmail starts a small launcher, which runs the newest good version. An
+SkyHop73 starts a small launcher, which runs the newest good version. An
 update goes into a spare slot, must be signed, unexpired and newer, and has to
 pass a self-check within 60 seconds. Otherwise the old version comes back and
 the failed one is not tried again. Mail and keys are kept outside the slots. A
@@ -225,6 +285,8 @@ lost, everyone has to install the next version by hand.
   `frame.go` is the slot for a real modem.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
+- `aprs/`, `aprs.go` the one-way gateway to APRS-IS. A GPS receiver would be a
+  `PositionSource`, in `core/position.go`.
 - `modem/build.sh` fetches and builds modem73 for the three kinds of computer.
 - `launcher.go`, `update.go`, `release/` updates and rollback.
 - `web/`, `app.go`, `main.go` the screens and the program around them.

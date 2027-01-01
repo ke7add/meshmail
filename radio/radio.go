@@ -457,6 +457,14 @@ type heldFrame struct {
 	m    mode
 }
 
+// StepAirtime is how long a full-size piece at a speed step holds the channel.
+func (k *Link) StepAirtime(n, step int) time.Duration {
+	if m, ok := stepMode(n, step); ok && k.cfg.Kind == "builtin" {
+		return k.onAir(m)
+	}
+	return k.Airtime(n, false)
+}
+
 // Hang is how long this station's transmitter stays on the air after the
 // end of a frame, which other stations must let pass before they answer. An
 // interface that keys from the audio holds on for modem73's 500 ms tail and
@@ -558,6 +566,8 @@ type Link struct {
 	quiet     int       // ms since the audio was last over the modem's carrier threshold, or a tone was heard
 	loudSince time.Time // since when it has been over without a break
 	stuck     bool      // over for so long that it must be an open squelch, not a signal
+	hiss      hiss      // what the hiss of an open squelch says
+	hissNow   float64
 
 	// touched only on the loop
 	six        int           // the frame being handed to Send goes in the wide layout, at this step
@@ -604,7 +614,7 @@ func (k *Link) Busy() bool {
 	if time.Now().Before(k.chainUntil) {
 		return false // this station's own run of pieces: the next one may follow
 	}
-	return k.sending || k.chBusy || k.ptt || k.rxNow || time.Now().Before(k.carrier) || k.heardAudio()
+	return k.sending || k.chBusy || k.ptt || k.rxNow || k.hiss.taken || time.Now().Before(k.carrier) || k.heardAudio()
 }
 
 // heardAudio reports that the receiver is passing sound right now, when the
@@ -623,6 +633,14 @@ func (k *Link) Sense() (live bool, level float64, quietMs int, stuck bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return k.live, k.liveLevel, k.quiet, k.stuck
+}
+
+// Squelch says whether the squelch has shown itself to be open, how loud the
+// hiss of an empty channel is, and how loud it is now, in dBFS (0: not known).
+func (k *Link) Squelch() (open bool, idle, now float64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.hiss.open, k.hiss.idle, k.hissNow
 }
 
 // Airtime and Slack let the mesh time a real radio, which is slower to turn
@@ -862,7 +880,7 @@ func (k *Link) once(onUp func()) error {
 	var gone chan struct{} // closed when the modem Meshmail started has exited
 	if k.cfg.Kind == "builtin" {
 		if k.bin == "" {
-			return errors.New("This build of Meshmail has no built-in modem for this kind of computer. Choose “Another modem” and give its address.")
+			return errors.New("This build of SkyHop73 has no built-in modem for this kind of computer. Choose “Another modem” and give its address.")
 		}
 		kp, cp, err := freePorts()
 		if err != nil {
@@ -1266,6 +1284,7 @@ type chState struct {
 	level float64
 	quiet int
 	rx    bool // the modem's decoder is inside a frame
+	hiss  float64
 }
 
 func (c *control) state() (chState, bool) {
@@ -1286,6 +1305,7 @@ func (c *control) state() (chState, bool) {
 		s.audio = a
 	}
 	s.rx, _ = m["mm_rx"].(bool)
+	s.hiss, _ = m["mm_hiss_db"].(float64)
 	if q, ok := m["mm_quiet_ms"].(float64); ok {
 		s.live, s.quiet = true, int(q)
 		s.level, _ = m["mm_level_db"].(float64)
@@ -1323,6 +1343,10 @@ func (c *control) poll() {
 			}
 			syncs, errs, first = s.syncs, s.errs, false
 			c.k.rxNow = s.rx && !c.k.ptt
+			if !c.k.cfg.Wide6 { // the wide layout has signal where the hiss is measured
+				c.k.hiss.hear(now, s.hiss, c.k.rxNow, c.k.ptt)
+				c.k.hissNow = s.hiss
+			}
 			c.k.live, c.k.liveLevel, c.k.quiet = s.live, s.level, s.quiet
 			if !s.live || s.quiet >= 250 || c.k.ptt {
 				c.k.loudSince, c.k.stuck = time.Time{}, false

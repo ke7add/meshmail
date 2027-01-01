@@ -1,0 +1,464 @@
+package radio
+
+import (
+	"fmt"
+	"math/rand"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"meshmail/core"
+)
+
+// The tests in this file need no modem. Two stations share a pretend channel
+// that has the real modem's table of modes, frame lengths and delays, and runs
+// on a clock that is not the computer's, so hundreds of exchanges take
+// seconds. What it copies of a real pair of radios: a station cannot hear
+// while it sends, and it cannot tell that the other has started until the
+// modem has found the frame's sync, about a second in.
+
+type pairAir struct {
+	l     *core.Loop
+	rng   *rand.Rand
+	snr   float64
+	start time.Time
+	ends  [2]*airLink
+	lose  func(from int, f *core.Frame, size int) bool // a frame the far end is not to get
+	log   []airFrame
+}
+
+// airFrame is one transmission.
+type airFrame struct {
+	at, until time.Duration
+	from      int
+	f         *core.Frame
+	size      int
+	lost      bool
+}
+
+func (x airFrame) String() string {
+	what := x.f.Type.String()
+	if x.f.Type == core.THello {
+		what = "unsigned call"
+		if len(x.f.Payload) > 60 {
+			what = "signed call"
+		}
+		if x.f.Payload[1]&4 != 0 {
+			what += ", asking"
+		}
+		if x.f.Next == core.Everyone {
+			what += ", to all"
+		}
+	}
+	if x.lost {
+		what += " (lost)"
+	}
+	return fmt.Sprintf("%6.1f-%6.1f %s %4d bytes  %s", x.at.Seconds(), x.until.Seconds(), [2]string{"laptop", "office"}[x.from], x.size, what)
+}
+
+// airLink is a Link whose frames go over a pairAir instead of to a modem.
+type airLink struct {
+	*Link
+	air   *pairAir
+	i     int
+	rx    func(core.Rx)
+	from  time.Time // our transmission now or last
+	until time.Time
+	heard time.Time // the far end's frame is known to be on the air until then
+	sync  time.Time // from this moment
+	chain bool      // the transmission goes on: another frame of a run follows
+}
+
+func (k *airLink) SetReceiver(f func(core.Rx)) { k.rx = f }
+
+func (k *airLink) Busy() bool {
+	now := k.air.l.Now()
+	if k.chain {
+		return false // this station's own run: the next piece may follow
+	}
+	return now.Before(k.until) || !now.Before(k.sync) && now.Before(k.heard)
+}
+
+func (k *airLink) Send(data []byte, wide bool, done func()) {
+	k.send(data, pick(len(data), wide), false, done)
+}
+
+func (k *airLink) SendStep(data []byte, step int, more bool, done func()) {
+	m, ok := stepMode(len(data), step)
+	if !ok {
+		m = pick(len(data), step >= fastStep)
+	}
+	k.send(data, m, more, done)
+}
+
+// send puts a frame on the air. With more to follow, the transmitter stays
+// keyed: the next frame starts a fifth of a second after this one, with no
+// key-up of its own, and only the last has the VOX tail.
+func (k *airLink) send(data []byte, m mode, more bool, done func()) {
+	a, o, now := k.air, k.air.ends[1-k.i], k.air.l.Now()
+	f, _ := core.Decode(data)
+	lead, tail := time.Duration(k.cfg.TxDelay)*time.Millisecond, time.Duration(0)
+	if k.cfg.PTT == "vox" {
+		lead, tail = lead+k.cfg.voxLead(), k.cfg.voxTail()
+	}
+	begin := now
+	if k.chain {
+		begin, lead = k.until.Add(200*time.Millisecond), 0
+	} else {
+		k.from = now
+	}
+	end := begin.Add(lead + m.airtime(0))
+	k.until, k.chain = end, more
+	if !more {
+		k.until = end.Add(tail)
+	}
+	n := len(a.log)
+	a.log = append(a.log, airFrame{begin.Sub(a.start), k.until.Sub(a.start), k.i, f, len(data), false})
+	lost := a.lose != nil && a.lose(k.i, f, len(data))
+	// The far end notices the frame once its sync is in, if it was listening.
+	a.l.After(begin.Add(lead+leadTime+200*time.Millisecond).Sub(now), func() {
+		if o.until.Before(begin) {
+			o.sync, o.heard = a.l.Now(), end.Add(k.Lag())
+		}
+	})
+	snr := a.snr + a.rng.NormFloat64()*0.7
+	a.l.After(end.Sub(now)+k.Lag(), func() {
+		if lost = lost || o.until.After(begin) && o.from.Before(end); lost {
+			a.log[n].lost = true
+			return
+		}
+		o.rx(core.Rx{Data: data, SNR: snr})
+	})
+	if more {
+		a.l.After(15*time.Millisecond, done)
+	} else {
+		a.l.After(k.until.Sub(now), done)
+	}
+}
+
+type airPair struct {
+	*pairAir
+	t    *testing.T
+	node [2]*core.Node
+	st   [2]*core.Store
+	seed int64
+}
+
+// newPair sets up the laptop and the office of the air test of 31 Dec 2026:
+// a station keyed by a line, and an area repeater with a mailbox on VOX.
+func newPair(t *testing.T, seed int64, snr float64) *airPair {
+	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	p := &airPair{t: t, seed: seed * 7919}
+	p.pairAir = &pairAir{l: core.NewLoop(start), rng: rand.New(rand.NewSource(seed)), snr: snr, start: start}
+	for i := range p.st {
+		p.st[i], _ = core.OpenStore(t.TempDir())
+	}
+	return p
+}
+
+// on switches a station on, or on again: it keeps only what is on its disk.
+func (p *airPair) on(i int) {
+	if p.node[i] != nil {
+		p.node[i].Stop()
+	}
+	rc := Config{Call: "QK1AAA", TxDelay: 100, FastAt: 15}
+	cc := core.Config{Call: core.MustAddr("QK1AAA"), Role: core.Client, Wide: true, HopLimit: 8}
+	if i == 1 {
+		rc.Call, rc.PTT, rc.VoxLead, rc.VoxTail = "QK2BBB-4", "vox", 250, 150
+		cc.Call, cc.Role, cc.Mailbox = core.MustAddr("QK2BBB-4"), core.Area, true
+	}
+	p.ends[i] = &airLink{Link: New(p.l, rc, ""), air: p.pairAir, i: i}
+	p.seed++
+	p.node[i] = core.NewNode(p.l, cc, p.st[i], []core.Port{{Name: "radio", Modem: p.ends[i]}}, p.seed)
+	p.node[i].Start()
+}
+
+func (p *airPair) run(d time.Duration) { p.l.RunUntil(p.l.Now().Add(d)) }
+
+func (p *airPair) until(limit time.Duration, f func() bool) time.Duration {
+	from := p.l.Now()
+	for !f() {
+		if p.l.Now().Sub(from) > limit {
+			p.t.Fatalf("not done in %v\n%s", limit, p.dump(from))
+		}
+		p.run(50 * time.Millisecond)
+	}
+	return p.l.Now().Sub(from)
+}
+
+func (p *airPair) knows(i int) bool { return len(p.node[i].Snapshot().Neighbors) > 0 }
+
+// mail sends a message from one end and gives the time until its receipt.
+func (p *airPair) mail(from, chars int) time.Duration {
+	it, err := p.node[from].Compose(p.node[1-from].Cfg.Call, "test", strings.Repeat("The quick brown fox jumps over the lazy dog. 0123456789\n", chars/56+1)[:chars])
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return p.until(10*time.Minute, func() bool { return it.Status == core.Delivered })
+}
+
+func (p *airPair) dump(from time.Time) string {
+	var s []string
+	for _, x := range p.log {
+		if x.until >= from.Sub(p.start) {
+			s = append(s, x.String())
+		}
+	}
+	return strings.Join(s, "\n")
+}
+
+func spread(ds []time.Duration) string {
+	sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
+	r := func(i int) time.Duration { return ds[i].Round(100 * time.Millisecond) }
+	return fmt.Sprintf("median %v, 90%% %v, worst %v", r(len(ds)/2), r(len(ds)*9/10), r(len(ds)-1))
+}
+
+// settled gives a pair that has met and then had some time to itself.
+func settled(t *testing.T, seed int64, least, spread int) *airPair {
+	p := newPair(t, seed, 27.5)
+	p.on(0)
+	p.on(1)
+	p.until(5*time.Minute, func() bool { return p.knows(0) && p.knows(1) })
+	p.run(time.Duration(least+p.rng.Intn(spread)) * time.Second)
+	return p
+}
+
+// TestCallsDuringLostPiece loses the first, full-size piece of a two-piece
+// message twice, as happened on the air on 31 Dec 2026, at many moments in the
+// two minutes after the stations have met, when both still have calls to make.
+// Once the receiving station has heard any of the message, both ends know that
+// mail is moving, and neither may call until it has arrived.
+func TestCallsDuringLostPiece(t *testing.T) {
+	const n = 200
+	for from, name := range []string{"laptop sends", "office sends"} {
+		var ds []time.Duration
+		calls, hit := 0, 0
+		for seed := int64(1); seed <= n; seed++ {
+			p := settled(t, seed, 20, 100)
+			lost := 0
+			p.lose = func(_ int, f *core.Frame, size int) bool {
+				if f.Type == core.TData && size > 5000 && lost < 2 {
+					lost++
+					return true
+				}
+				return false
+			}
+			start, first := p.l.Now(), len(p.log)
+			ds = append(ds, p.mail(from, 7500))
+			k, known := 0, time.Duration(-1)
+			for _, x := range p.log[first:] {
+				if known >= 0 && x.at > known && x.f.Type == core.THello {
+					k++
+				}
+				if known < 0 && x.f.Type == core.TData && !x.lost {
+					known = x.until + time.Second // the receiver has it from here on
+				}
+			}
+			calls += k
+			if k > 0 {
+				if hit++; hit == 1 {
+					t.Logf("%s, seed %d:\n%s", name, seed, p.dump(start))
+				}
+			}
+		}
+		t.Logf("%s: %s; %d calls in the middle of %d of %d messages", name, spread(ds), calls, hit, n)
+		if calls > 0 {
+			t.Errorf("%s: %d calls went out in the middle of a message", name, calls)
+		}
+	}
+}
+
+// TestLostList loses, besides the first piece, the receiver's list of what is
+// missing or the piece sent again for it. The list has no acknowledgement of
+// its own any more, so these are the cases that could leave both ends waiting.
+func TestLostList(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		big, lists int // how many of the full-size pieces, and of the lists, are lost
+		limit      time.Duration
+	}{
+		{"one piece lost", 1, 0, 40 * time.Second},
+		{"and the piece sent again", 2, 0, 45 * time.Second},
+		{"and the list", 1, 1, 45 * time.Second},
+		{"and the list twice", 1, 2, 50 * time.Second},
+	} {
+		for from := 0; from < 2; from++ {
+			var ds []time.Duration
+			for seed := int64(1); seed <= 100; seed++ {
+				p := settled(t, seed, 240, 1)
+				big, lists := 0, 0
+				p.lose = func(by int, f *core.Frame, size int) bool {
+					switch {
+					case f.Type == core.TData && size > 5000:
+						big++
+						return big <= c.big
+					case f.Type == core.TStatus && by != from && f.Payload[8] == 0:
+						lists++
+						return lists <= c.lists
+					}
+					return false
+				}
+				start, first := p.l.Now(), len(p.log)
+				ds = append(ds, p.mail(from, 7500))
+				acks, heard := 0, false
+				for _, x := range p.log[first:] {
+					heard = heard || x.f.Type == core.TStatus && x.from != from && !x.lost
+					if heard && x.f.Type == core.TAck && x.from == from {
+						acks++
+					}
+				}
+				if acks > 0 {
+					t.Errorf("%s: the sender acknowledged the list by itself\n%s", c.name, p.dump(start))
+				}
+			}
+			t.Logf("%s, %s sends: %s", c.name, [2]string{"laptop", "office"}[from], spread(ds))
+			if ds[len(ds)-1] > c.limit {
+				t.Errorf("%s: a message took %v", c.name, ds[len(ds)-1])
+			}
+		}
+	}
+}
+
+// TestMeetingTimes measures how long stations take to meet, and how soon a
+// first message gets through. The limits leave room above what 0.3.21 took,
+// so that a change that makes stations slow to meet is noticed.
+func TestMeetingTimes(t *testing.T) {
+	const n = 150
+	for _, c := range []struct {
+		name  string
+		again int // the station restarted after both have met; -1 for a first start of both
+	}{{"both switched on together", -1}, {"laptop restarted", 0}, {"office restarted", 1}, {"both restarted", 2}} {
+		for _, chars := range []int{0, 30, 7500} {
+			var ds []time.Duration
+			for seed := int64(1); seed <= n; seed++ {
+				p := newPair(t, seed, 27.5)
+				p.on(0)
+				p.on(1)
+				if c.again >= 0 {
+					p.run(5 * time.Minute)
+					if c.again != 1 {
+						p.on(0)
+					}
+					if c.again != 0 {
+						p.on(1)
+					}
+				}
+				var d time.Duration
+				if chars == 0 {
+					d = p.until(10*time.Minute, func() bool {
+						return (c.again == 1 || p.knows(0)) && (c.again == 0 || p.knows(1))
+					})
+				} else {
+					d = p.mail(0, chars)
+				}
+				ds = append(ds, d)
+			}
+			what := "they know each other"
+			if chars > 0 {
+				what = fmt.Sprintf("%d characters written at once, with receipt", chars)
+			}
+			t.Logf("%s; %s: %s", c.name, what, spread(ds))
+			mid, worst := ds[n/2], ds[n-1]
+			if chars == 0 && mid > 20*time.Second || mid > 50*time.Second || worst > 3*time.Minute {
+				t.Errorf("%s; %s: too slow", c.name, what)
+			}
+		}
+	}
+}
+
+// TestCutAgain makes every piece bigger than 3,500 bytes fail from the third
+// one on, so the sender must go several steps down and cut the message again
+// on the way. What had arrived by then must not be sent a second time.
+func TestCutAgain(t *testing.T) {
+	const chars = 30000
+	for from := 0; from < 2; from++ {
+		var ds []time.Duration
+		var got []int
+		for seed := int64(1); seed <= 60; seed++ {
+			p := settled(t, seed, 240, 1)
+			big := 0
+			p.lose = func(by int, f *core.Frame, size int) bool {
+				if f.Type == core.TData && size > 3500 {
+					big++
+					return big > 2
+				}
+				return false
+			}
+			first := len(p.log)
+			ds = append(ds, p.mail(from, chars))
+			sum := 0
+			for _, x := range p.log[first:] {
+				if x.f.Type == core.TData && !x.lost {
+					sum += x.size - core.HeaderSize - 10
+				}
+			}
+			got = append(got, sum)
+			if to := p.st[1-from]; len(to.List(core.Inbox)) != 1 || len(to.List(core.Inbox)[0].Mail.Body) != chars {
+				t.Fatal("the message did not arrive whole")
+			}
+		}
+		sort.Ints(got)
+		name := [2]string{"laptop", "office"}[from]
+		t.Logf("%s sends: %s; for %d characters, bytes of mail that arrived: median %d, 90%% %d, worst %d",
+			name, spread(ds), chars, got[30], got[54], got[59])
+		if got[30] > chars*115/100 {
+			t.Errorf("%s sends: much of the message arrived twice", name)
+		}
+	}
+}
+
+// TestSameCount: a message that is cut again into as many pieces as before,
+// as 30,000 characters are at steps 12 and 11. On the air on 31 December
+// 2026 0.3.22 put pieces of both cuts together and refused the message as
+// damaged. Every choice of pieces lost from the first cut is tried.
+func TestSameCount(t *testing.T) {
+	refused, same := 0, 0
+	for from := 0; from < 2; from++ {
+		for lost := 1; lost < 32; lost++ {
+			p := newPair(t, int64(lost), 34) // strong enough for step 12
+			p.on(0)
+			p.on(1)
+			p.until(5*time.Minute, func() bool { return p.knows(0) && p.knows(1) })
+			p.run(4 * time.Minute)
+			sizes := map[int]int{} // piece sizes seen, and into how many
+			first := 0
+			p.lose = func(by int, f *core.Frame, size int) bool {
+				if f.Type != core.TData || by != from {
+					return false
+				}
+				i, total := int(f.Payload[8]), int(f.Payload[9])
+				if i < total-1 {
+					sizes[len(f.Payload)] = total
+					if first == 0 {
+						first = len(f.Payload)
+					}
+				}
+				return len(sizes) < 2 && lost&(1<<i) != 0
+			}
+			p.mail(from, 30000)
+			if len(sizes) > 1 {
+				n := map[int]bool{}
+				for _, v := range sizes {
+					n[v] = true
+				}
+				if len(n) == 1 {
+					same++
+				}
+			}
+			for _, x := range p.log {
+				if x.f.Type == core.TStatus && x.f.Payload[8] == 4 {
+					refused++
+					break
+				}
+			}
+			if to := p.st[1-from]; len(to.List(core.Inbox)) != 1 || len(to.List(core.Inbox)[0].Mail.Body) != 30000 {
+				t.Errorf("sender %d, lost %05b: the message did not arrive whole", from, lost)
+			}
+		}
+	}
+	t.Logf("62 messages, %d cut again into as many pieces, %d refused as damaged", same, refused)
+	if refused > 0 || same == 0 {
+		t.Errorf("refused %d, cut again into as many pieces %d", refused, same)
+	}
+}

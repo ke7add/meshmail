@@ -151,7 +151,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 			if !e.loop.Do(func() {
 				e.node.Measure(to, 110, func(ok, said bool, snr float64) { ch <- result{ok, said, snr} })
 			}) {
-				finish(before, "Meshmail was stopped during the test. The level is as before.")
+				finish(before, "SkyHop73 was stopped during the test. The level is as before.")
 				return true
 			}
 			var r result
@@ -161,7 +161,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 			}
 			step.Sent++
 			if r.ok && !r.said {
-				finish(before, fmt.Sprintf("%s answered but did not say how well it heard. It needs Meshmail 0.3.4 or later. The level is as before.", to))
+				finish(before, fmt.Sprintf("%s answered but did not say how well it heard. It needs SkyHop73 0.3.4 or later. The level is as before.", to))
 				return true
 			}
 			if r.ok {
@@ -181,7 +181,7 @@ func (a *App) runTune(e *engine, to core.Addr) {
 		sort.Slice(a.tune.Steps, func(i, j int) bool { return a.tune.Steps[i].Level < a.tune.Steps[j].Level })
 		a.mu.Unlock()
 		if stopped {
-			finish(before, "Meshmail was restarted during the test. The level is as before.")
+			finish(before, "SkyHop73 was restarted during the test. The level is as before.")
 			return true
 		}
 		return false

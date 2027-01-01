@@ -166,6 +166,9 @@ func (n *Node) kickAll() {
 
 // stationHeard offers waiting mail to a station that has just shown up.
 func (n *Node) stationHeard(a Addr) {
+	if n.up(a) {
+		n.findDone(a, true) // no need to wait for the answer to a search
+	}
 	var due []*Item
 	for _, it := range n.Store.Items {
 		if it.Mail.To == a && it.pending() && n.xfers[it.Mail.ID] == nil && n.L.Now().Sub(it.lastTry) > 20*time.Second {
@@ -201,6 +204,9 @@ type xfer struct {
 	began    time.Time     // when it was last cut and started
 	runAir   time.Duration // time on the air of the run of pieces now going
 	yield    bool          // the run was ended to let others in
+	has      spans         // what has arrived, by the receiver's lists
+	hasAt    Addr          // and which station has it
+	ask      bool          // the next piece goes alone, to hear what has arrived
 	hi       int           // one more than the highest piece sent so far
 }
 
@@ -238,7 +244,7 @@ func (n *Node) start(it *Item) {
 	}
 	if n.Cfg.Role == Client && n.home == None && !n.up(it.Mail.To) && n.L.Now().Sub(n.started) < time.Minute {
 		// Just switched on. Finding a repeater starts this again at once.
-		n.step(it, "Waiting for a repeater to answer")
+		n.step(it, "Waiting for a cloud (repeater) to answer")
 		n.startIn(it, 15*time.Second)
 		return
 	}
@@ -310,6 +316,7 @@ func (x *xfer) begin() {
 	if len(b) <= ShortFrame-HeaderSize-dataHeader {
 		size = len(b)
 	}
+	again := x.hi > 0 // pieces of another cut have gone out
 	x.frags, x.todo, x.polls, x.started = nil, nil, 0, false
 	x.hi = 0
 	for len(b) > 0 {
@@ -325,6 +332,8 @@ func (x *xfer) begin() {
 	for i := range x.frags {
 		x.todo = append(x.todo, i)
 	}
+	x.skip()
+	x.sound(again)
 	if x.target == it.Mail.To {
 		x.n.step(it, "Sending to "+x.target.String())
 	} else {
@@ -364,6 +373,9 @@ func (x *xfer) next() {
 	} else {
 		x.runAir = 0
 	}
+	if x.ask {
+		more, x.ask, x.runAir = false, false, 0
+	}
 	follows := x.ran
 	x.ran = more
 	ok := x.n.routeRun(TData, target, b, more, follows, func(ok bool) {
@@ -382,6 +394,11 @@ func (x *xfer) next() {
 		}
 		if len(x.todo) > 0 && x.todo[0] == i {
 			x.todo = x.todo[1:]
+			if x.n.listComes {
+				x.yield = false
+				x.wait() // the answer says what to send next, and is read in a moment
+				return
+			}
 			if yield := x.yield; yield {
 				x.yield = false
 				if x.n.othersNear(target) {
@@ -601,6 +618,10 @@ func (n *Node) onStatus(f *Frame) {
 				x.todo = append(x.todo, i)
 			}
 		}
+		if x.hasAt != x.target {
+			x.has, x.hasAt = nil, x.target
+		}
+		x.arrived()
 		x.timer.Stop()
 		// Only a piece that was sent can have been lost: the list also
 		// names those still to come.
@@ -630,7 +651,11 @@ func (n *Node) onStatus(f *Frame) {
 			return
 		}
 		x.polls++
+		if n.listOnly {
+			x.ran = true // it answers the list, so it goes without taking a turn
+		}
 		x.next()
+		n.resent = !x.over
 	case stAccepted:
 		if nb := n.nb[x.target]; nb != nil {
 			for pi, lk := range nb.Links {
@@ -726,6 +751,13 @@ type rxMail struct {
 	parts [][]byte
 	at    time.Time
 	timer *Timer
+
+	// From pieces of an earlier cut: see recut.go.
+	buf    []byte
+	has    spans
+	fresh  bool // cut again, and the sender not told yet what that leaves missing
+	length int  // of the whole, once its last piece has been heard
+	bad    int  // times that all pieces were there and did not fit together
 }
 
 func (n *Node) onData(f *Frame) {
@@ -747,7 +779,13 @@ func (n *Node) onData(f *Frame) {
 	}
 	k := rxKey{f.Src, id}
 	m := n.rxs[k]
-	if m == nil || len(m.parts) != total {
+	if m != nil && m.cutAgain(i, total, r.b) {
+		m.recut(total)
+		if i == total-1 {
+			m.length = 0 // what it was reckoned from does not fit this piece
+		}
+	}
+	if m == nil {
 		if len(n.rxs) > 100 {
 			return
 		}
@@ -757,6 +795,7 @@ func (n *Node) onData(f *Frame) {
 	m.at = n.L.Now()
 	repeat := m.parts[i] != nil
 	m.parts[i] = r.b
+	m.refill()
 	m.timer.Stop()
 	var blob []byte
 	missing := false
@@ -769,7 +808,8 @@ func (n *Node) onData(f *Frame) {
 		for j := 0; j < i; j++ {
 			gap = gap || m.parts[j] == nil
 		}
-		if n.fold != nil && (gap || i == total-1) {
+		if n.fold != nil && (gap || i == total-1 || m.fresh) {
+			m.fresh = false
 			// A piece that wants an answer, from a neighbour, and something
 			// before it has not arrived: the list of what is missing goes
 			// now, in place of the acknowledgement. A sender of 0.3.22 ends
@@ -788,6 +828,12 @@ func (n *Node) onData(f *Frame) {
 			}
 		}
 		m.timer = n.after(d, func() { n.askWhenFree(k, m, 0) })
+		return
+	}
+	if total > 1 && m.bad < 2 && !fits(id, blob) {
+		m.mixed()
+		m.timer = n.after(25*time.Second, func() { n.askWhenFree(k, m, 0) })
+		n.askMissing(k, m)
 		return
 	}
 	delete(n.rxs, k)
