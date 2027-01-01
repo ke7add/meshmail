@@ -119,6 +119,8 @@ class LocalMap {
       this.bar.style.width = px(nice * mi); this.barText.textContent = nice + " mi";
     }
     this.bar.parentNode.hidden = !me;
+    // The scale moves to the other corner when a station stands where it is.
+    this.bar.parentNode.classList.toggle("other", Object.values(at).some(([x, y]) => x < 170 && y > H - 75 && x > -10 && y < H + 10));
     this.credit.hidden = !S.map.pieces.length;
     this.over.setAttribute("viewBox", `0 0 ${W} ${H}`); this.over.replaceChildren(...lines);
 
@@ -216,12 +218,13 @@ async function mapLoad(f) {
   } catch (e) { fail(e); }
   await refresh();
 }
+const mapLegend = () => h("div", { class: "legend" }, [["You", { me: true }], ["Heard directly", { hops: 1 }], ["Through a cloud", { hops: 2 }], ["Cloud: a repeater or iGate", { hops: 1, cloud: true }], ["Not heard for 2 hours", { hops: 1, ago: 7200 }]].map(([t, p]) => h("span", {}, mark(p, 20), t)));
 function buildDash() {
   D = { peer: null, chosen: false, filter: "all", busy: false };
   D.map = new LocalMap(choosePeer);
   D.stats = h("section", { class: "stats", "aria-label": "Status" });
   D.filters = h("div", { class: "row tight" });
-  D.legend = h("div", { class: "legend" }, [["You", { me: true }], ["Heard directly", { hops: 1 }], ["Through a cloud", { hops: 2 }], ["Cloud: a repeater or iGate", { hops: 1, cloud: true }], ["Not heard for 2 hours", { hops: 1, ago: 7200 }]].map(([t, p]) => h("span", {}, mark(p, 20), t)));
+  D.legend = mapLegend();
   D.area = h("div", { class: "stack tight", role: "status" });
   const at = (l, k) => h("input", { "aria-label": l, placeholder: l, spellcheck: "false", autocomplete: "off", inputmode: "text", maxlength: 12, "data-k": k }), lat = at("Latitude", "mlat"), lon = at("Longitude", "mlon");
   const file = h("input", { type: "file", accept: ".zip,.map", hidden: true, onchange: () => { mapLoad(file.files[0]); file.value = ""; } });
@@ -240,12 +243,12 @@ function buildDash() {
   D.count = h("p", { class: "note" }); D.err = h("p", { class: "err", role: "alert", hidden: true });
   D.send = h("button", { type: "submit", class: "b main" }, "Send");
   D.form = h("form", { class: "stack tight", onsubmit: e => { e.preventDefault(); dashSend(); } }, h("label", { class: "f" }, D.label, D.text), h("div", { class: "row between nowrap" }, D.count, D.send), D.err);
-  D.list = h("div", {});
+  D.list = h("div", { class: "people" });
   D.el = [h("h1", {}, "Dashboard"), D.stats,
     h("div", { class: "cols dash" },
       h("section", { class: "wide stack tight", "aria-label": "Local map" }, h("div", { class: "row tight" }, h("h2", {}, "Local map"), D.filters), D.map.el, D.legend, D.area, D.more),
       h("section", { class: "stack tight talk", "aria-label": "Short messages" }, h("h2", {}, "Short messages"), D.chips, D.who, D.thread, D.form)),
-    h("section", { class: "stack tight", "aria-label": "Stations" }, h("h2", {}, "Stations heard"), D.list)];
+    h("section", { class: "stack tight", "aria-label": "Stations" }, h("div", { class: "row between" }, h("h2", {}, "Stations in reach"), btn("More about them", () => go("stations"))), D.list)];
   count();
 }
 
@@ -259,7 +262,7 @@ function drawStats(ps) {
     ["stations", "In reach", ps.length + (ps.length === 1 ? " station" : " stations"), one + " heard directly, " + two + " through a cloud"],
     ["mail", "Mail", unread ? unread + " new" : "Nothing new", waiting ? waiting + " waiting to be delivered" : "Nothing waiting to go"],
     ["positions", "My position", a.share ? "Shared" : "Not shared", a.share ? real && c.txOff ? "Waiting for transmit to be on" : "Goes out every " + (a.minutes === 60 ? "hour" : a.minutes + " min") + (a.gps ? a.follow ? ", from the GPS, and more often while moving" : ", from the GPS" : "") : a.gps ? (S.aprs && S.aprs.gps && S.aprs.gps.ok ? "From the GPS, kept on this computer" : "No place from the GPS yet") : a.lat || a.lon ? "Kept on this computer" : "Not entered yet"],
-    ["positions", "iGate to aprs.fi", !a.gate ? "Off" : g.ok ? "Connected" : "Not connected", !a.gate ? "Nothing goes to the internet" : g.ok ? g.sent + (g.sent === 1 ? " report" : " reports") + " passed on" : g.status || ""]];
+    ["igate", "iGate to aprs.fi", !a.gate ? "Off" : g.ok ? "Connected" : "Not connected", !a.gate ? "Nothing goes to the internet" : g.ok ? g.sent + (g.sent === 1 ? " report" : " reports") + " passed on" : g.status || ""]];
   set(D.stats, tiles, () => tiles.map(([p, t, v, n]) => h("button", { type: "button", onclick: () => go(p) }, h("span", {}, t), h("strong", {}, v), h("span", {}, n))));
 }
 
@@ -340,10 +343,10 @@ show.dashboard = {
   }
 };
 
-// The map on the Positions screen shows only what stations share.
+// The map on the Stations screen, with everyone whose place is known.
 let posMap = null;
-function positionsMap(ps) {
+function positionsMap() {
   if (!posMap) posMap = new LocalMap(c => { if (c === S.settings.call) return; go("dashboard"); if (!D) buildDash(); choosePeer(c); });
-  posMap.update([...mePoint(), ...ps.filter(p => p.call !== S.settings.call).map(p => ({ ...p, cloud: cloudy(p.symbol) || S.me.neighbors.some(n => n.call === p.call && n.role !== "station") }))], null);
+  posMap.update([...mePoint(), ...around().filter(p => p.placed)], null);
   return posMap.el;
 }

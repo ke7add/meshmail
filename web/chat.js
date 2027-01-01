@@ -68,7 +68,7 @@ show.chat = {
       h("div", { class: "row between" }, h("h1", {}, "Chat"), v.in ? btn("Leave the chat", () => chatDo("leave")) : btn("Join the chat", () => chatDo("join").then(() => C.text.focus()), { main: true })),
       h("p", {}, "Type to everyone at once, like a net or a round table. Lines go out as soon as the channel is free, and clouds (repeaters) pass them on. Nothing is kept for someone who is not there: for that, write a message."),
       h("p", { class: "note" }, "Anyone listening can read this. Lines are signed with your callsign, never hidden." + (v.in ? "" : " You can read along without joining. Joining tells the others that you are here, and then your station says which lines it has got.")),
-      real && c.txOff ? h("p", { class: "box" }, "Transmit is off, so you can only read along. Switch it on under Radio and setup to take part.") : null]);
+      real && c.txOff ? h("p", { class: "box" }, "Transmit is off, so you can only read along. Switch it on in Setup, Radio to take part.") : null]);
     put(C.who, v.who.map(w => [w.call, Math.floor(w.ago / 60)]), () => [h("h2", {}, "Who is here"),
       v.who.length ? h("div", { class: "present" }, v.who.map(w => h("div", { class: "row between" }, h("span", {}, mono(w.call), " ", h("span", { class: "note" }, "heard " + ago(w.ago))), btn("Message", () => write(w.call))))) :
         h("p", { class: "note" }, "Nobody has been heard in the chat in the last half hour. Say hello: someone may be reading along.")]);
