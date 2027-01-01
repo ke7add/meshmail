@@ -27,10 +27,12 @@ type aprsSettings struct {
 	Minutes  int     `json:"minutes"`
 	Hops     int     `json:"hops"`
 	Gate     bool    `json:"gate"`
-	Login    string  `json:"login"`  // empty for the station's own callsign
-	Server   string  `json:"server"` // empty for the usual one
-	GPS      string  `json:"gps"`    // where the place comes from; empty for the one typed in
-	Follow   bool    `json:"follow"` // with a GPS: report more often while on the move
+	Messages bool    `json:"messages"` // the iGate passes messages too, both ways
+	Block    string  `json:"block"`    // callsigns on APRS to take no messages from
+	Login    string  `json:"login"`    // empty for the station's own callsign
+	Server   string  `json:"server"`   // empty for the usual one
+	GPS      string  `json:"gps"`      // where the place comes from; empty for the one typed in
+	Follow   bool    `json:"follow"`   // with a GPS: report more often while on the move
 }
 
 var aprsDefaults = aprsSettings{Symbol: "\\(", Minutes: int(core.PosEvery / time.Minute), Hops: core.PosHops, Follow: true}
@@ -44,6 +46,11 @@ func (s aprsSettings) login(call string) string {
 		return s.Login
 	}
 	return call
+}
+
+// blocked lists the callsigns in Block.
+func (s aprsSettings) blocked() []string {
+	return strings.FieldsFunc(strings.ToUpper(s.Block), func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' })
 }
 
 // check tidies the settings and says what is wrong with them.
@@ -73,6 +80,15 @@ func (s *aprsSettings) check(a *App, call string) error {
 		if _, err := core.ParseAddr(s.Login); err != nil {
 			return fmt.Errorf("Check the APRS-IS login: %w.", err)
 		}
+	}
+	for _, c := range s.blocked() {
+		if aprs.CheckCall(c) != nil {
+			return fmt.Errorf("Check the blocked callsigns: %.20q is not one.", c)
+		}
+	}
+	s.Block = strings.Join(s.blocked(), " ")
+	if len(s.Block) > 2000 {
+		return errors.New("That is too many blocked callsigns.")
 	}
 	if s.Gate {
 		if err := aprs.CheckCall(s.login(call)); err != nil {
@@ -207,17 +223,41 @@ func (a *App) startGate() {
 		e.gate = nil
 	}
 	s, pass := a.set.APRS, a.passcode()
-	if !s.Gate || a.set.Mode != "radio" || pass == "" {
-		return
-	}
 	server, err := aprs.CheckServer(s.Server)
 	login := s.login(a.set.Call)
-	if err != nil || aprs.CheckCall(login) != nil {
+	if !s.Gate || a.set.Mode != "radio" || pass == "" || err != nil || aprs.CheckCall(login) != nil {
+		e.loop.Do(func() { e.node.SetOutside(core.OutsideConfig{}) })
 		return
 	}
-	g := aprs.Start(aprs.Config{Server: server, Login: login, Pass: pass, Version: version})
+	c := aprs.Config{Server: server, Login: login, Pass: pass, Version: version}
+	if s.Messages {
+		n := e.node
+		c.OnInternet = func(call string) { e.loop.Post(func() { n.OnInternet(call) }) }
+		c.OnGate = func(call string) { e.loop.Post(func() { n.OtherGate(call) }) }
+		c.OnMessage = func(m aprs.Message) {
+			e.loop.Post(func() {
+				if m.Ack || m.Rej {
+					n.OutsideAck(m.From, m.To, m.No, m.Rej)
+				} else {
+					n.FromOutside(m.From, m.To, m.Text, m.No)
+				}
+			})
+		}
+	}
+	g := aprs.Start(c)
 	e.gate = g
 	e.loop.Do(func() {
+		out := core.OutsideConfig{}
+		if c.OnMessage != nil {
+			out = core.OutsideConfig{On: true, Block: s.blocked(), Serve: g.Serve,
+				Send: func(from core.Addr, to, text, no string) bool {
+					return g.Say(aprs.Message{From: from.String(), To: to, Text: text, No: no})
+				},
+				Ack: func(by core.Addr, to, no string) bool {
+					return g.Say(aprs.Message{From: by.String(), To: to, No: no, Ack: true})
+				}}
+		}
+		e.node.SetOutside(out)
 		e.node.OnPosition = func(from core.Addr, p core.Position) {
 			if !p.Private {
 				g.Offer(aprs.Report{Call: from.String(), Lat: p.Lat, Lon: p.Lon, Symbol: p.Symbol, Comment: p.Comment, Fix: p.Fix,
@@ -235,10 +275,11 @@ type aprsView struct {
 	Server    string              `json:"server"`   // the usual one
 	Gate      aprs.View           `json:"gate"`
 	GPS       gps.View            `json:"gps"`
+	Messages  core.OutsideView    `json:"messages"`
 }
 
 func (a *App) aprsView(e *engine) aprsView {
-	v := aprsView{Positions: e.node.Positions(), HaveCode: a.passcode() != "", Server: aprs.Server}
+	v := aprsView{Positions: e.node.Positions(), HaveCode: a.passcode() != "", Server: aprs.Server, Messages: e.node.Outside()}
 	if a.gps != nil {
 		v.GPS = a.gps.View()
 	}

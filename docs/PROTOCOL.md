@@ -47,6 +47,21 @@ a new frame type needs none if older stations can simply ignore it.
 
 Attached files are text blocks in an ordinary message and use no number.
 
+Messages to and from APRS are ordinary mail (kind 0) too, from 0.3.28. They use
+no number. Their first line says what they are, and older versions show it:
+
+| First line | From | Meaning |
+|---|---|---|
+| `@aprs KE7ADD-4` | a station, to an iGate | pass the rest on to KE7ADD-4 on APRS |
+| `@from aprs KE7ADD-4 01` | an iGate, to a station | KE7ADD-4 on APRS wrote the rest, and numbered it 01. The signature is the iGate's |
+| `@status aprs confirmed 0123456789abcdef` | an iGate, to a station | that message of yours was confirmed; or `failed`, with the reason in the rest |
+
+The message number (ID) of `@from` mail is made from what it says, so two iGates
+give it the same one and every version takes it once: the first 8 bytes of the
+SHA-256 of `from aprs`, the sender, the addressee, the sender's number up to a
+`}`, the text and the day (Unix time / 86400; without a number, / 300), with a
+line feed between them. The `aprs` may become the name of another network later.
+
 ## Inside other payloads
 
 | Where | Taken | Free |

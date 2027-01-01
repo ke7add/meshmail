@@ -465,7 +465,7 @@ func (a *App) Change(b []byte) error {
 			next.TxOff = true // going on a real radio always starts with transmit off
 			// So does everything that publishes a place, which may have been
 			// switched on only to try it.
-			next.APRS.Share, next.APRS.Gate = false, false
+			next.APRS.Share, next.APRS.Gate, next.APRS.Messages = false, false, false
 		}
 	}
 	// Only when it is being changed: nothing here may ever stand in the way
@@ -624,6 +624,25 @@ func (a *App) Send(to, subject, body string) (string, error) {
 	return id, err
 }
 
+// SendAPRS sends a message to somebody on APRS, through an iGate.
+func (a *App) SendAPRS(to, via, text string) (string, error) {
+	addr, err := core.ParseAddr(via)
+	if err != nil {
+		return "", fmt.Errorf("Check the callsign of the iGate: %w.", err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := ""
+	err = a.do(func(e *engine) error {
+		it, err := e.node.ComposeOutside(addr, to, text)
+		if err == nil {
+			id = it.Mail.ID.String()
+		}
+		return err
+	})
+	return id, err
+}
+
 func (a *App) Mail(action, id string) error {
 	var m core.MailID
 	if err := m.Parse(id); err != nil {
@@ -662,6 +681,16 @@ type mailView struct {
 	Read     bool        `json:"read"`
 	KeyState string      `json:"keyState"`
 	Steps    []core.Step `json:"steps"`
+	APRS     *aprsMail   `json:"aprs,omitempty"` // it is to or from somebody on APRS
+}
+
+// aprsMail is what the screens show of a message to or from APRS, in place of
+// its first line. What is from APRS is never to be shown as signed by them.
+type aprsMail struct {
+	From  bool   `json:"from"`
+	Call  string `json:"call"`
+	State string `json:"state"` // of one to APRS: waiting, confirmed or failed
+	Note  string `json:"note"`
 }
 
 type siteView struct {

@@ -53,6 +53,7 @@ type Item struct {
 	Receipted bool      `json:"receipted,omitempty"`
 	Withdrawn bool      `json:"withdrawn,omitempty"` // a bulletin its author has taken back
 	N         uint64    `json:"n,omitempty"`         // order of arrival here, whatever any clock says
+	Outside   *OutState `json:"outside,omitempty"`   // to or from APRS, see outside.go
 	retry     *Timer
 	lastTry   time.Time
 }
@@ -95,14 +96,26 @@ func (n *Node) Compose(to Addr, subject, body string) (*Item, error) {
 	return n.post(&Mail{Kind: KindMail, To: to, Subject: subject, Body: body})
 }
 
-func (n *Node) post(m *Mail) (*Item, error) {
-	if _, err := rand.Read(m.ID[:]); err != nil {
-		return nil, err
+// sign makes a message this station's own. It gets a number if it has none.
+func (n *Node) sign(m *Mail) error {
+	if m.ID == (MailID{}) {
+		if _, err := rand.Read(m.ID[:]); err != nil {
+			return err
+		}
 	}
 	m.From = n.Cfg.Call
 	m.Time = n.L.Stamp().Unix()
 	m.Sign(n.Store.Key())
-	it := &Item{Mail: m, Box: Sent, Status: Waiting, Since: n.L.Stamp(), Read: true}
+	return nil
+}
+
+func (n *Node) post(m *Mail) (*Item, error) { return n.postItem(m, nil) }
+
+func (n *Node) postItem(m *Mail, out *OutState) (*Item, error) {
+	if err := n.sign(m); err != nil {
+		return nil, err
+	}
+	it := &Item{Mail: m, Box: Sent, Status: Waiting, Since: n.L.Stamp(), Read: true, Outside: out}
 	n.step(it, "Signed and saved on this computer")
 	if err := n.Store.Save(it); err != nil {
 		return nil, errors.New("The message could not be saved, so it was not sent: " + err.Error())
@@ -313,6 +326,9 @@ const dataHeader = 8 + 2 // message number, piece, pieces
 
 func (x *xfer) begin() {
 	x.timer.Stop()
+	if x.barred() {
+		return
+	}
 	it := x.it
 	b := []byte{byte(len(it.Trail))}
 	for _, a := range it.Trail {
@@ -920,6 +936,7 @@ func (n *Node) delivered(it *Item, keyState string) {
 		return
 	}
 	n.Store.Save(it)
+	n.outsideDelivered(it)
 }
 
 // checkKey remembers the first key a callsign uses and notices a change.
@@ -1115,6 +1132,9 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 		n.logf("Holding mail for %s", m.To)
 		n.accept(from, id)
 		n.startIn(it, n.jitter(30000, 60000))
+		return
+	}
+	if n.outsideMail(from, m, trail) {
 		return
 	}
 	switch m.Kind {

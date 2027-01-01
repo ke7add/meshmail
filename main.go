@@ -263,9 +263,16 @@ func (a *App) routes() http.Handler {
 	})
 	// Room for the longest message even if JSON writes every character as six.
 	postUpTo(6*core.MaxBody+4096, "/api/send", func(b []byte) (any, error) {
-		var q struct{ To, Subject, Body string }
+		var q struct {
+			To, Subject, Body, Via string
+			APRS                   bool
+		}
 		if json.Unmarshal(b, &q) != nil {
 			return nil, errors.New("The message could not be read.")
+		}
+		if q.APRS {
+			id, err := a.SendAPRS(q.To, q.Via, q.Body)
+			return map[string]string{"id": id}, err
 		}
 		id, err := a.Send(q.To, q.Subject, q.Body)
 		return map[string]string{"id": id}, err

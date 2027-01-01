@@ -52,9 +52,19 @@ func mailViews(s *core.Store) map[string][]*mailView {
 			if it.Mail.Kind != core.KindMail && box != core.Held || len(l) >= 300 {
 				continue
 			}
-			m := it.Mail
-			l = append(l, &mailView{m.ID.String(), m.Kind, m.From, m.To, m.Time, m.Subject, m.Body,
-				it.Status, it.HeldAt, it.Read, it.KeyState, append([]core.Step(nil), it.Steps...)})
+			if it.OutNotice() || box == core.Sent && it.Outside != nil && it.Outside.From {
+				continue // the iGate's own doings, which its page lists
+			}
+			m, body := it.Mail, it.Mail.Body
+			var out *aprsMail
+			if o, ok := core.ParseOutside(body); ok && (o.What == "from" || o.What == "to" && it.Outside != nil) {
+				out, body = &aprsMail{From: o.What == "from", Call: o.Call}, o.Text
+				if !out.From {
+					out.State, out.Note = it.Outside.State, it.Outside.Note
+				}
+			}
+			l = append(l, &mailView{m.ID.String(), m.Kind, m.From, m.To, m.Time, m.Subject, body,
+				it.Status, it.HeldAt, it.Read, it.KeyState, append([]core.Step(nil), it.Steps...), out})
 		}
 		out[string(box)] = l
 	}

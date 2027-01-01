@@ -182,7 +182,7 @@ const set = (e, key, make) => { const k = JSON.stringify(key); if (e.dataset.key
 function talks() {
   const by = {};
   for (const [box, out] of [["inbox", false], ["sent", true]]) for (const m of S.mail[box]) {
-    const c = out ? m.to : m.from, t = by[c] || (by[c] = { call: c, list: [], fresh: 0 });
+    const c = out ? toWho(m) : fromWho(m), t = by[c] || (by[c] = { call: c, list: [], fresh: 0 });
     t.list.push({ m, out }); if (!out && !m.read) t.fresh++;
   }
   for (const t of Object.values(by)) { t.list.sort((a, b) => a.m.time - b.m.time); t.last = t.list[t.list.length - 1].m.time; }
@@ -200,12 +200,16 @@ function dashSend() {
   const to = D.peer, body = D.text.value.trim();
   if (!to || !body || D.busy) return;
   D.busy = true; D.err.hidden = true; count();
-  call("/api/send", { to, subject: "", body }).then(() => { if (D.text.value.trim() === body) D.text.value = ""; D.chosen = true; seen(talks()[to]); }, x => { D.err.textContent = x.message; D.err.hidden = false; })
+  const on = onAPRS(to);
+  call("/api/send", on ? { aprs: true, to: on, via: aprsVia(), body: plain(body) } : { to, subject: "", body }).then(() => { if (D.text.value.trim() === body) D.text.value = ""; D.chosen = true; seen(talks()[to]); }, x => { D.err.textContent = x.message; D.err.hidden = false; })
     .then(() => { D.busy = false; count(); return refresh(); });
 }
+// A conversation with someone on APRS is kept apart from one with the SkyHop73
+// station of the same callsign.
+const onAPRS = c => c && c.endsWith(" on APRS") ? c.slice(0, -8) : "";
 function count() {
-  const n = new TextEncoder().encode(D.text.value.trim()).length, over = n > SHORT;
-  D.count.textContent = over ? `${n} of ${SHORT}: too long for a short message. The Mailbox takes long ones.` : `${n} of ${SHORT} characters. Anyone listening can read it.`;
+  const on = onAPRS(D.peer), most = on ? 67 : SHORT, n = new TextEncoder().encode(on ? plain(D.text.value) : D.text.value.trim()).length, over = n > most;
+  D.count.textContent = on ? `${n} of 67 characters. This goes on the internet, where anyone can read it.` : over ? `${n} of ${SHORT}: too long for a short message. The Mailbox takes long ones.` : `${n} of ${SHORT} characters. Anyone listening can read it.`;
   D.count.className = over ? "note err" : "note";
   D.send.disabled = !D.peer || !n || over || D.busy;
 }
@@ -267,7 +271,7 @@ function drawStats(ps) {
     ["stations", "In reach", ps.length + (ps.length === 1 ? " station" : " stations"), one + " heard directly, " + two + " through a cloud"],
     ["mail", "Mail", unread ? unread + " new" : "Nothing new", waiting ? waiting + " waiting to be delivered" : "Nothing waiting to go"],
     ["positions", "My position", a.share ? "Shared" : "Not shared", a.share ? real && c.txOff ? "Waiting for transmit to be on" : "Goes out every " + (a.minutes === 60 ? "hour" : a.minutes + " min") + (a.gps ? a.follow ? ", from the GPS, and more often while moving" : ", from the GPS" : "") : a.gps ? (S.aprs && S.aprs.gps && S.aprs.gps.ok ? "From the GPS, kept on this computer" : "No place from the GPS yet") : a.lat || a.lon ? "Kept on this computer" : "Not entered yet"],
-    ["igate", "iGate to aprs.fi", !a.gate ? "Off" : g.ok ? "Connected" : "Not connected", !a.gate ? "Nothing goes to the internet" : g.ok ? g.sent + (g.sent === 1 ? " report" : " reports") + " passed on" : g.status || ""]];
+    ["igate", "iGate to APRS", !a.gate ? "Off" : g.ok ? "Connected" : "Not connected", !a.gate ? "Nothing goes to the internet" : g.ok ? g.sent + (g.sent === 1 ? " report" : " reports") + " passed on" : g.status || ""]];
   set(D.stats, tiles, () => tiles.map(([p, t, v, n]) => h("button", { type: "button", onclick: () => go(p) }, h("span", {}, t), h("strong", {}, v), h("span", {}, n))));
 }
 
@@ -296,13 +300,13 @@ function drawTalk(ps) {
   if (c && !chips.some(x => x[0] === c)) chips.push([c, 0]);
   set(D.chips, [chips, c], () => chips.map(([n, f]) => h("button", { type: "button", class: "b mono", "aria-pressed": String(n === c), onclick: () => choosePeer(n) }, n + (f ? " " + f + " new" : ""))));
   const me = S.map.here ? S.map : null;
-  const who = !c ? null : [c, p ? [p.comment, p.secret ? "(position for the mesh only)" : ""].filter(Boolean).join(" ") : "", p ? [p.placed && me ? far(me, p) + " of you" : "", "last heard " + ago(p.ago)].filter(Boolean).join(", ") : "Not heard lately. Clouds will look for it.",
+  const who = !c ? null : [c, p ? [p.comment, p.secret ? "(position for the mesh only)" : ""].filter(Boolean).join(" ") : "", p ? [p.placed && me ? far(me, p) + " of you" : "", "last heard " + ago(p.ago)].filter(Boolean).join(", ") : onAPRS(c) ? "Through the iGate " + (aprsVia() || "of your choice") + ". Messages from APRS are not verified." : "Not heard lately. Clouds will look for it.",
     !p ? "" : p.down ? "Not answering now" : p.hops > 1 ? "Reached through " + p.via : "Direct: you hear it at " + Math.round(p.db) + " dB" + (p.their != null ? ", it hears you at " + Math.round(p.their) + " dB" : "")];
   if (p && p.hops === 1 && p.db == null) who[3] = "Heard directly";
   set(D.who, who, () => who ? [h("div", {}, h("span", { class: "mono" }, who[0]), " " + who[1]), h("div", {}, who[2]), who[3] ? h("div", {}, who[3]) : null] : "Choose a station on the map or in the list to write to it.");
   const list = (t ? t.list : []).slice(-20).map(({ m, out }) => {
     const x = parts(m.body), long = x.text.length > 240 || x.files.length > 0;
-    return [m.id, out, m.subject, x.text.trim().slice(0, 240) + (x.text.trim().length > 240 ? "…" : ""), long, out ? status(m, "sent") : when(m.time) + (m.read ? "" : ", new") + (m.keyState === "changed" ? ". Warning: signed with a different key than before" : ""), out ? when(m.time) : ""];
+    return [m.id, out, m.aprs ? "" : m.subject, x.text.trim().slice(0, 240) + (x.text.trim().length > 240 ? "…" : ""), long, out ? status(m, "sent") : when(m.time) + (m.read ? "" : ", new") + (m.aprs ? ", not verified" : "") + (m.keyState === "changed" ? ". Warning: signed with a different key than before" : ""), out ? when(m.time) : ""];
   });
   const key = JSON.stringify(list);
   if (D.shown !== key || D.for !== c) {
