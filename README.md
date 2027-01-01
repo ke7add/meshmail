@@ -170,6 +170,8 @@ From 0.3.25:
   change of a radio setting.
 - When both stations send at the same moment, the pieces lost no longer lower
   the speed of the next messages.
+- Two stations sending long messages to a third at the same time take turns
+  without running into each other, and both get through sooner.
 - A station can have several radios at once, and one of them can be on HF: see
   "Several radios" and "HF" below.
 - A radio can be keyed by command over its USB cable, so an FTDX3000 or an

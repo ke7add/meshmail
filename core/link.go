@@ -449,7 +449,7 @@ func (p *port) kick() {
 		// do not all hear each other may reckon that order differently, so
 		// every second wait is drawn instead.
 		if p.lost%2 == 1 {
-			gap = p.n.jitter(50, 300) + time.Duration(p.n.turn())*1500*time.Millisecond
+			gap = p.n.jitter(50, 300) + time.Duration(p.turn())*1500*time.Millisecond
 		} else {
 			gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
 		}
@@ -478,16 +478,13 @@ func (p *port) kick() {
 	p.tryTm = p.n.after(gap, p.attempt)
 }
 
-// turn is this station's place in the order of callsigns among those heard in
-// the last quarter of an hour, counted from 0 and 3 at most.
-func (n *Node) turn() int {
-	k, now := 0, n.L.Now()
-	for a, nb := range n.nb {
-		for _, lk := range nb.Links {
-			if lk != nil && now.Sub(lk.Heard) < 15*time.Minute && bytes.Compare(a[:], n.Cfg.Call[:]) < 0 {
-				k++
-				break
-			}
+// turn is this station's place in the order of callsigns among those heard on
+// this radio in the last quarter of an hour, counted from 0 and 3 at most.
+func (p *port) turn() int {
+	k, now := 0, p.n.L.Now()
+	for a, nb := range p.n.nb {
+		if lk := nb.Links[p.i]; lk != nil && now.Sub(lk.Heard) < 15*time.Minute && bytes.Compare(a[:], p.n.Cfg.Call[:]) < 0 {
+			k++
 		}
 	}
 	return min(k, 3)
