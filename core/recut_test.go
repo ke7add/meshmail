@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMixedPieces: pieces of two cuts that have equally many arrive in every
@@ -112,5 +113,24 @@ func TestLateReceipt(t *testing.T) {
 	status(other, stAccepted, sign(other))
 	if len(it.Steps) != n {
 		t.Error("a second receipt was taken")
+	}
+}
+
+// TestUnreachBeforePieces: word that a station cannot be reached comes while
+// the message is still asking for the way. It has no pieces yet, and the whole
+// program stopped when it went to send the last of them again.
+func TestUnreachBeforePieces(t *testing.T) {
+	a := signNode(t, "QK1AAA")
+	to := MustAddr("QK2BBB")
+	it, err := a.Compose(to, "x", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &xfer{n: a, it: it, target: to}
+	a.xfers[it.Mail.ID] = x
+	a.onUnreach(&Frame{Type: TUnreach, Src: MustAddr("QA1RPT"), Payload: append(append([]byte{whyNoRoute}, to[:]...), None[:]...)})
+	a.L.RunUntil(a.L.Now().Add(40 * time.Second))
+	if x.over {
+		t.Error("the message was given up")
 	}
 }

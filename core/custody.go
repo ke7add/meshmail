@@ -667,8 +667,8 @@ func (n *Node) onUnreach(f *Frame) {
 	delete(n.learn, dst)
 	n.boardUnreach(dst)
 	for _, x := range n.sortedXfers() {
-		if x.target != dst || x.over {
-			continue
+		if x.target != dst || x.over || len(x.frags) == 0 {
+			continue // or it is still asking for the way or the speed, and has sent nothing
 		}
 		// When the notice is from our own mailbox there is nothing to wait
 		// for: the mail goes there next, and the mailbox keeps trying.
