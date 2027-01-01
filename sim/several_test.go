@@ -28,8 +28,9 @@ func (f *far) Send(b []byte, wide bool, done func()) {
 	if f.on != nil {
 		f.on(true)
 	}
-	f.Radio.Send(b, wide, func() {
-		f.l.After(2*core.Airtime(len(b), wide), func() {
+	// What is heard is heard at the end, as on a real radio.
+	f.l.After(2*core.Airtime(len(b), wide), func() {
+		f.Radio.Send(b, wide, func() {
 			if f.on != nil {
 				f.on(false)
 			}
@@ -74,7 +75,7 @@ func (b *bench) two(call string, role core.Role, x float64, turns bool) *pair {
 	}
 	b.st[call] = st
 	p.n = core.NewNode(b.l, core.Config{Call: core.MustAddr(call), Role: role, Mailbox: role != core.Client, Wide: true, HopLimit: 8}, st,
-		[]core.Port{{Name: "V", Modem: p.v, Turns: turns}, {Name: "H", Modem: p.h, Turns: turns}}, 7)
+		[]core.Port{{Name: "V", Modem: p.v, Turns: turns}, {Name: "H", Modem: p.h, Turns: turns}}, b.seed*977+7)
 	b.n[call] = p.n
 	p.n.Start()
 	return p
