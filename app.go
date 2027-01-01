@@ -524,6 +524,7 @@ func (a *App) Change(b []byte) error {
 				// Places stay known over a change of setup, but not those
 				// of made-up stations once on a real radio.
 				os.Remove(filepath.Join(a.dir, "stations", call.String(), "positions.json"))
+				os.Remove(filepath.Join(a.dir, "stations", call.String(), "routes.json")) // nor made-up clouds
 			}
 		}
 		if err := a.start(); err != nil {

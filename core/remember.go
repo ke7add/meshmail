@@ -82,6 +82,7 @@ func (n *Node) remember() {
 	}
 	n.Store.write("neighbors.json", &out)
 	n.keepPositions()
+	n.keepRoutes()
 }
 
 func (n *Node) recall() {

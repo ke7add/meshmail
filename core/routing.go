@@ -12,14 +12,33 @@ import (
 const unreachable = 0xffff
 const updateEvery = 15 * time.Minute
 
+// How long an advertised route is believed without being heard again.
+const (
+	advertLife   = time.Hour
+	advertLifeHF = 150 * time.Minute // tables are rare there; see tables.go
+	// What has been promised about a route counts for longer than any other
+	// cloud can go on using it. Forgotten sooner, a cloud could take its own
+	// old route back from a neighbour, and mail would go in circles.
+	promiseLife = 12 * time.Hour
+)
+
 type advert struct {
 	seq    uint32
 	metric uint16 // expected airtime in 10 ms units
+	at     time.Time
+	hf     bool // it came over HF
 }
 
 func (a advert) better(b advert) bool {
 	d := int32(a.seq - b.seq)
 	return d > 0 || d == 0 && a.metric < b.metric
+}
+
+func (a advert) stale(now time.Time) bool {
+	if a.hf {
+		return now.Sub(a.at) > advertLifeHF
+	}
+	return now.Sub(a.at) > advertLife
 }
 
 type Route struct {
@@ -28,8 +47,19 @@ type Route struct {
 	Seq    uint32
 	Metric uint16
 	At     time.Time
+	rival  Addr      // a next cloud that has been somewhat cheaper
+	since  time.Time // since then
 }
 
+// linkCost is the expected time on the air for a hop, in 10 ms units: a
+// short frame sent the sturdy way on the VHF high band is the measure.
+//
+// The order of bands comes first (see bands.go). A hop on a lower group costs
+// twice as much, so that where the number of hops is the same the higher band
+// mostly wins, and several hops on VHF or UHF win over one on HF. Within a
+// group it counts how fast the link carries a piece of mail that is passed on,
+// which is never less than half as long as the sturdy way here, and how often
+// it takes more than one try.
 func (n *Node) linkCost(a Addr) uint16 {
 	nb := n.nb[a]
 	if nb == nil {
@@ -39,19 +69,36 @@ func (n *Node) linkCost(a Addr) uint16 {
 	if lk == nil {
 		return unreachable
 	}
-	c := Airtime(ShortFrame, false).Seconds() * 100
-	// The order of bands: see bands.go. Where the number of hops is the same
-	// the higher band wins, and a few hops on VHF or UHF win over one on HF.
+	c := Airtime(ShortFrame, false).Seconds() * 100 * n.pace(p, lk, nb)
 	switch p.group() {
 	case BandUHF:
-		c *= 0.7
+		c *= 0.5
 	case BandLow:
-		c *= 1.5
+		c *= 2
 	case BandHF:
 		return uint16(c * 12 / max(lk.Quality, 0.3))
 	}
-	c /= max(lk.Quality, 0.1)
-	return uint16(c)
+	return uint16(c / max(lk.Quality, 0.1))
+}
+
+// pace is how long a piece of mail for others takes on a link, as a share of
+// the sturdy way: from 0.5 to 1. Such pieces are small, so the fastest steps,
+// which are for long runs to a neighbour, do not come into it. The far
+// station's last reports are used however old they are: clouds that have
+// nothing to send each other get no new ones, and a route that changed with
+// every silence would be worse than one chosen on an old reading.
+func (n *Node) pace(p *port, lk *Link, nb *Neighbor) float64 {
+	size, quick := n.long(), false
+	if r, ok := p.m.(Rated); ok {
+		quick = n.Cfg.Wide && lk.theirAvg > 0 && r.Rate(lk.theirAvg)+lk.boost >= r.FastStep()
+	} else {
+		quick = n.Cfg.Wide && p.m.CanWide() && nb.Caps&capWide != 0 && lk.SNR > 18
+	}
+	if !quick {
+		return 1
+	}
+	ack := p.air(HeaderSize+4, false).Seconds()
+	return max(0.5, min(1, (p.air(size, true).Seconds()+ack)/(p.air(size, false).Seconds()+ack)))
 }
 
 func (n *Node) routeTick() {
@@ -59,18 +106,21 @@ func (n *Node) routeTick() {
 	now := n.L.Now()
 	for d, m := range n.adv {
 		for v := range m {
-			if nb := n.nb[v]; nb == nil {
+			if nb := n.nb[v]; nb == nil || m[v].stale(now) {
 				delete(m, v)
 			}
 		}
 		if len(m) == 0 {
 			delete(n.adv, d)
+		}
+	}
+	for d, a := range n.fd {
+		if n.adv[d] == nil && now.Sub(a.at) > promiseLife {
 			delete(n.fd, d)
 		}
 	}
 	for d, r := range n.routes {
-		if now.Sub(r.At) > time.Hour {
-			delete(n.adv[d], r.Via)
+		if r.Metric != unreachable {
 			n.pick(d)
 		}
 	}
@@ -103,40 +153,6 @@ func (n *Node) routesChangedSoon() {
 	})
 }
 
-func (n *Node) sendRoutes() {
-	if n.Store.State.RouteSeq == 0 {
-		n.bumpSeq()
-	}
-	n.lastRoute = n.L.Now()
-	type rec struct {
-		d Addr
-		a advert
-	}
-	recs := []rec{{n.Cfg.Call, advert{n.Store.State.RouteSeq, 0}}}
-	for d, r := range n.routes {
-		recs = append(recs, rec{d, advert{r.Seq, r.Metric}})
-		if r.Metric != unreachable {
-			a := advert{r.Seq, r.Metric}
-			if old, ok := n.fd[d]; !ok || a.better(old) {
-				n.fd[d] = a
-			}
-		}
-	}
-	sort.Slice(recs, func(i, j int) bool { return string(recs[i].d[:]) < string(recs[j].d[:]) })
-	const per = (ShortFrame - HeaderSize - sigWithKey) / 13
-	for len(recs) > 0 {
-		k := min(per, len(recs))
-		var b []byte
-		for _, r := range recs[:k] {
-			b = append(b, r.d[:]...)
-			b = binary.BigEndian.AppendUint32(b, r.a.seq)
-			b = binary.BigEndian.AppendUint16(b, r.a.metric)
-		}
-		recs = recs[k:]
-		n.broadcast(TRoute, 1, b)
-	}
-}
-
 func (n *Node) broadcast(t Type, hops byte, b []byte) {
 	f := &Frame{Type: t, Hops: hops, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b}
 	n.seal(f)
@@ -150,14 +166,14 @@ func (n *Node) flood(f *Frame) {
 	}
 }
 
-func (n *Node) onRoutes(f *Frame) {
+func (n *Node) onRoutes(p *port, f *Frame) {
 	if n.Cfg.Role != Backbone || !n.up(f.Prev) {
 		return
 	}
 	r := reader{b: f.Payload}
 	for len(r.b) > 0 {
 		d := r.addr()
-		a := advert{r.u32(), r.u16()}
+		a := advert{seq: r.u32(), metric: r.u16(), at: n.L.Now(), hf: p.longRange()}
 		if r.bad {
 			return
 		}
@@ -179,6 +195,14 @@ func (n *Node) onRoutes(f *Frame) {
 			n.adv[d][f.Prev] = a
 		}
 		n.pick(d)
+		if was, ok := n.wanted[d]; ok {
+			if r := n.routes[d]; r != nil && r.Metric != unreachable && int32(r.Seq-was) > 0 {
+				// A neighbour asked for this, and would otherwise wait for
+				// the next table.
+				delete(n.wanted, d)
+				n.routesChangedSoon()
+			}
+		}
 	}
 }
 
@@ -189,7 +213,7 @@ func (n *Node) pick(d Addr) {
 	blocked := false
 	for via, a := range n.adv[d] {
 		c := uint32(n.linkCost(via)) + uint32(a.metric)
-		if c >= unreachable {
+		if c >= unreachable || a.stale(n.L.Now()) {
 			continue
 		}
 		if fd, ok := n.fd[d]; ok && !a.better(fd) {
@@ -215,9 +239,20 @@ func (n *Node) pick(d Addr) {
 			n.askSeq(d)
 		}
 	default:
-		// Stay with the present route unless the new one is clearly cheaper.
-		if keep != nil && best.Via != keep.Via && float64(best.Metric) > 0.75*float64(keep.Metric) {
-			best = keep
+		// Stay with the present route unless the new one is clearly cheaper,
+		// or has been somewhat cheaper for a good while. Costs go up and down
+		// with every lost frame, but a quicker link stays quicker.
+		if keep != nil && best.Via != keep.Via {
+			keep.rival, keep.since = old.rival, old.since
+			share := float64(best.Metric) / float64(keep.Metric)
+			if share > 0.9 {
+				keep.rival = None
+			} else if keep.rival != best.Via {
+				keep.rival, keep.since = best.Via, n.L.Now()
+			}
+			if share > 0.75 && (keep.rival == None || n.L.Now().Sub(keep.since) < 10*time.Minute) {
+				best = keep
+			}
 		}
 		n.routes[d] = best
 		if old == nil || old.Metric == unreachable || old.Via != best.Via {
@@ -241,18 +276,33 @@ func (n *Node) askSeq(d Addr) {
 		return
 	}
 	n.lastDir[askKey(d)] = n.L.Now()
-	n.after(n.jitter(500, 3000), func() { n.broadcast(TSeqReq, byte(n.Cfg.HopLimit), d[:]) })
+	n.after(n.jitter(500, 3000), func() {
+		f := &Frame{Type: TSeqReq, Hops: byte(n.Cfg.HopLimit), Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append([]byte(nil), d[:]...)}
+		n.seal(f)
+		n.floodRoutes(f, d)
+	})
 }
 
 // askKey keeps request times apart from directory times in the same map.
 func askKey(d Addr) Addr { d[6] |= 0x80; return d }
 
-func (n *Node) onSeqReq(f *Frame) {
+func (n *Node) onSeqReq(p *port, f *Frame) {
 	if n.Cfg.Role != Backbone || len(f.Payload) != 7 {
 		return
 	}
 	var d Addr
 	copy(d[:], f.Payload)
+	if p.longRange() {
+		if p.want == nil {
+			p.want = map[Addr]bool{}
+		}
+		p.want[d] = true
+	}
+	if r := n.routes[d]; r != nil {
+		n.wanted[d] = r.Seq
+	} else if d != n.Cfg.Call {
+		n.wanted[d] = 0
+	}
 	if d == n.Cfg.Call {
 		if n.L.Now().Sub(n.lastRoute) > 3*time.Second {
 			n.bumpSeq()
@@ -263,7 +313,7 @@ func (n *Node) onSeqReq(f *Frame) {
 	if f.Hops > 1 {
 		g := *f
 		g.Hops--
-		n.after(n.jitter(200, 1500), func() { n.flood(&g) })
+		n.after(n.jitter(200, 1500), func() { n.floodRoutes(&g, d) })
 	}
 }
 
@@ -314,6 +364,7 @@ type pendDir struct {
 	who   map[Addr]bool
 	fails int
 	waits int // times put off for passing mail
+	last  time.Time
 	timer *Timer
 }
 
@@ -334,7 +385,12 @@ func (n *Node) queueDir(to Addr, who ...Addr) {
 		}
 	}
 	if q.timer == nil {
-		q.timer = n.after(n.jitter(3000, 9000)+time.Duration(q.fails)*30*time.Second, func() { n.flushDir(to, q) })
+		wait := n.jitter(3000, 9000) + time.Duration(q.fails)*30*time.Second
+		if p, _ := n.bestLinkTo(to); p != nil && p.longRange() && !q.last.IsZero() {
+			// On HF news of stations is collected for a while.
+			wait = max(wait, q.last.Add(dirEveryHF).Sub(n.L.Now()))
+		}
+		q.timer = n.after(wait, func() { n.flushDir(to, q) })
 	}
 }
 
@@ -348,7 +404,7 @@ func (n *Node) flushDir(to Addr, q *pendDir) {
 			return
 		}
 	}
-	q.waits = 0
+	q.waits, q.last = 0, n.L.Now()
 	var which []Addr
 	for a := range q.who {
 		if _, ok := n.dir[a]; ok {
@@ -399,7 +455,7 @@ func (n *Node) dirHash() uint32 {
 // share passes records on to every other backbone repeater in reach.
 func (n *Node) share(except Addr, who ...Addr) {
 	for _, nb := range n.sortedNeighbors() {
-		if nb.Role == Backbone && nb.Addr != except && n.up(nb.Addr) {
+		if nb.Role == Backbone && nb.Addr != except && n.up(nb.Addr) && !n.spareHF(nb.Addr) {
 			n.queueDir(nb.Addr, who...)
 		}
 	}

@@ -91,7 +91,17 @@ type port struct {
 	runTill  time.Time // pieces of a run are still leaving until then
 	upAt     time.Time // when it was last reported ready, see PortUp
 	askedAt  time.Time // when it last called everyone
-	asks     int       // and how many of those calls asked for an answer
+	cloudAt  time.Time // when another backbone cloud was last heard here
+	// For a cloud's tables on HF; see tables.go.
+	told     map[Addr]advert    // routes as last told there
+	want     map[Addr]bool      // routes asked for from there
+	repeat   map[Addr]bool      // told once, and now to be said once more
+	askedHF  map[Addr]time.Time // when a route was last asked for there
+	askLater map[Addr]bool      // questions put off until they are allowed again
+	fullAt   time.Time          // when the whole table last went out
+	newsAt   time.Time          // and when any part of it did
+	newsTm   *Timer
+	asks     int // and how many of those calls asked for an answer
 }
 
 // Upper is an extra a real modem offers: whether it is running.

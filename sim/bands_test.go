@@ -42,11 +42,10 @@ func (r *rig) Send(b []byte, wide bool, done func()) {
 		r.l.After(r.Airtime(len(b), wide), done)
 		return
 	}
-	if !r.hf {
-		r.Radio.Send(b, wide, done)
-		return
+	if r.hf {
+		r.Slow = 3
 	}
-	r.l.After(2*core.Airtime(len(b), wide), func() { r.Radio.Send(b, wide, done) })
+	r.Radio.Send(b, wide, done)
 }
 func (r *rig) SetReceiver(f func(core.Rx)) {
 	r.Radio.SetReceiver(func(rx core.Rx) {
@@ -76,7 +75,7 @@ func (b *bench) multi(call string, role core.Role, ons ...on) (*core.Node, map[s
 		rs[o.band] = r
 		ps = append(ps, core.Port{Name: o.band, Modem: r, Band: groups[o.band]})
 	}
-	n := core.NewNode(b.l, core.Config{Call: core.MustAddr(call), Role: role, Mailbox: role != core.Client, Wide: true, HopLimit: 8}, st, ps, b.seed*977+7)
+	n := core.NewNode(b.l, core.Config{Call: core.MustAddr(call), Role: role, Mailbox: role != core.Client, Wide: true, HopLimit: 8}, st, ps, b.seed*977+int64(len(b.st))*7)
 	b.n[call] = n
 	n.Start()
 	return n, rs
@@ -177,7 +176,7 @@ func TestCloudBeforeHF(t *testing.T) {
 		b.multi("QK9CLD", core.Area, on{"V", Site{}})
 		_, x := b.multi("QK1AAA", core.Client, on{"H", Site{}}, on{"V", Site{X: -5}})
 		_, y := b.multi("QK2BBB", core.Client, on{"H", Site{X: 2}}, on{"V", Site{X: 5}})
-		b.run(25 * time.Minute) // two calls: each then knows the other's cloud
+		b.run(40 * time.Minute) // a few calls: each then knows the other's cloud
 		used, took, ok, it := b.mail("QK1AAA", "QK2BBB", x, 10*time.Minute)
 		if !ok || !slices.Equal(used, []string{"V"}) || y["H"].sent[core.TStatus] > 0 {
 			t.Errorf("seed %d: used %v, delivered %v after %v: %s", seed, used, ok, took, steps(it))

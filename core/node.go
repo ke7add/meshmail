@@ -190,6 +190,7 @@ type Node struct {
 	fd       map[Addr]advert
 	learn    map[Addr]learned
 	finds    map[Addr]*find
+	wanted   map[Addr]uint32    // clouds a neighbour asked for a fresh route to, and the number it had then
 	straight map[Addr]time.Time // stations HF is used for until then, because the way around it failed
 	lastDir  map[Addr]time.Time
 	xfers    map[MailID]*xfer
@@ -251,7 +252,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 	n := &Node{L: l, Cfg: cfg, Store: st, rng: rand.New(rand.NewSource(seed)),
 		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{}, answered: map[Addr]time.Time{},
 		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
-		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{}, straight: map[Addr]time.Time{},
+		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{}, straight: map[Addr]time.Time{}, wanted: map[Addr]uint32{},
 		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}}
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
@@ -273,6 +274,7 @@ func (n *Node) Start() {
 	n.started = n.L.Now()
 	n.recall()
 	n.recallPositions()
+	n.recallRoutes()
 	// A station that remembers its neighbours has no need to ask them all to
 	// call back: those answers used to land on top of the first message sent
 	// after a restart.
@@ -697,11 +699,21 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		}
 	}
 	if n.Cfg.Role == Backbone && role == Backbone {
-		if fresh || wasDown {
+		p.cloudAt = now
+		asks := caps&capAsk != 0
+		if p.longRange() && (fresh || wasDown || asks && now.Sub(p.fullAt) > 10*time.Minute) {
+			p.fullAt = time.Time{} // it may know nothing yet, so it gets the whole table
+		}
+		if fresh || wasDown || asks && now.Sub(n.lastRoute) > 2*time.Minute {
 			n.routesChangedSoon()
 		}
-		settled := now.Sub(n.dirAt) > 2*time.Minute && now.Sub(n.lastDir[f.Prev]) > 5*time.Minute
-		if hash != n.dirHash() && (fresh || caps&capAsk != 0 || settled) {
+		least, every := time.Duration(0), 5*time.Minute
+		if q, _ := n.bestLink(nb); q != nil && q.longRange() {
+			least, every = 10*time.Minute, tableEveryHF
+		}
+		last := now.Sub(n.lastDir[f.Prev])
+		settled := now.Sub(n.dirAt) > 2*time.Minute && last > every
+		if hash != n.dirHash() && ((fresh || asks) && last >= least || settled) {
 			n.lastDir[f.Prev] = now
 			n.queueDir(f.Prev, n.allRecords()...)
 		}
@@ -1080,9 +1092,9 @@ func (n *Node) handle(p *port, f *Frame, snr float64) {
 	case THello:
 		n.onHello(p, f, snr)
 	case TRoute:
-		n.onRoutes(f)
+		n.onRoutes(p, f)
 	case TSeqReq:
-		n.onSeqReq(f)
+		n.onSeqReq(p, f)
 	case TDir:
 		n.onDirectory(f)
 	case TFind:

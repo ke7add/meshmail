@@ -84,10 +84,11 @@ func (n *Node) setAway(p *port, a Addr, lk *Link, need int) {
 
 // checkBack asks a station, now and then and ever less often, whether it
 // answers on a radio it was lost on. One short frame is sent, and only if that
-// radio comes before the one in use. A station not heard there at all is not
-// asked; hearing it starts the checks again. A radio on which the station has
-// only been heard so far is asked in any case, up to three times and not on HF, so that
-// it is known beforehand where mail can go if the one in use fails.
+// radio comes before the one in use, or is the only one it is heard on. A
+// station not heard there at all is not asked; hearing it starts the checks
+// again. A radio on which the station has only been heard so far is asked in
+// any case, up to three times and not on HF, so that it is known beforehand
+// where mail can go if the one in use fails.
 func (n *Node) checkBack(p *port, a Addr, lk *Link) {
 	wait := n.jitter(2000, 6000)
 	if lk.checks > 0 {
@@ -101,7 +102,9 @@ func (n *Node) checkBack(p *port, a Addr, lk *Link) {
 		}
 		q, _ := n.bestLink(nb)
 		first := lk.failed.IsZero() && lk.checks < 3 && p.group() < BandHF
-		if !first && (q == nil || q == p || q.group() < p.group()) || p.mute() || n.L.Now().Sub(lk.Heard) > neighborExpiry {
+		// Its only way: whether it answers decides if mail may go around by it.
+		only := q == p && p.group() < BandHF
+		if !first && !only && (q == nil || q == p || q.group() < p.group()) || p.mute() || n.L.Now().Sub(lk.Heard) > neighborExpiry {
 			lk.checks = max(lk.checks, 1)
 			n.checkBack(p, a, lk)
 			return

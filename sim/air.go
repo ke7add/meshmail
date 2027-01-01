@@ -64,6 +64,7 @@ type Radio struct {
 	hears  int // transmissions in range right now
 	off    bool
 	OnBusy func(bool)
+	Slow   int // its frames take this many times as long, as on HF
 }
 
 func (a *Air) Radio(band string, s Site, wide bool) *Radio {
@@ -111,7 +112,7 @@ func (r *Radio) Send(data []byte, wide bool, done func()) {
 		return
 	}
 	wide = wide && r.wide
-	d := core.Airtime(len(data), wide)
+	d := core.Airtime(len(data), wide) * time.Duration(max(1, r.Slow))
 	s := &sending{from: r, hit: map[*Radio]float64{}, deaf: map[*Radio]bool{}}
 	r.cur = s
 	a.Frames++

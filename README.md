@@ -215,6 +215,9 @@ From 0.3.28:
 
 - A station with several radios uses them in a fixed order: UHF, VHF high band,
   VHF low band, HF. See "Several radios" below.
+- Clouds pick the quicker of two ways to another cloud, know their routes and
+  stations at once after a restart, and hardly ever send route tables over HF.
+  See "Routes between clouds" below.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
@@ -311,6 +314,25 @@ first of these that works to the other station right now:
 The Stations page shows which radio mail to each station goes by. Every station
 picks for itself, so update all of them for the order to hold both ways. A
 radio whose band has not been set counts as VHF high band.
+
+### Routes between clouds
+
+Backbone clouds tell each other which clouds they can reach. Each then picks
+the way that takes the least time on the air: fewer hops first of all, a higher
+band before a lower one, and among links on the same band those that carry mail
+quickly and with few repeats. Between two ways that are nearly the same it
+stays with the one it has, so that routes do not swing back and forth.
+
+- **Route tables** go out every 15 minutes, on the highest band that reaches
+  each neighbouring cloud and on no other. Clouds that have each other on UHF
+  send none on 2 m or HF.
+- **On HF** a whole table goes out about once an hour, and only if HF is the
+  only way to a cloud. In between it carries only news that matters: a cloud
+  that can no longer be reached, or is back.
+- **After a restart** a cloud still knows its routes, if they are no older than
+  they may be anyway, and which station uses which cloud.
+- **Clouds on 0.3.25 or 0.3.26** work with newer ones. They go on sending their
+  tables on every radio, HF too, until they are updated.
 
 Each radio has two switches of its own:
 
@@ -595,6 +617,9 @@ lost, everyone has to install the next version by hand.
 - `core/` mesh frames, links, routing, mail. The `Modem` interface in
   `frame.go` is the slot for a real modem.
 - `core/bands.go` which radio is used where several reach a station.
+- `core/routing.go` routes between backbone clouds and what a hop costs,
+  `core/tables.go` on which radio route tables go out and how often,
+  `core/keeproutes.go` what is kept over a restart (`routes.json`).
 - `core/board.go`, `board.go` the bulletin board.
 - `core/chat.go`, `chat.go`, `web/chat.js` live chat.
 - `web/guide.js` the first screen and the guided setup.
