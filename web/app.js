@@ -555,10 +555,13 @@ show.region = {
 let waiting = false;
 async function upd(f) { waiting = true; draw(true); try { await f(); problem = ""; } catch (e) { fail(e); } waiting = false; last = ""; await refresh(); }
 show.updates = {
-  key: () => [S.version, S.update, S.settings.autoUpdate, waiting],
+  key: () => [S.version, S.update, S.settings.autoUpdate, S.settings.testing, waiting],
   draw(root) {
     const u = S.update, idle = !waiting && !u.busy;
     const addr = h("input", { value: u.url, "aria-label": "Update address", spellcheck: "false", autocomplete: "off" });
+    const test = S.settings.testing && u.tests;
+    // Look at once, so that the page tells what the choice means today.
+    const pick = (to, name, text) => h("label", { class: "c" }, h("input", { type: "radio", name: "channel", checked: (to === "testing") === !!test, disabled: !idle, "data-k": to, onchange: () => upd(async () => { await call("/api/update", { action: to }); await call("/api/update", { action: "check" }); }) }), h("span", {}, h("strong", {}, name), " ", text));
     const setAddr = url => upd(() => call("/api/update", { action: "address", url }));
     const file = h("input", { type: "file", accept: ".zip", "aria-label": "Update file", onchange: () => { const f = file.files[0]; file.blur(); if (f) upd(async () => {
       const r = await fetch("/api/update/file", { method: "POST", headers: { "X-Meshmail": "1" }, body: f });
@@ -567,8 +570,11 @@ show.updates = {
     root.replaceChildren(...[h("h1", {}, "Updates"), h("p", {}, "Version ", mono(S.version), " is running."), u.note ? h("p", { class: "box" }, u.note) : null,
       !u.ready ? h("p", {}, "Updating is not set up in this version yet. It will be switched on once the release keys are chosen.") : null,
       u.online ? h("div", { class: "stack" }, h("h2", {}, "From the internet"),
-        u.found ? h("p", {}, "Version ", mono(u.found), " is ready to install. ", u.notes) : h("p", { class: "note" }, u.checked ? "No newer version at the last check, " + when(u.checked) + "." : "Checked once a day."),
-        h("div", { class: "row" }, u.found ? btn("Install and restart", () => upd(() => call("/api/update", { action: "install" })), { main: true, disabled: !idle }) : null, btn("Check now", () => upd(() => call("/api/update", { action: "check" })), { disabled: !idle })),
+        u.found ? h("p", {}, "Version ", mono(u.found), " is ready to install. ", u.notes) : u.back ? h("p", {}, "The newest stable version is ", mono(u.back), ", which is older than the one running. ", u.byHand ? "Version " + S.version + " or a later one was installed here by hand, so to go back, install " + u.back + " by hand as well. Otherwise this" : "You can go back to it now. Your mail and settings stay. Otherwise this", " station stays on ", mono(S.version), " until a newer stable version comes out.") : h("p", { class: "note" }, u.checked ? "No newer version at the last check, " + when(u.checked) + "." : "Checked once a day."),
+        h("div", { class: "row" }, u.found ? btn("Install and restart", () => upd(() => call("/api/update", { action: "install" })), { main: true, disabled: !idle }) : null, u.back && !u.byHand ? btn("Go back to " + u.back, () => upd(() => call("/api/update", { action: "back" })), { disabled: !idle }) : null, btn("Check now", () => upd(() => call("/api/update", { action: "check" })), { disabled: !idle })),
+        u.tests ? h("fieldset", { class: "pick" }, h("legend", {}, "Which versions"),
+          pick("stable", "Stable.", "Versions that have proved themselves. Best for most stations."),
+          pick("testing", "Testing.", "New versions first, before they have been tried much. Things may break.")) : null,
         check("Install new versions by themselves", S.settings.autoUpdate, v => change({ autoUpdate: v }), "auto")) : null,
       u.ready ? h("details", {}, h("summary", {}, "Where updates come from"), h("p", {}, "Change this only if the project moves. A GitHub project address works too."),
         h("div", { class: "row" }, addr, btn("Save address", () => setAddr(addr.value), { disabled: !idle }), u.own ? btn("Use the built-in address", () => setAddr(""), { disabled: !idle }) : null)) : null,

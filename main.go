@@ -112,6 +112,7 @@ func run(data, listen, password string, quiet bool) error {
 	child(app.Close)
 	app.up = NewUpdater(data, app.Restart)
 	app.up.SetURL(app.set.UpdateURL) // a bad one leaves the built-in address
+	app.up.SetTesting(app.set.Testing)
 	go app.up.Watch(func() bool { app.mu.Lock(); defer app.mu.Unlock(); return app.set.AutoUpdate })
 	go func() {
 		// Say we are well only once the screens answer and the station runs.
@@ -278,6 +279,10 @@ func (a *App) routes() http.Handler {
 			return nil, a.up.Check()
 		case "install":
 			return nil, a.up.InstallFound()
+		case "back":
+			return nil, a.up.GoBack()
+		case "stable", "testing":
+			return nil, a.SetTesting(q.Action == "testing")
 		case "address":
 			return nil, a.SetUpdateURL(q.URL)
 		}

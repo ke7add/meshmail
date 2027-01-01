@@ -260,7 +260,8 @@ keys go in `release-keys.json`:
     {"url": "https://...", "threshold": 1, "keys": ["PUBLIC KEY", ...]}
 
 The address is a GitHub project, or any website folder that serves plain files.
-It can be changed on the Updates screen. `threshold` is how
+It can be changed on the Updates screen, where the owner also chooses between
+stable versions, the default, and testing versions. `threshold` is how
 many different keys must sign. The first version with a key in it has to be
 installed by hand; later ones install from the Updates screen.
 
@@ -270,10 +271,25 @@ pass a self-check within 60 seconds. Otherwise the old version comes back and
 the failed one is not tried again. Mail and keys are kept outside the slots. A
 release that changes the mail format must still leave mail the old one can read.
 
+**Stable and testing.** A GitHub release marked as a pre-release is a testing
+version. Only stations set to Testing see it: they take the highest version
+number of all releases, stable or not. All others follow the release that
+GitHub calls the latest, which is never a pre-release. A station put back on
+Stable stays on its testing version until a newer stable one is out, unless its
+owner presses "Go back". So everything on disk must also stay readable to the
+current stable version, not only to the version before. A station cannot go
+back past the version that was installed by hand. An update address that is
+not on GitHub has stable versions only.
+
 To make a release, run `NOTES="What is new" ./build.sh`. The release kit in
 `dist` holds the files for the website and `Sign release.exe`, which signs them
-after a double-click. Make a GitHub release from the files in its `upload`
-folder and mark it as the latest. The `signed.zip` it also makes is for
+after a double-click and then gives the address of a release page with
+"Set as a pre-release" already ticked. Add the files from its `upload` folder
+there and publish: it is now a testing version. When it has proved itself, edit
+that same release on GitHub, untick "Set as a pre-release", tick "Set as the
+latest release" and save. Nothing is built, signed or uploaded again, and
+stations that tested it have it already. So never give a testing version a
+number that a different build will use. The `signed.zip` it also makes is for
 installing from a file. The plugin in `wordpress/` publishes to a WordPress
 site instead, if that site lets programs download.
 A signature lasts one year. Keep the private key off the internet. If it is

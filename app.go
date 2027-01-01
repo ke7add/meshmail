@@ -38,6 +38,7 @@ type Settings struct {
 	Off        map[string]bool `json:"off"`  // simulated stations switched off
 	AutoUpdate bool            `json:"autoUpdate"`
 	UpdateURL  string          `json:"updateUrl"` // empty means the built-in address
+	Testing    bool            `json:"testing"`   // take testing versions too, not only stable ones
 	Radio      radio.Config    `json:"radio"`     // for mode radio
 	APRS       aprsSettings    `json:"aprs"`
 }
@@ -443,6 +444,7 @@ func (a *App) Change(b []byte) error {
 			return err
 		}
 	}
+	next.Testing = old.Testing // only SetTesting changes it, and tells the updater
 	if next.Role != old.Role && next.Hold == old.Hold {
 		next.Hold = next.Role != 0 // repeaters hold mail unless told not to
 	}
@@ -527,6 +529,20 @@ func (a *App) SetUpdateURL(s string) error {
 		a.up.SetURL(old)
 		return fmt.Errorf("The settings could not be saved: %w", err)
 	}
+	return nil
+}
+
+// SetTesting chooses whether testing versions are offered, or stable ones only.
+func (a *App) SetTesting(on bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	old := a.set.Testing
+	a.set.Testing = on
+	if err := a.save(); err != nil {
+		a.set.Testing = old
+		return fmt.Errorf("The settings could not be saved: %w", err)
+	}
+	a.up.SetTesting(on)
 	return nil
 }
 
