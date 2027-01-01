@@ -870,6 +870,7 @@ func (n *Node) onStatus(f *Frame) {
 		if it.Box == Held {
 			x.end()
 			n.logf("Delivered held mail to %s", it.Mail.To)
+			n.Store.markDone(id, n.L.Now()) // whoever missed our word may offer it again
 			n.Store.Remove(id)
 			return
 		}
