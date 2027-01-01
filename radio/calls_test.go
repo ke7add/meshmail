@@ -615,6 +615,7 @@ func TestCollisionKeepsSpeed(t *testing.T) {
 	downs, fast, all := 0, 0, 0
 	for seed := int64(1); seed <= 20; seed++ {
 		p := settled(t, seed, 240, 60)
+		var size [2]int // of each station's first piece, before anything was lost
 		for round := 0; round < 6; round++ {
 			first := len(p.log)
 			var it [2]*core.Item
@@ -622,17 +623,18 @@ func TestCollisionKeepsSpeed(t *testing.T) {
 				it[i], _ = p.node[i].Compose(p.node[1-i].Cfg.Call, "x", strings.Repeat("The quick brown fox. ", 360)[:7500])
 			}
 			p.until(10*time.Minute, func() bool { return it[0].Status == core.Delivered && it[1].Status == core.Delivered })
-			if round == 5 {
-				for _, x := range p.log[first:] {
-					if x.f.Type == core.TData && x.f.Payload[8] == 0 {
-						all++
-						if x.size >= 5464 {
-							fast++
-						}
+			for _, x := range p.log[first:] {
+				if x.f.Type == core.TData && x.f.Payload[8] == 0 {
+					size[x.from] = max(size[x.from], x.size)
+					all++
+					if x.size == size[x.from] {
+						fast++
 					}
 				}
 			}
-			p.run(20 * time.Second)
+			// Less than the shortest time a step is left alone, so that
+			// one that was given up shows in the next round.
+			p.run(5 * time.Second)
 		}
 		for _, n := range p.node {
 			for _, l := range n.Snapshot().Log {
@@ -642,8 +644,8 @@ func TestCollisionKeepsSpeed(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("20 pairs, 6 rounds: %d steps down in the logs; in the last round %d of %d first pieces at step 10 or above", downs, fast, all)
-	if fast*10 < all*9 {
+	t.Logf("20 pairs, 6 rounds: %d steps down in the logs; %d of %d first pieces as fast as at the start", downs, fast, all)
+	if fast*100 < all*98 {
 		t.Errorf("the speed fell: %d of %d", fast, all)
 	}
 }

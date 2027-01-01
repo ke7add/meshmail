@@ -115,8 +115,9 @@ type Link struct {
 	based      bool
 	sentStep   int // the speed step of the last full-size piece sent
 	sentAt     time.Time
-	missed     int // lists of missing pieces since the last whole message
-	sent6      int // the wide step of the last piece sent without its own acknowledgement
+	met        time.Time // a piece lost before this met their mail, and is not counted again
+	missed     int       // lists of missing pieces since the last whole message
+	sent6      int       // the wide step of the last piece sent without its own acknowledgement
 	sent6At    time.Time
 	cap6Until  time.Time
 	quickFails int
