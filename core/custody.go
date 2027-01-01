@@ -434,7 +434,7 @@ func (x *xfer) next() {
 		// next run other stations get a moment to send theirs: a short
 		// message does not wait behind the whole of a long one, and two
 		// stations with long ones take turns.
-		if x.runAir += p.air(len(b)+40, true); x.runAir > maxRun {
+		if x.runAir += p.air(len(b)+40, true); x.runAir > x.n.runMost(target) {
 			more, x.yield, x.runAir = false, true, 0
 		}
 	} else {
@@ -473,8 +473,7 @@ func (x *xfer) next() {
 			}
 			if yield := x.yield; yield {
 				x.yield = false
-				x.gave = x.n.L.Now()
-				if x.n.othersNear(target) {
+				if x.n.roomWanted(x, target) {
 					x.timer.Stop()
 					// Longer than the latest moment a waiting station starts
 					// (see receive), plus the time it takes to hear that it has.
@@ -782,7 +781,7 @@ func (n *Node) onStatus(f *Frame) {
 		if _, p, ok := n.nextHop(x.target, None); ok && p.otherAt.After(x.gave) {
 			x.gave = p.otherAt // another station has just had a turn
 		}
-		if n.L.Now().Sub(x.gave) > maxTurn && n.othersNear(x.target) {
+		if n.L.Now().Sub(x.gave) > n.turnMost(x.target) && n.othersNear(x.target) {
 			// One run after another was answered with a list, which the
 			// next piece follows at once. Were it always so, a short message
 			// from another station would wait for the end of this one. That

@@ -18,6 +18,9 @@ follows", so a type must be below 64.
 | 14 | TChat | live chat to everyone, always signed, passed on by clouds | keyboard chat, from 0.3.26 |
 | 15-63 | - | | free |
 
+After 0.3.27 chat may leave in one transmission with mail, just ahead of a
+piece or of an answer. It is then marked `0x40` like a piece of a run.
+
 A new type that is not urgent must wait while mail is moving (`mailMoving`
 in `core/link.go`), both before it is queued and in the queue.
 
@@ -52,6 +55,7 @@ Attached files are text blocks in an ordinary message and use no number.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); after 0.3.27 a byte of flags: 1 "takes chat ahead of an answer" | flags 2-128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |

@@ -17,10 +17,12 @@ type trio struct {
 	rng   *rand.Rand
 	start time.Time
 	blind time.Duration // how long after another keys up a station can tell
+	snr   float64       // what each measures of the others
 	noise float64       // the share of full-size pieces that noise spoils
 	ends  []*trioLink
 	node  []*core.Node
 	log   []airFrame
+	lose  func(*core.Frame) bool // frames that nobody gets
 }
 
 type trioLink struct {
@@ -94,13 +96,13 @@ func (k *trioLink) send(data []byte, m mode, more bool, done func()) {
 				return
 			}
 		}
-		if len(data) > 1000 && a.rng.Float64() < a.noise {
+		if len(data) > 1000 && a.rng.Float64() < a.noise || a.lose != nil && a.lose(f) {
 			x.lost = true
 			return
 		}
 		for _, o := range a.ends {
 			if o != k {
-				o.rx(core.Rx{Data: data, SNR: 27.5 + a.rng.NormFloat64()*0.7})
+				o.rx(core.Rx{Data: data, SNR: a.snr + a.rng.NormFloat64()*0.7})
 			}
 		}
 	})
@@ -113,7 +115,7 @@ func (k *trioLink) send(data []byte, m mode, more bool, done func()) {
 
 func newTrio(t *testing.T, seed int64, blind time.Duration, calls ...string) *trio {
 	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
-	a := &trio{l: core.NewLoop(start), rng: rand.New(rand.NewSource(seed)), start: start, blind: blind}
+	a := &trio{l: core.NewLoop(start), rng: rand.New(rand.NewSource(seed)), start: start, blind: blind, snr: 27.5}
 	for i, c := range calls {
 		st, _ := core.OpenStore(t.TempDir())
 		rc := Config{Call: c, TxDelay: 100, FastAt: 15}

@@ -41,8 +41,10 @@ const (
 	chatPatient = 8 * time.Second  // a line waits this long for mail to stop moving, and then goes between its pieces as a short message does
 	chatStale   = 2 * time.Minute  // one still waiting then is given up, and its writer told
 	chatWaiting = 4                // own lines that may wait for the channel
-	chatListed  = 4                // lines named in one receipt
+	chatUnsaid  = 50 * time.Second // a line that went along with mail goes again if the other end has not said by then that it came
 	chatYield   = 40 * time.Second // a line gives way to receipts until it is this old
+	chatListed  = 4                // lines named in one receipt that goes along with a line
+	chatAlone   = 8                // and in one that goes by itself
 
 	// A modem takes about a second to tell that another station has keyed up.
 	chatTurn   = 2200 * time.Millisecond // between one station's turn to say what it has got and the next one's
@@ -89,6 +91,7 @@ type ChatLine struct {
 
 	wrote  time.Time // on the loop's clock
 	tries  int       // times it has gone out
+	behind bool      // mail was moving when it was last looked at
 	wanted []Addr    // who was expected to say they got it
 }
 
@@ -125,6 +128,7 @@ type chat struct {
 	spoke   int                  // own lines sent: a word of greeting still waiting then is dropped
 	keyAt   time.Time            // when our key last went along
 	keyDue  bool                 // someone has come since
+	lineAt  time.Time            // when a line last went out or came in
 	passed  map[Addr][]time.Time // what was passed on for each station lately
 	noRelay int                  // own lines in a row that no cloud was heard passing on
 }
@@ -256,6 +260,7 @@ func (n *Node) ChatSend(text string) error {
 		}
 	}
 	n.chatKeepLine(l)
+	c.lineAt = now
 	n.chatTransmit(l, false)
 	return nil
 }
@@ -301,7 +306,7 @@ func (n *Node) chatPorts(relay bool) []*port {
 func (n *Node) chatHead(kind byte, hops int) []byte { return []byte{kind, byte(hops << 4)} }
 
 // chatOwing takes the receipts that are due, and how far they have to go.
-func (n *Node) chatOwing() (b []byte, hops int, refs []chatRef) {
+func (n *Node) chatOwing(most int) (b []byte, hops int, refs []chatRef) {
 	c, now := &n.ct, n.L.Now()
 	for r, o := range c.owed {
 		if now.Sub(o.at) > chatLate {
@@ -311,7 +316,7 @@ func (n *Node) chatOwing() (b []byte, hops int, refs []chatRef) {
 		refs = append(refs, r)
 	}
 	slices.SortFunc(refs, func(a, b chatRef) int { return c.owed[a].at.Compare(c.owed[b].at) })
-	refs = refs[max(0, len(refs)-chatListed):] // the newest matter most
+	refs = refs[max(0, len(refs)-most):] // the newest matter most
 	b = []byte{byte(len(refs))}
 	for _, r := range refs {
 		b = append(b, r.from[:]...)
@@ -325,8 +330,9 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 	c := &n.ct
 	// While the others are saying what they have got, a line waits for its
 	// station's own turn, and takes the place of the receipt it carries.
-	// Started at any other moment it would meet one of theirs.
-	if now := n.L.Now(); now.Sub(l.wrote) < chatYield && len(n.chatOthers()) <= chatFew {
+	// Started at any other moment it would meet one of theirs. What goes
+	// along with mail can meet nothing.
+	if now := n.L.Now(); !slices.ContainsFunc(n.chatPorts(false), (*port).rideSoon) && now.Sub(l.wrote) < chatYield && len(n.chatOthers()) <= chatFew {
 		at := c.clearAt
 		if len(c.owed) > 0 {
 			at = c.turnAt.Add(-50 * time.Millisecond) // ahead of the receipt
@@ -336,7 +342,7 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 			return
 		}
 	}
-	got, hops, _ := n.chatOwing()
+	got, hops, _ := n.chatOwing(chatListed)
 	c.owed = map[chatRef]chatOwed{} // they go along with this line
 	c.owedTm.Stop()
 	hops = max(hops, c.cfg.Hops)
@@ -364,10 +370,10 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 			n.chatSeal(&g, ports, again) // only now, so that the wait does not make it look old
 			return &g
 		}, func(ok bool) {
-			if ok {
-				if !out {
-					l.tries++
-				}
+			if ok && !out {
+				l.tries++
+			}
+			if ok && !p.runs() {
 				p.chatRoom(byte(hops))
 				// Those who got it are about to say so.
 				w := time.Duration(1+len(n.chatOthers())) * chatTurn
@@ -404,6 +410,9 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 // still here after the longest wait is dropped.
 func (p *port) chatSendLine(since time.Time, patient, longest time.Duration, sealed func() *Frame, done func(bool)) {
 	n := p.n
+	if p.between() {
+		patient = 0 // the mail is between others, who leave a gap for this
+	}
 	hold := func() bool {
 		waited := n.L.Now().Sub(since)
 		return waited > longest || waited < patient && n.mailMoving(p)
@@ -415,6 +424,11 @@ func (p *port) chatSendLine(since time.Time, patient, longest time.Duration, sea
 		}
 		n.after(n.jitter(2000, 5000), func() { p.chatSendLine(since, patient, longest, sealed, done) })
 	}
+	if p.rideSoon() && n.L.Now().Sub(since) <= longest {
+		t := &txItem{f: sealed(), prio: prioShort, done: done}
+		p.ride(t, func() { p.enqueue(t) }) // the message is over, so the channel is free
+		return
+	}
 	if hold() {
 		later()
 		return
@@ -425,7 +439,7 @@ func (p *port) chatSendLine(since time.Time, patient, longest time.Duration, sea
 // chatRoom keeps this station quiet after a chat frame that a cloud will pass
 // on, until the cloud has keyed up and the modem has noticed.
 func (p *port) chatRoom(hops byte) {
-	if hops > 1 && !p.n.isRepeater() && p.n.chatCloud() {
+	if hops > 1 && !p.n.isRepeater() && p.n.chatCloud() && !p.mailWith(p.n.home) {
 		p.setNav(p.n.L.Now().Add(chatPassIn + chatTurn))
 	}
 }
@@ -448,6 +462,13 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 	}
 	for _, p := range n.ports {
 		if n.mailMoving(p) {
+			l.behind = true
+			if l.tries == 1 && now.Sub(l.wrote) > chatUnsaid && slices.ContainsFunc(l.wanted, func(a Addr) bool {
+				return !slices.Contains(l.Heard, a) && p.mailWith(a) && n.longMail(a)
+			}) {
+				n.chatTransmit(l, true) // its answers come along with the mail as well, and none did
+				return
+			}
 			n.after(n.jitter(6000, 10000), func() { n.chatCheck(l, last) }) // the answers wait for the mail too
 			return
 		}
@@ -455,6 +476,13 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 			n.after(n.jitter(1000, 2000), func() { n.chatCheck(l, last) }) // that may be one
 			return
 		}
+	}
+	if l.behind {
+		// The mail has just stopped. Answers that found no place beside it
+		// come now, and sending the line again would run into them.
+		l.behind = false
+		n.after(n.jitter(8000, 12000), func() { n.chatCheck(l, last) })
+		return
 	}
 	quiet, missing := l.Passed == None && len(l.Heard) == 0, false
 	for _, a := range l.wanted {
@@ -534,8 +562,15 @@ func (n *Node) chatNotice(kind byte, body []byte, hops int, until time.Time, aga
 			})
 		}
 	}
+	if p := ports[0]; kind == chatGot && len(ports) == 1 && p.rideSoon() {
+		f := &Frame{Type: TChat, Hops: byte(hops), Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(n.chatHead(kind, hops), body...)}
+		n.chatSeal(f, ports, false)
+		p.ride(&txItem{f: f, prio: prioBulk}, retry)
+		return
+	}
+	gaps := kind == chatGot && len(ports) == 1 && ports[0].between() // it goes where two others leave room
 	for _, p := range ports {
-		if n.mailMoving(p) {
+		if n.mailMoving(p) && !gaps {
 			retry()
 			return
 		}
@@ -544,7 +579,7 @@ func (n *Node) chatNotice(kind byte, body []byte, hops int, until time.Time, aga
 	n.chatSeal(f, ports, kind == chatHere)
 	for _, p := range ports {
 		g := *f
-		p.enqueue(&txItem{f: &g, prio: prioBulk, again: retry, timed: kind == chatGot, hold: func() bool { return stale() || n.mailMoving(p) }})
+		p.enqueue(&txItem{f: &g, prio: prioBulk, again: retry, timed: kind == chatGot, hold: func() bool { return stale() || n.mailMoving(p) && !(gaps && p.between()) }})
 	}
 }
 
@@ -602,12 +637,12 @@ func (n *Node) chatGiveIn(from Addr, d time.Duration) {
 
 func (n *Node) chatGive() {
 	c := &n.ct
-	b, hops, refs := n.chatOwing()
+	b, hops, refs := n.chatOwing(chatAlone)
 	if len(refs) == 0 || !n.chatAttended() {
 		return
 	}
 	for _, p := range n.ports {
-		for _, t := range p.q {
+		for _, t := range slices.Concat(p.q, p.rides) {
 			if f := t.f; f.Type == TChat && f.Src == n.Cfg.Call && f.Payload[0] == chatGot {
 				// One is still waiting for the channel. What has come since
 				// goes together in the next, not in a row of them.
@@ -701,8 +736,9 @@ func (n *Node) onChat(p *port, f *Frame) {
 	passing := key == "" && n.chatPassOn(f)
 	// Our own cloud's line, or one it has just passed on, needs no room: nobody
 	// else is going to send it again for us.
+	// One that came along with mail makes room for nothing either.
 	pass := f.Hops > 1 && f.Prev != n.home && n.chatCloud()
-	if pass {
+	if pass && !f.NoAck {
 		p.chatRoom(f.Hops)
 	}
 	r := reader{b: g.Payload}
@@ -747,6 +783,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 			n.chatSayHere(n.jitter(2000, 9000), false)
 		}
 	case chatLine:
+		c.lineAt = now
 		text := CleanChat(string(r.b))
 		if text == "" || len(text) > 2*maxChatSize {
 			return
@@ -804,8 +841,13 @@ func (n *Node) chatPassOn(f *Frame) bool {
 	}
 	c.passed[f.Src] = append(late, now)
 	g := *f
-	g.Hops = hops - 1
+	g.Hops, g.NoAck = hops-1, false
 	line := len(f.Payload) > 0 && f.Payload[0] == chatLine
+	if line && f.NoAck && n.chatAttended() && !n.othersNear(f.Src) {
+		// It came along with mail between that station and this one, and no
+		// other is about: our word that we have it is all that is needed.
+		return false
+	}
 	n.after(n.jitter(200, 1500), func() {
 		for _, p := range n.chatPorts(true) {
 			n.Relayed++

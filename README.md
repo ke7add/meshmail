@@ -476,10 +476,22 @@ in a red square on the left, chat in a round teal one on the right. Each sound
 can be switched off in Setup, Station. A browser plays no sound until you have
 clicked on the page once.
 
-**Mail goes first.** A line waits up to 8 seconds for mail to stop moving, then
-goes in between the pieces as a short message does. One still waiting after two
-minutes is not sent, and the screen says so. Transmit has to be on: a line
-typed with it off is refused, not kept.
+**While mail is moving.** A line written at either end of a long message goes
+out in the same transmission as its next piece or answer. In simulation with
+strong signals half the lines arrived within about 11 seconds, where they took
+20 to 50 before. A third station speaks in the gaps left for it and waits
+longer, about 16 to 23 seconds. While people are talking, mail goes in shorter
+runs: one line makes a message of 56,000 characters about 8 seconds slower in
+the same simulation, and a line every 17 seconds makes it about a third slower,
+or half with a third station. When three stations chat and mail keeps going
+both ways at once, about 7% less mail gets through. Both ends need this version.
+
+If only one other station has been heard in the last quarter of an hour, a
+cloud does not send that station's lines again while they come along with its
+mail. Someone who only listens, and cannot hear the writer, misses those.
+
+A line still waiting after two minutes is not sent, and the screen says so.
+Transmit has to be on: a line typed with it off is refused, not kept.
 
 **HF.** A line takes about 4 to 7 seconds on HF. A station that also has another
 radio keeps chat off HF until "Chat on HF too" is ticked, and so does a cloud
@@ -565,7 +577,8 @@ lost, everyone has to install the next version by hand.
 - `core/` mesh frames, links, routing, mail. The `Modem` interface in
   `frame.go` is the slot for a real modem.
 - `core/board.go`, `board.go` the bulletin board.
-- `core/chat.go`, `chat.go`, `web/chat.js` live chat.
+- `core/chat.go`, `chat.go`, `web/chat.js` live chat; `core/ride.go` chat that
+  goes along with mail.
 - `web/guide.js` the first screen and the guided setup.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
