@@ -126,7 +126,7 @@ function radioSteps() {
     { title: "Turn transmit on", done: !c.txOff, body: () => [
       h("p", {}, "This step is yours alone: SkyHop73 never turns it on for you. Check these first."),
       h("ul", {}, h("li", {}, "You transmit as ", mono(c.call), ". That must be the callsign on your licence."),
-        h("li", {}, hf ? "The frequency is open to data, and your licence covers it. In the United States a Technician may send data from 28.000 to 28.300 MHz at up to 200 watts, and a General or higher on more bands." : "The frequency is open to data, and your licence covers it. In the United States every licence from Technician up covers all of the 2 metre and 70 centimetre bands, but keep to the part your local band plan gives to data."),
+        h("li", {}, hf ? "The frequency is open to data, and your licence covers it. In the United States a Technician may send data from 28.000 to 28.300 MHz at up to 200 watts, and a General or higher on more bands." : "The frequency is open to data, and your licence covers it. In the United States every licence from Technician up may send data on 2 metres from 144.1 to 148 MHz and on 70 centimetres, but keep to the part your local band plan gives to data."),
         h("li", {}, "Nobody is using the frequency for something else. Listen first."), h("li", {}, "An antenna is connected, and the power is set low to start with. Data works a transmitter hard.")),
       h("div", { class: "box stack" }, txCheck()), h("p", { class: "note" }, txNote)] },
     { title: "Set the transmit level", done: !own && (t.radio === 0 && t.best > 0 && !t.running || !!rc.txLevel && rc.txLevel !== 60) || own && ns.some(n => n.said), body: () => own ? other() : [...[tuneBox(0)].flat().filter(Boolean).slice(1),
