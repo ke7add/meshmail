@@ -54,7 +54,7 @@ func (p *port) tryID() {
 	n := p.n
 	m := p.m.(Identer)
 	now := n.L.Now()
-	if n.Cfg.TxOff || !m.HasID() {
+	if p.mute() || !m.HasID() {
 		p.idWait = false // the next transmission, if there is one, brings it back
 		return
 	}
@@ -62,7 +62,7 @@ func (p *port) tryID() {
 	if now.Sub(p.idSince) > idPatience {
 		lull = idLullLeast
 	}
-	if !p.idle() || n.mailMoving(p) || now.Sub(p.lastAir) < lull || now.Before(p.nav) || now.Before(p.quiet) || p.m.Busy() {
+	if !p.idle() || n.mailMoving(p) || now.Sub(p.lastAir) < lull || now.Before(p.nav) || now.Before(p.quiet) || p.m.Busy() || p.mustWait(false, now) {
 		n.after(n.jitter(800, 2500), p.tryID)
 		return
 	}

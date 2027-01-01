@@ -81,6 +81,7 @@ func (n *Node) remember() {
 		}
 	}
 	n.Store.write("neighbors.json", &out)
+	n.keepPositions()
 }
 
 func (n *Node) recall() {

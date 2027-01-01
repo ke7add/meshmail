@@ -190,3 +190,66 @@ func TestFirstPositionTwice(t *testing.T) {
 		t.Errorf("%d reports after 2 minutes, %d after 8, %d after 28; wanted 1, 2, 2", one, two, last)
 	}
 }
+
+// drive is a GPS in a van: an hour at home, an hour on the road with one
+// corner, then parked. For a while in the middle it loses its satellites.
+type drive struct{ start time.Time }
+
+func (d drive) Position(now time.Time) (core.Position, bool) {
+	p := core.Position{Lat: 44, Lon: -121, Symbol: "/>", Fix: now, Motion: true}
+	const v = 27.0
+	on := (now.Sub(d.start) - time.Hour).Seconds()
+	switch {
+	case on > 0 && on < 1800:
+		p.Speed, p.Course = v, 0
+	case on >= 1800 && on < 3600:
+		p.Speed, p.Course = v, 90
+	}
+	on = max(0, min(on, 3600))
+	p.Lat += min(on, 1800) * v / 111320
+	p.Lon += max(0, on-1800) * v / 80000
+	return p, !(on > 1000 && on < 1400)
+}
+
+// A moving station reports often enough to be followed, and no more often than
+// the channel can bear. One that stands still keeps to its half hour.
+func TestPositionDrive(t *testing.T) {
+	b := newBench(t, 5)
+	var sent []time.Duration
+	b.add("QK1AAA", core.Client, 0, 0, Local)
+	b.add("QK9ZZZ", core.Client, 5, 0, Local)
+	b.run(2 * time.Minute)
+	start := b.l.Stamp()
+	b.a.Tap = func(_ string, d []byte) {
+		if f, err := core.Decode(d); err == nil && f.Type == core.TPos {
+			sent = append(sent, b.l.Stamp().Sub(start))
+		}
+	}
+	b.n["QK1AAA"].SharePosition(core.PositionConfig{Source: drive{start}, Every: core.PosEvery, Hops: 1, Follow: true})
+	b.run(3 * time.Hour)
+	home, road, parked := 0, 0, 0
+	for i, at := range sent {
+		if i > 0 && at-sent[i-1] < 110*time.Second {
+			t.Error("two reports ", at-sent[i-1], " apart")
+		}
+		switch {
+		case at < time.Hour:
+			home++
+		case at < 2*time.Hour:
+			road++
+			if at > time.Hour+1010*time.Second && at < time.Hour+1400*time.Second {
+				t.Error("reported without satellites")
+			}
+		default:
+			parked++
+		}
+	}
+	if home < 2 || home > 4 || road < 14 || road > 20 || parked < 2 || parked > 4 {
+		t.Errorf("%d reports at home, %d on the road, %d parked: %v", home, road, parked, sent)
+	}
+	for _, p := range b.n["QK9ZZZ"].Positions() {
+		if p.Call.String() == "QK1AAA" && (!p.Motion || p.Speed != 0 || p.Lat < 44.43 || p.Lon < -120.4) {
+			t.Errorf("the other station does not know where it parked: %+v", p)
+		}
+	}
+}

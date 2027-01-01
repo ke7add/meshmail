@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"meshmail/release"
@@ -32,6 +33,7 @@ type Updater struct {
 	system  string
 	client  *http.Client
 	restart func()
+	older   atomic.Bool // the restart is to an older version, see txAfter
 
 	busy sync.Mutex // one check or install at a time
 	mu   sync.Mutex
@@ -431,6 +433,7 @@ func (u *Updater) fetch(back bool) error {
 			}
 			r := &download{u: u, base: base, name: f.Name, size: f.Size, body: body}
 			defer r.Close()
+			u.older.Store(back)
 			return u.install(l, f, r)
 		}
 	}())

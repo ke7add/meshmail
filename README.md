@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.24
+# SkyHop73 0.3.25
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.24_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.24_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.25_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.25_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -58,8 +58,8 @@ Under Practice region you can run time up to 20 times faster.
 
 ## A real radio
 
-This part is new and has only been tested with two copies joined by audio
-in software. It has not yet been on the air.
+Tested with two stations on the air: 88 of 88 test messages arrived on the
+first try with 0.3.24.
 
 You need an FM radio, a sound card interface between radio and computer, and
 a way to key the radio (most interfaces, such as the Masters Communications
@@ -163,6 +163,20 @@ From 0.3.24:
 - An update carries on where it stopped when the connection drops, has no time
   limit while anything still arrives, and shows how far it is.
 
+From 0.3.25:
+
+- A station can take its position from a GPS: see "Positions" below.
+- The places heard from other stations stay on the map over a restart or a
+  change of a radio setting.
+- When both stations send at the same moment, the pieces lost no longer lower
+  the speed of the next messages.
+- Two stations sending long messages to a third at the same time take turns
+  without running into each other, and both get through sooner.
+- A station can have several radios at once, and one of them can be on HF: see
+  "Several radios" and "HF" below.
+- A radio can be keyed by command over its USB cable, so an FTDX3000 or an
+  IC-7300 needs no interface beside it.
+
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
 
@@ -219,11 +233,68 @@ moving and the channel has been quiet for some seconds, takes about 4 seconds,
 and works with every way of keying the radio. With VOX a quieter, higher tone
 fills the gaps so that the radio stays keyed. While it is being sent your
 station hears nothing, and other stations may not notice it and send over it.
-It needs the built-in modem. Tested in software only, not yet on the air.
+It needs the built-in modem. It has worked on the air.
 
 "Another modem you start yourself" connects to any modem with KISS over TCP,
 such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
 set in that modem. Every station on a channel must use the same modem.
+
+### Several radios
+
+"Add a radio" on the "Radio and setup" screen gives the station another one,
+on another band or another frequency. Each has its own sound card, its own
+keying, and its own name. Mail goes out on the radio that gets it to the next
+station soonest, and moves over to another if that one stops working. A cloud
+with two radios passes mail from one to the other, so a station with only VHF
+can reach one that has only HF.
+
+Each radio has two switches of its own:
+
+- **Let this radio transmit.** It may send only while this and the station's
+  own transmit switch are both on. A radio that has just been added, or just
+  been set to HF, starts with this off.
+- **Switch this radio off.** SkyHop73 then lets go of its port and its sound,
+  so that another program, such as Winlink, can use it. The other radios carry
+  on. Two programs cannot have one radio at the same time. If another program
+  has it when you switch it on here, the screen says so.
+
+Two radios that share an antenna, or whose antennas are close together, can
+drown each other. Tick "Take turns" on both, and they never send at the same
+moment. The program does not replace a filter or an antenna switch: one
+radio's transmitter can damage another's receiver.
+
+On Linux, two sound interfaces of the same kind are told apart by the USB
+socket they are in, so keep each in its own. Version 0.3.24 knows only the
+first radio, and only FM, so keep a VHF one first. Going back to it leaves the
+others out, and changing any setting there forgets them. Transmit is then off
+if the first radio only listened or was on HF.
+
+### HF
+
+Set "What the radio is for" to HF. SkyHop73 then uses modem73's "robust" modes
+in place of the FM ones: RDM-600, and RDM-1200 to a station that reports 12 dB
+or more. They carry about 600 and 1,150 bits a second, are at most 2.6 kHz
+wide, and stand the fading of HF. Short messages take about 15 seconds with
+their receipt. **This has been tried only in software so far, not yet on the
+air.**
+
+You tune the radio, on upper sideband in its data mode (DATA-USB, USB-D), with
+the widest filter. All stations must be on the same dial frequency. A first
+one to try is 10.144 MHz on 30 metres; listen before you send. In the United
+States that takes a General licence or higher at no more than 200 watts, for
+the operators of the HF stations only: others may reach them by VHF. Between
+10.140 and 10.150 MHz a station may send data with nobody at the controls
+(97.221). In most other places on HF, stay with it while transmit is on. Other
+countries have their own rules.
+
+Positions are not sent on HF, and a station looking for others calls less often
+there.
+
+Choose "By command" for the keying, and the make of the radio. The Radio
+screen shows what to set on an FTDX3000 and an IC-7300. For a radio that is
+not listed, start Hamlib's rigctld and give its address. Set the radio's own
+time-out timer too, so that it lets go by itself if the computer stops in the
+middle of a transmission.
 
 ## The dashboard and the local map
 
@@ -251,8 +322,8 @@ says how the map is made.
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, on the Positions screen. Sharing has worked on the air between two
-stations. The link to the real APRS-IS has not been tried yet.
+them on, on the Positions screen. Both have worked with two stations on the air
+and the real APRS-IS.
 
 **Sharing your position** publishes where you are. Anyone listening can read
 it, and once an iGate has passed it on it is on public maps. aprs.fi keeps it
@@ -273,6 +344,42 @@ program of yours is using. The passcode is kept in the file `aprs-passcode`
 in the data folder, readable by you alone; no screen or log shows it. APRS-IS
 does not encrypt it on the way to the server.
 
+**From a GPS.** The place can come from a GPS instead of being typed in. Pick
+it under "Where the place comes from" on the Positions screen. "Whichever is
+found" takes, in this order, the GPS that `gpsd` looks after on Linux, a Garmin
+USB one, another USB one that says it is a GPS (most u-blox ones do), and the one built into a Windows
+computer. Many GPS units have a plain USB serial chip and look just like a
+radio's cable. Opening a cable's port can key the radio for a moment, so those
+are only listed, for you to pick. The port that keys your radio is never
+opened. Any unit that sends NMEA works, at any usual speed, and it is found again
+after being unplugged. For a built-in GPS, switch on "Let desktop apps access
+your location" in Windows. Only places from satellites are used, never Windows'
+guesses from Wi-Fi.
+
+**A Garmin GPS 18x USB**, and older Garmin units like it, has no serial port and
+sends no NMEA. SkyHop73 talks to it in Garmin's own language, so Spanner or
+GpsGate is not needed. Close them, as only one program can use it at a time.
+
+- *Windows* needs a driver. Install "USB Drivers" (2.3.1.2, from 2015) from
+  Garmin's support page for the GPS 18x, then plug the unit in again.
+- *If Windows refuses that driver*, try the one Windows comes with. In Device
+  Manager, right-click the GPS and choose Update driver, Browse my computer, Let
+  me pick from a list, Universal Serial Bus devices, WinUsb Device. Other Garmin
+  programs cannot use it then, until you put Garmin's driver back. This way is
+  not yet tried at all.
+- *Linux and Raspberry Pi* have the driver, `garmin_gps`, and normally load it by
+  themselves. It works with or without `gpsd`.
+
+Using a GPS shares nothing by itself. The screen shows the place first, and the
+local map follows it. Once shared, a report also carries speed, heading and
+height, and aprs.fi gets them too. A moving station reports more often: every 3
+minutes at highway speed and less often in town, and also at corners and when it
+stops somewhere new, but never twice within 2 minutes. Standing still it averages the
+place and keeps to the usual interval. If the GPS loses its satellites for more
+than a minute nothing is sent until they are back. You answer for keeping your
+symbol right: a car is under "Map symbol". A real GPS 18x USB answers on
+Windows, but a place from real satellites has not been checked yet.
+
 Going on a real radio from practice switches both off. Practice stations never
 reach the internet. Versions up to 0.3.22 ignore position reports and do not
 pass them on, so the cloud between two stations has to be updated too.
@@ -281,7 +388,7 @@ pass them on, so the cloud between two stations has to be updated too.
 
 A cloud (a repeater) can keep a bulletin board that any station may read, like
 the packet BBSs of old. It is off until the cloud's owner switches it on, on
-the Bulletins screen. This has not yet been tried on the air.
+the Bulletins screen. It has worked between two stations on the air.
 
 **Reading.** Pick a cloud and press "Get titles". Only titles you do not have
 yet are sent, and the text of a bulletin only when you fetch it. What you have
@@ -319,8 +426,8 @@ Real: messages, signatures, receipts, mailboxes, hop limit, route tables,
 directory, retries and storage on disk, and the modem when "A real radio" is
 chosen. Simulated: the practice channel, with guessed range, collisions and loss.
 
-Not in this version: more than one radio per station, links to other regions
-by HF or internet, a GPS receiver, APRS messages, and links to Winlink.
+Not in this version: links to other regions by internet, APRS messages, and
+links to Winlink. HF is in this version, but has not been tried on the air.
 
 Known limits:
 
@@ -383,8 +490,9 @@ lost, everyone has to install the next version by hand.
 - `core/board.go`, `board.go` the bulletin board.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
-- `aprs/`, `aprs.go` the one-way gateway to APRS-IS. A GPS receiver would be a
-  `PositionSource`, in `core/position.go`.
+- `aprs/`, `aprs.go` the one-way gateway to APRS-IS.
+- `gps/` finds and reads a GPS: NMEA on a port, Garmin's USB protocol, `gpsd`, or
+  Windows' location service. It reaches a station as a `PositionSource` (`core/position.go`).
 - `modem/build.sh` fetches and builds modem73 for the three kinds of computer.
 - `launcher.go`, `update.go`, `release/` updates and rollback.
 - `web/`, `app.go`, `main.go` the screens and the program around them.

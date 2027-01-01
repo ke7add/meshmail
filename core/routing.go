@@ -35,11 +35,17 @@ func (n *Node) linkCost(a Addr) uint16 {
 	if nb == nil {
 		return unreachable
 	}
-	_, lk := n.bestLink(nb)
+	p, lk := n.bestLink(nb)
 	if lk == nil {
 		return unreachable
 	}
-	return uint16(Airtime(ShortFrame, false).Seconds() * 100 / max(lk.Quality, 0.1))
+	c := Airtime(ShortFrame, false).Seconds() * 100 / max(lk.Quality, 0.1)
+	if p.longRange() {
+		// A hop on HF takes at least twice as long as one on VHF, and there
+		// is far less room there.
+		c *= 3
+	}
+	return uint16(c)
 }
 
 func (n *Node) routeTick() {

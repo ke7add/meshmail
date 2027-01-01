@@ -134,19 +134,49 @@ func (n *Node) startIn(it *Item, d time.Duration) {
 func (n *Node) SetTx(on bool) {
 	n.Cfg.TxOff = !on
 	for _, p := range n.ports {
-		if !on {
-			// Whatever was waiting to go is dropped, not kept for later.
-			q := p.q
-			p.q = nil
-			for _, t := range q {
-				if t.done != nil {
-					t.done(false)
-				}
-			}
+		p.asks = 0
+	}
+	n.switched()
+}
+
+// SetPortTx is the switch of one radio, counted from 0. It sends only while
+// both this and the station's own switch are on.
+func (n *Node) SetPortTx(i int, on bool) {
+	if i < 0 || i >= len(n.ports) || n.ports[i].txOff == !on {
+		return
+	}
+	n.ports[i].txOff, n.ports[i].asks = !on, 0
+	n.switched()
+	n.chooseHome()
+}
+
+// SetPortName renames a radio, for the screens and the log.
+func (n *Node) SetPortName(i int, name string) {
+	if i >= 0 && i < len(n.ports) {
+		n.ports[i].name = name
+	}
+}
+
+// drop lets go of whatever was waiting to be sent: it is not kept for later.
+func (p *port) drop() {
+	q := p.q
+	p.q = nil
+	for _, t := range q {
+		if t.done != nil {
+			t.done(false)
+		}
+	}
+}
+
+// switched puts a change of a transmit switch into effect.
+func (n *Node) switched() {
+	for _, p := range n.ports {
+		if p.mute() {
+			p.drop()
 		}
 		p.kick()
 	}
-	if on {
+	if !n.txOff() && !n.started.IsZero() {
 		n.sendHelloIn(n.jitter(200, 1000), true)
 		n.kickAll()
 	}
@@ -209,6 +239,7 @@ type xfer struct {
 	yield    bool          // the run was ended to let others in
 	has      spans         // what has arrived, by the receiver's lists
 	hasAt    Addr          // and which station has it
+	gave     time.Time     // when others last had a moment to send
 	ask      bool          // the next piece goes alone, to hear what has arrived
 	cuts     map[int]int   // the piece sizes used so far, by the number of pieces
 	hi       int           // one more than the highest piece sent so far
@@ -235,7 +266,7 @@ func (n *Node) start(it *Item) {
 		n.startIn(it, d+n.jitter(1000, 10000))
 		return
 	}
-	if n.Cfg.TxOff {
+	if n.txOff() {
 		n.step(it, "Waiting: transmit is switched off")
 		n.startIn(it, time.Minute)
 		return
@@ -290,6 +321,9 @@ func (x *xfer) begin() {
 		x.stumbled = x.stumbles(nb)
 	}
 	x.began = n.L.Now()
+	if x.hi == 0 {
+		x.gave = x.began
+	}
 	size := n.long() - HeaderSize - dataHeader
 	x.big = false
 	if nh, p, ok := n.nextHop(x.target, None); ok && nh == x.target && len(b) > size {
@@ -434,6 +468,7 @@ func (x *xfer) next() {
 			}
 			if yield := x.yield; yield {
 				x.yield = false
+				x.gave = x.n.L.Now()
 				if x.n.othersNear(target) {
 					x.timer.Stop()
 					// Longer than the latest moment a waiting station starts
@@ -479,6 +514,13 @@ func (x *xfer) faster() bool {
 func (x *xfer) wait() {
 	x.timer.Stop()
 	d := 70*time.Second + time.Duration(len(x.frags)*4)*time.Second
+	for _, p := range x.n.ports {
+		if p.longRange() {
+			// Some of the way may be by HF, at seven seconds a piece.
+			d = 120*time.Second + time.Duration(len(x.frags)*12)*time.Second
+			break
+		}
+	}
 	x.timer = x.n.after(d, func() {
 		if x.over {
 			return
@@ -719,6 +761,26 @@ func (n *Node) onStatus(f *Frame) {
 			return
 		}
 		x.polls++
+		if _, p, ok := n.nextHop(x.target, None); ok && p.otherAt.After(x.gave) {
+			x.gave = p.otherAt // another station has just had a turn
+		}
+		if n.L.Now().Sub(x.gave) > maxTurn && n.othersNear(x.target) {
+			// One run after another was answered with a list, which the
+			// next piece follows at once. Were it always so, a short message
+			// from another station would wait for the end of this one. That
+			// station reckons that the list is answered, and starts within
+			// about four seconds of it (see receive). The list is acknowledged
+			// meanwhile, or the far station would wait for the piece and
+			// answer no one else.
+			x.gave = n.L.Now()
+			target := x.target
+			x.timer = n.after(n.jitter(4200, 4600), func() {
+				if !x.over && x.target == target {
+					x.next()
+				}
+			})
+			return
+		}
 		if n.listOnly {
 			x.ran = true // it answers the list, so it goes without taking a turn
 		}
@@ -1215,6 +1277,10 @@ func (n *Node) CheckModem() error {
 
 // maxRun is the longest a run of unacknowledged pieces holds the channel.
 const maxRun = 12 * time.Second
+
+// maxTurn is the longest a message goes on, one run after another, without a
+// moment for other stations to start. It is looked at between runs.
+const maxTurn = 30 * time.Second
 
 // othersNear says whether any station but one has been heard in the last
 // quarter of an hour: someone a pause between runs could be of use to.

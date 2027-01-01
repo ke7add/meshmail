@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/binary"
+	"maps"
 	"math"
 	"time"
 )
@@ -27,6 +28,7 @@ func prioFor(f *Frame) int {
 }
 
 type txItem struct {
+	looks     int  // times a quick frame found the channel still busy
 	wide6     bool // sent in the wide layout on this try
 	six       int  // and at which wide step
 	step      int  // the speed step a full-size piece goes at on this try
@@ -45,6 +47,7 @@ type txItem struct {
 	wide      bool
 	done      func(bool)
 	again     func()      // a position report or board frame: starts its wait over if mail begins to move while it is queued
+	turnAt    time.Time   // since when it has waited for another radio of this station
 	hold      func() bool // for a board frame, says whether it must wait
 }
 
@@ -81,6 +84,72 @@ type port struct {
 	idWait   bool      // it is to be sent when the channel is free
 	idSince  time.Time // and has been since then
 	idTm     *Timer    // for what was sent since the last time
+	txOff    bool      // this radio only listens
+	turns    bool      // it takes turns with the others that are so marked
+	runTill  time.Time // pieces of a run are still leaving until then
+	upAt     time.Time // when it was last reported ready, see PortUp
+	askedAt  time.Time // when it last called everyone
+	asks     int       // and how many of those calls asked for an answer
+}
+
+// Upper is an extra a real modem offers: whether it is running.
+type Upper interface{ Up() bool }
+
+// Ranger is an extra a real modem offers: whether its radio is for long range,
+// on HF. The channel there is slow and shared by many far away, so what can be
+// spared is not sent on it, and a quicker radio is preferred where both reach.
+type Ranger interface{ LongRange() bool }
+
+func (p *port) longRange() bool {
+	r, ok := p.m.(Ranger)
+	return ok && r.LongRange()
+}
+
+// mute says whether this radio may not transmit: the station's switch is off,
+// or its own is. With several radios one whose modem is down counts too: what
+// is for it must find another way, or wait, and not be lost in it.
+func (p *port) mute() bool {
+	return p.n.Cfg.TxOff || p.txOff || len(p.n.ports) > 1 && !p.live()
+}
+
+// txOff says whether no radio of this station may transmit.
+func (n *Node) txOff() bool {
+	if n.Cfg.TxOff {
+		return true
+	}
+	for _, p := range n.ports {
+		if !p.txOff {
+			return false
+		}
+	}
+	return len(n.ports) > 0
+}
+
+// turnWait is the longest a radio waits for another that takes turns with it
+// only because something is on the other's channel, which may be others'
+// traffic without end.
+const turnWait = 20 * time.Second
+
+// mustWait says whether another radio that takes turns with this one is
+// transmitting, or is listening for something this one would drown out. An
+// acknowledgement waits only for a transmission.
+func (p *port) mustWait(ack bool, since time.Time) bool {
+	if !p.turns {
+		return false
+	}
+	now := p.n.L.Now()
+	for _, o := range p.n.ports {
+		if o == p || !o.turns {
+			continue
+		}
+		if o.sending || now.Before(o.runTill) {
+			return true
+		}
+		if !ack && (o.waiting != nil || o.m.Busy() && now.Sub(since) < turnWait) {
+			return true
+		}
+	}
+	return false
 }
 
 // Timed is an extra a real modem offers: how long its own frames take, and
@@ -264,12 +333,15 @@ func (p *port) slack() time.Duration {
 }
 
 func (p *port) idle() bool {
-	return !p.sending && p.waiting == nil && len(p.q) == 0 && !p.n.Cfg.TxOff
+	return !p.sending && p.waiting == nil && len(p.q) == 0 && !p.mute()
 }
 
 func (p *port) trace(step string, f *Frame, n int) {
 	if p.n.Cfg.Trace != nil {
 		p.n.Cfg.Trace(step, f, n)
+	}
+	if p.n.Cfg.TraceOn != nil {
+		p.n.Cfg.TraceOn(p.name, step, f, n)
 	}
 }
 
@@ -278,14 +350,16 @@ func (p *port) enqueue(t *txItem) {
 	// Nothing waits for the transmit switch. An acknowledgement or a call
 	// sent minutes late is of no use to anyone, and a pile of them would go
 	// out ahead of the first mail when the switch is turned on.
-	if len(p.q) >= 300 || p.n.Cfg.TxOff {
+	if len(p.q) >= 300 || p.mute() {
 		if t.done != nil {
 			t.done(false)
 		}
 		return
 	}
 	i := len(p.q)
-	for i > 0 && p.q[i-1].prio > t.prio {
+	for i > 0 && (p.q[i-1].prio > t.prio || t.quick && p.q[i-1].prio > prioAck && !p.q[i-1].quick) {
+		// What was told to go at once goes ahead of all but answers. A call
+		// that was waiting for the channel once kept it back for seconds.
 		i--
 	}
 	p.q = append(p.q, nil)
@@ -331,7 +405,7 @@ func (p *port) ack(f *Frame) {
 }
 
 func (p *port) next() *txItem {
-	if len(p.q) == 0 || p.sending || p.n.Cfg.TxOff {
+	if len(p.q) == 0 || p.sending || p.mute() {
 		return nil
 	}
 	// While an answer is awaited only acknowledgements go out. A receipt sent
@@ -367,12 +441,18 @@ func (p *port) kick() {
 				gap += p.n.jitter(0, 2400)
 			}
 		}
-	case t.tries == 0 && p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && p.n.othersNear(t.f.Next):
+	case (t.tries == 0 || p.lost%2 == 1) && p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && !isList(t.f) && p.n.othersNear(t.f.Next):
 		// The last frame from here went unanswered, most likely because
-		// another station sent at the same moment. A new frame, such as the
-		// next try at a run of pieces, would otherwise go out at once, and
-		// so would the other station's: again and again.
-		gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
+		// another station sent at the same moment. That station is about to
+		// go on too. As above they go by the order of their callsigns, each
+		// leaving the ones before it long enough to be heard. Stations that
+		// do not all hear each other may reckon that order differently, so
+		// every second wait is drawn instead.
+		if p.lost%2 == 1 {
+			gap = p.n.jitter(50, 300) + time.Duration(p.turn())*1500*time.Millisecond
+		} else {
+			gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
+		}
 	case t.quick && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
@@ -398,8 +478,24 @@ func (p *port) kick() {
 	p.tryTm = p.n.after(gap, p.attempt)
 }
 
+// turn is this station's place in the order of callsigns among those heard on
+// this radio in the last quarter of an hour, counted from 0 and 3 at most.
+func (p *port) turn() int {
+	k, now := 0, p.n.L.Now()
+	for a, nb := range p.n.nb {
+		if lk := nb.Links[p.i]; lk != nil && now.Sub(lk.Heard) < 15*time.Minute && bytes.Compare(a[:], p.n.Cfg.Call[:]) < 0 {
+			k++
+		}
+	}
+	return min(k, 3)
+}
+
 func (p *port) attempt() {
 	p.tryTm = nil
+	if p.mute() {
+		p.drop() // its modem has gone since, or been switched off
+		return
+	}
 	t := p.next()
 	if t == nil {
 		return
@@ -465,10 +561,28 @@ func (p *port) attempt() {
 		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
 		if t.prio == prioAck {
 			gap = p.n.jitter(60, 200)
+		} else if t.quick && t.tries == 0 && t.looks < 8 {
+			// The channel was handed to this station, and what it hears is
+			// most likely the last of the answer that did so. Waiting longer
+			// would run into whoever reckons that the turn is over.
+			t.looks++
+			gap = p.n.jitter(60, 200)
 		}
 		p.tryTm = p.n.after(gap, p.attempt)
 		return
 	}
+	if t.turnAt.IsZero() {
+		t.turnAt = p.n.L.Now()
+	}
+	if p.mustWait(t.prio == prioAck, t.turnAt) {
+		gap := p.n.jitter(100, 400)
+		if t.prio == prioAck {
+			gap = p.n.jitter(40, 100)
+		}
+		p.tryTm = p.n.after(gap, p.attempt)
+		return
+	}
+	t.turnAt = time.Time{}
 	p.q = p.q[1:]
 	p.transmit(t)
 }
@@ -535,6 +649,10 @@ func (p *port) transmit(t *txItem) {
 		// the far station reports a signal strong enough for it.
 		r := p.m.(Rated)
 		t.big = unicast && len(data) > n.long()
+		if p.longRange() && !t.big {
+			// On HF the steps have pieces of one size and differ in speed.
+			t.big = unicast && t.f.Type == TData && len(data) > r.Room(-1) && n.rung(p, t.f.Next) > 0
+		}
 		t.step = 0
 		if t.big {
 			t.step = n.rung(p, t.f.Next)
@@ -610,6 +728,11 @@ func (p *port) transmit(t *txItem) {
 		p.trace("sent", t.f, len(data))
 		p.sending = false
 		p.lastAir = n.L.Now()
+		p.runTill = time.Time{}
+		if t.f.NoAck && t.f.Type == TData {
+			// The modem may have been handed the piece and not sent it yet.
+			p.runTill = p.lastAir.Add(p.air(len(data), t.wide) + time.Second)
+		}
 		p.sentOne()
 		if unicast && !t.f.NoAck {
 			p.waiting = t
@@ -883,25 +1006,30 @@ func (p *port) load() float64 {
 // said is false when the neighbour answered without a signal report, as
 // versions before 0.3.4 do.
 func (n *Node) Probe(to Addr, size int, done func(ok, said bool, snr float64)) {
-	n.probe(to, size, true, done)
+	n.probe(-1, to, size, true, done)
 }
 
 // Measure is Probe for trying out a setting, such as a transmit level: the
 // reading is reported but is not taken as how the link is.
 func (n *Node) Measure(to Addr, size int, done func(ok, said bool, snr float64)) {
-	n.probe(to, size, false, done)
+	n.probe(-1, to, size, false, done)
 }
 
-func (n *Node) probe(to Addr, size int, counts bool, done func(ok, said bool, snr float64)) {
+// MeasureOn is Measure on one radio of several, counted from 0.
+func (n *Node) MeasureOn(radio int, to Addr, size int, done func(ok, said bool, snr float64)) {
+	n.probe(radio, to, size, false, done)
+}
+
+func (n *Node) probe(radio int, to Addr, size int, counts bool, done func(ok, said bool, snr float64)) {
 	var p *port
 	if nb := n.nb[to]; nb != nil {
-		for i, lk := range nb.Links {
-			if lk != nil && p == nil {
-				p = n.ports[i]
+		for i, q := range n.ports {
+			if nb.Links[i] != nil && p == nil && (radio < 0 || radio == i) {
+				p = q
 			}
 		}
 	}
-	if p == nil || n.Cfg.TxOff || n.stopped {
+	if p == nil || p.mute() || n.stopped {
 		done(false, false, 0)
 		return
 	}
@@ -924,10 +1052,13 @@ func (n *Node) probe(to Addr, size int, counts bool, done func(ok, said bool, sn
 // LevelChanged tells the mesh that this station's transmit audio changed, so
 // what neighbours said about hearing it no longer holds. The next long
 // message asks again before choosing a speed.
-func (n *Node) LevelChanged() {
+func (n *Node) LevelChanged() { n.LevelChangedOn(-1) }
+
+// LevelChangedOn is the same for one radio, counted from 0.
+func (n *Node) LevelChangedOn(radio int) {
 	for _, nb := range n.nb {
-		for _, lk := range nb.Links {
-			if lk != nil {
+		for i, lk := range nb.Links {
+			if lk != nil && (radio < 0 || radio == i) {
 				lk.TheirAt = time.Time{}
 				// A step that failed at the old level may do at the new one.
 				lk.bans, lk.holds, lk.loss = nil, nil, nil
@@ -955,6 +1086,7 @@ func table(r Rated, lk *Link) int {
 // luck, and it drops when the share lost passes 15 in 100, which two losses
 // within seven pieces do.
 func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
+	lk.remember(n.L.Now(), true)
 	lk.stumbles++
 	lk.cleanRun = 0
 	if n.L.Now().Sub(p.otherAt) < 30*time.Second {
@@ -986,6 +1118,7 @@ func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
 // step now in use. The fastest step is left alone far longer: see topHold.
 func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	now := n.L.Now()
+	lk.remember(now, false)
 	if now.Sub(p.otherAt) < 30*time.Second {
 		return n.rung(p, to)
 	}
@@ -1020,6 +1153,58 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	}
 	n.logf("Speed step %d to %s is losing pieces, one step down for %d seconds", step, to, int(hold.Seconds()))
 	return step - 1
+}
+
+// speeds is what a link knows of its speed steps, kept from before a loss.
+type speeds struct {
+	at     time.Time // of the first loss since
+	losses int
+	bans   map[int]time.Time
+	holds  map[int]time.Duration
+	loss   map[int]float64
+	boost  int
+	clean  [2]int
+}
+
+const (
+	metWithin = 90 * time.Second // a loss older than this is not looked at again
+	metGap    = 12 * time.Second // their mail follows ours this closely if it was waiting: a turn, a link test or a full piece
+	metMost   = 2                // more losses than this in a row are not one collision
+)
+
+// remember keeps what is known of the steps before a loss changes it, in case
+// the loss turns out to have been a collision.
+func (lk *Link) remember(now time.Time, loss bool) {
+	if b := lk.before; b == nil || now.Sub(b.at) > metWithin {
+		lk.before = &speeds{at: now, bans: maps.Clone(lk.bans), holds: maps.Clone(lk.holds), loss: maps.Clone(lk.loss),
+			boost: lk.boost, clean: [2]int{lk.cleanRun, lk.cleanStep}}
+	}
+	if loss {
+		lk.before.losses++
+	}
+}
+
+// metTheirs is called when mail, or the link test before it, comes from a
+// station. If a piece to that station was lost a moment ago and its mail
+// follows on the same exchange, it had mail to send too: the two most likely
+// met, which says nothing about the speed. What was known of the steps before
+// is put back. Without this, two stations that began together round after
+// round on the air went from step 11 to step 8 with a signal as good as ever.
+func (n *Node) metTheirs(p *port, a Addr) {
+	lk, now := n.link(p, a), n.L.Now()
+	if lk == nil || lk.before == nil {
+		return
+	}
+	b := lk.before
+	if now.Sub(b.at) <= metWithin && b.losses <= metMost && now.Sub(p.lastMail) <= metGap {
+		was := n.rung(p, a)
+		lk.bans, lk.holds, lk.loss, lk.boost = b.bans, b.holds, b.loss, b.boost
+		lk.cleanRun, lk.cleanStep = b.clean[0], b.clean[1]
+		if k := n.rung(p, a); k > was {
+			n.logf("The lost piece met mail from %s, so back to speed step %d", a, k)
+		}
+	}
+	lk.before = nil
 }
 
 // topHold is how long the fastest step is left alone once it has failed, twice

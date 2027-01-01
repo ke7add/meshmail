@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	"meshmail/aprs"
 	"meshmail/core"
+	"meshmail/gps"
 	"meshmail/maps"
 	"meshmail/radio"
 	"meshmail/sim"
@@ -38,9 +40,10 @@ type Settings struct {
 	Hold       bool             `json:"hold"` // keep mail for other stations
 	Off        map[string]bool  `json:"off"`  // simulated stations switched off
 	AutoUpdate bool             `json:"autoUpdate"`
-	UpdateURL  string           `json:"updateUrl"` // empty means the built-in address
-	Testing    bool             `json:"testing"`   // take testing versions too, not only stable ones
-	Radio      radio.Config     `json:"radio"`     // for mode radio
+	UpdateURL  string           `json:"updateUrl"`            // empty means the built-in address
+	Testing    bool             `json:"testing"`              // take testing versions too, not only stable ones
+	Radio      radio.Config     `json:"radio"`                // for mode radio: the first one
+	More       []radio.Config   `json:"moreRadios,omitempty"` // and any others
 	APRS       aprsSettings     `json:"aprs"`
 	Board      core.BoardConfig `json:"board"` // the bulletin board, if this station is a cloud
 }
@@ -62,7 +65,7 @@ type engine struct {
 	host     *sim.Host
 	hostErr  string
 	guest    *sim.Guest
-	link     *radio.Link // a real modem, in mode radio
+	links    []*radio.Link // real modems, one for each radio, in mode radio
 	stations []*practiceStation
 	gate     *aprs.Gate // to the internet, when the owner has switched it on
 }
@@ -77,7 +80,8 @@ type App struct {
 	up    *Updater
 	tune  tuneView // the last transmit level test
 	maps  *maps.Store
-	old   []string // earlier callsigns with mail on this computer
+	gps   *gps.Receiver // nil unless the owner has chosen one
+	old   []string      // earlier callsigns with mail on this computer
 }
 
 func OpenApp(dir string) (*App, error) {
@@ -114,6 +118,7 @@ func OpenApp(dir string) (*App, error) {
 		}
 		os.Remove(note)
 	}
+	a.startGPS()
 	if a.set.Call != "" {
 		if err := a.start(); err != nil {
 			a.err = err.Error()
@@ -147,25 +152,24 @@ func (a *App) start() error {
 	place := sim.Places[s.Place]
 	cfg := core.Config{Call: call, Role: role, Wide: !s.Narrow, TxOff: s.TxOff, HopLimit: s.HopLimit, Mailbox: s.Hold}
 	if s.Mode == "radio" {
-		cfg.Trace = a.trace.add
+		if len(s.More) == 0 {
+			cfg.Trace = a.trace.add
+		} else {
+			cfg.TraceOn = a.trace.addOn
+		}
 	}
 	cfg.Lat, cfg.Lon = latlon(place.X, place.Y)
 	var ports []core.Port
 	if s.Mode == "radio" {
 		cfg.Lat, cfg.Lon = 0, 0 // a real station's position is not known yet
 		e.loop = core.NewLoop(now)
-		rc := s.Radio
-		rc.Defaults()
-		rc.Call = call.String()
-		rc.Audio = os.Getenv("MESHMAIL_RADIO_AUDIO") // tests only: audio over TCP in place of a sound card
-		bin := ""
-		if rc.Kind == "builtin" {
-			if bin, err = radio.Unpack(filepath.Join(a.dir, "modem")); err != nil {
-				return err
-			}
+		for i, rc := range s.radios() {
+			rc.Refresh() // a sound card may have another name since the last start
+			s.setRadio(i, rc)
 		}
-		e.link = radio.New(e.loop, rc, bin)
-		ports = append(ports, core.Port{Name: "radio", Modem: e.link})
+		if ports, err = a.startLinks(e, call.String()); err != nil {
+			return err
+		}
 	} else if s.Mode == "join" {
 		e.loop = core.NewLoop(now)
 		e.guest = sim.Join(e.loop, s.Join, call.String(), role, s.Place)
@@ -198,17 +202,9 @@ func (a *App) start() error {
 	}
 	e.node = core.NewNode(e.loop, cfg, store, ports, now.UnixNano())
 	e.loop.SetSpeed(s.Speed)
-	if e.link != nil {
+	if e.links != nil {
 		e.loop.SetSpeed(1)
-		up := false
-		go e.link.Run(func() {
-			if !up {
-				up = true
-				e.node.Start()
-			} else {
-				e.node.Reconnected()
-			}
-		})
+		e.runLinks()
 	} else if e.guest != nil {
 		up := false
 		go e.guest.Run(func() {
@@ -325,8 +321,8 @@ func (a *App) stop() {
 	if e.guest != nil {
 		e.guest.Stop()
 	}
-	if e.link != nil {
-		e.link.Stop()
+	for _, k := range e.links {
+		k.Stop()
 	}
 	e.loop.Do(func() {
 		e.node.Stop()
@@ -373,7 +369,9 @@ type frameTrace struct {
 	lines []string
 }
 
-func (t *frameTrace) add(step string, f *core.Frame, n int) {
+func (t *frameTrace) add(step string, f *core.Frame, n int) { t.addOn("", step, f, n) }
+
+func (t *frameTrace) addOn(radio, step string, f *core.Frame, n int) {
 	if step == "queued" {
 		return
 	}
@@ -382,6 +380,9 @@ func (t *frameTrace) add(step string, f *core.Frame, n int) {
 		s += fmt.Sprintf(" (%s>%s)", f.Src, f.Dst)
 	}
 	s += fmt.Sprintf(" id %08x n %d", f.ID, n)
+	if radio != "" {
+		s += " on " + radio
+	}
 	t.mu.Lock()
 	if t.lines = append(t.lines, s); len(t.lines) > 600 {
 		t.lines = append([]string(nil), t.lines[len(t.lines)-400:]...)
@@ -405,8 +406,14 @@ func (a *App) Change(b []byte) error {
 	for k, v := range a.set.Off {
 		next.Off[k] = v
 	}
+	next.More = nil // or the new list would be read into the old one's entries
 	if err := json.Unmarshal(b, &next); err != nil {
 		return errors.New("Those settings could not be read.")
+	}
+	if next.More == nil {
+		next.More = a.set.More
+	} else if len(next.More) == 0 {
+		next.More = nil
 	}
 	next.Join = strings.TrimSpace(next.Join)
 	call, err := core.ParseAddr(next.Call)
@@ -432,16 +439,14 @@ func (a *App) Change(b []byte) error {
 		}
 	}
 	old := a.set
-	if a.tune.Running && (next.Radio != old.Radio || next.Mode != old.Mode || next.Call != old.Call) {
+	if a.tune.Running && (!slices.Equal(next.radios(), old.radios()) || next.Mode != old.Mode || next.Call != old.Call) {
 		return errors.New("A transmit level test is running. Wait for it to finish, about two minutes.")
 	}
 	if next.Mode == "radio" {
-		next.Radio.Defaults()
-		if err := next.Radio.Check(); err != nil {
-			return err
-		}
-		if next.Radio.Kind == "builtin" && !radio.HasBuiltin() {
-			return errors.New("This build of SkyHop73 has no built-in modem for this kind of computer. Choose “Another modem” and give its address.")
+		if old.Mode != "radio" || !slices.Equal(next.radios(), old.radios()) {
+			if err := next.checkRadios(&old); err != nil {
+				return err
+			}
 		}
 		next.Speed = 1
 		if old.Mode != "radio" {
@@ -455,6 +460,12 @@ func (a *App) Change(b []byte) error {
 	// of the transmit switch.
 	if next.APRS != old.APRS || next.Call != old.Call {
 		if err := next.APRS.check(a, next.Call); err != nil {
+			return err
+		}
+	}
+	gpsSame := next.APRS.GPS == old.APRS.GPS && slices.Equal(next.keyPorts(), old.keyPorts())
+	if !gpsSame {
+		if err := gps.CheckChoice(next.APRS.GPS, next.keyPorts()...); err != nil {
 			return err
 		}
 	}
@@ -472,15 +483,14 @@ func (a *App) Change(b []byte) error {
 		a.set = old
 		return fmt.Errorf("The settings could not be saved: %w", err)
 	}
-	// The transmit level alone changes while the modem runs.
-	radioSame := next.Radio == old.Radio
-	if a.eng != nil && a.eng.link != nil && !radioSame && next.Radio.Kind == "builtin" {
-		r := next.Radio
-		r.TxLevel = old.Radio.TxLevel
-		if r == old.Radio && a.eng.link.SetLevel(next.Radio.TxLevel) {
-			radioSame = true
-			a.eng.loop.Do(a.eng.node.LevelChanged)
-		}
+	if !gpsSame {
+		a.startGPS() // before the modem, which may want the port it had
+	}
+	// Levels, names and switches change while the modems run.
+	was, now := old.radios(), next.radios()
+	radioSame := slices.Equal(was, now)
+	if a.eng != nil && a.eng.links != nil && !radioSame && next.Mode == "radio" && next.Call == old.Call && sameModems(was, now) {
+		radioSame = a.eng.applyRadios(was, now)
 	}
 	if a.eng == nil || next.Call != old.Call || next.Mode != old.Mode || next.Role != old.Role || next.Place != old.Place ||
 		next.Join != old.Join || next.Share != old.Share || next.Hold != old.Hold || next.Mode == "radio" && !radioSame {
@@ -490,6 +500,11 @@ func (a *App) Change(b []byte) error {
 		// Each callsign has its own folder, where the station keeps them.
 		if call, err := core.ParseAddr(next.Call); err == nil {
 			os.Remove(filepath.Join(a.dir, "stations", call.String(), "neighbors.json"))
+			if next.Mode != old.Mode || next.Join != old.Join {
+				// Places stay known over a change of setup, but not those
+				// of made-up stations once on a real radio.
+				os.Remove(filepath.Join(a.dir, "stations", call.String(), "positions.json"))
+			}
 		}
 		if err := a.start(); err != nil {
 			a.err = err.Error()
@@ -501,7 +516,7 @@ func (a *App) Change(b []byte) error {
 		a.startGate()
 	}
 	return a.do(func(e *engine) error {
-		if next.APRS != old.APRS {
+		if next.APRS != old.APRS || !gpsSame {
 			a.sharePosition(e.node)
 		}
 		if next.TxOff != old.TxOff {
@@ -657,7 +672,8 @@ type State struct {
 	Link     string                 `json:"link"`
 	LinkOK   bool                   `json:"linkOk"`
 	Update   UpdateView             `json:"update"`
-	Radio    radioView              `json:"radio"`
+	Radio    radioView              `json:"radio"`  // the first
+	Radios   []radioView            `json:"radios"` // all of them, in mode radio
 	APRS     aprsView               `json:"aprs"`
 	Map      mapView                `json:"map"`
 	Boards   *core.BoardsView       `json:"boards"`
@@ -666,6 +682,8 @@ type State struct {
 
 // radioView is what the screens show about a real modem.
 type radioView struct {
+	Name    string   `json:"name"`
+	Off     bool     `json:"off"`     // its owner has switched it off, so that other programs can use it
 	Builtin bool     `json:"builtin"` // this build carries modem73 for this computer
 	Modem73 string   `json:"modem73"` // its version
 	On      bool     `json:"on"`      // a real modem is in use
@@ -731,14 +749,12 @@ func (a *App) State(view string) *State {
 			s.Link, s.LinkOK = e.guest.Status()
 			s.Settings.Speed = e.loop.Speed()
 		}
-		if e.link != nil {
-			r := &s.Radio
-			r.On = true
-			r.Status, r.OK = e.link.Status()
-			r.Lines, r.Level, r.Keyed = e.link.Detail()
-			r.Live, r.Now, r.Quiet, r.Stuck = e.link.Sense()
-			r.Open, r.Idle, r.Hiss = e.link.Squelch()
-			s.Link, s.LinkOK = r.Status, r.OK
+		if e.links != nil {
+			s.Radios = e.radioViews(&a.set)
+			first := s.Radios[0]
+			first.Builtin, first.Modem73, first.Tune = s.Radio.Builtin, s.Radio.Modem73, s.Radio.Tune
+			s.Radio = first
+			s.Link, s.LinkOK = linkWords(s.Radios)
 		}
 		return nil
 	})
@@ -759,7 +775,7 @@ func localAddresses() []string {
 // Devices lists the sound cards and keying interfaces the built-in modem can
 // see. Nothing is opened or keyed.
 func (a *App) Devices() (radio.Devices, error) {
-	bin, err := radio.Unpack(filepath.Join(a.dir, "modem"))
+	bin, err := radio.Unpack(a.modemDir())
 	if err != nil {
 		return radio.Devices{}, err
 	}
@@ -767,7 +783,7 @@ func (a *App) Devices() (radio.Devices, error) {
 }
 
 // Close stops the station. Everything it needs is already on disk.
-func (a *App) Close() { a.maps.Close(); a.mu.Lock(); a.stop(); a.mu.Unlock() }
+func (a *App) Close() { a.maps.Close(); a.mu.Lock(); a.stop(); a.stopGPS(); a.mu.Unlock() }
 
 // Restart lets messages in progress finish, for up to two minutes, and hands
 // over to the launcher.
@@ -783,13 +799,20 @@ func (a *App) Restart() {
 		}
 	}
 	a.mu.Lock()
-	on := a.set.Mode == "radio" && !a.set.TxOff
+	on := a.set.txAfter(a.up != nil && a.up.older.Load())
 	a.mu.Unlock()
 	if on {
 		os.WriteFile(filepath.Join(a.dir, keepTxNote), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 	}
 	a.Close()
 	os.Exit(exitRestart)
+}
+
+// txAfter says whether transmit stays on over the restart to another version.
+// Versions before 0.3.25 know only the station's own switch and only FM: going
+// back to one, a first radio that only listens, or is on HF, must not send.
+func (s *Settings) txAfter(older bool) bool {
+	return s.Mode == "radio" && !s.TxOff && !(older && (s.Radio.Mute || s.Radio.Band == "hf"))
 }
 
 // keepTxNote is a file Restart leaves when transmit was on, so that the new
@@ -837,13 +860,15 @@ func (a *App) SelfCheck(url, password string) error {
 	}
 }
 
+func (a *App) modemDir() string { return filepath.Join(a.dir, "modem") }
+
 // Record saves the last 40 seconds of the radio's receive audio and gives the file.
-func (a *App) Record() (string, error) {
+func (a *App) Record(i int) (string, error) {
 	a.mu.Lock()
 	e := a.eng
 	a.mu.Unlock()
-	if e == nil || e.link == nil {
+	if e == nil || i < 0 || i >= len(e.links) {
 		return "", errors.New("This needs a real radio with the built-in modem.")
 	}
-	return e.link.Record()
+	return e.links[i].Record()
 }

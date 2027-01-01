@@ -18,11 +18,16 @@ type mapView struct {
 	Lon  float64 `json:"lon"`
 }
 
-// here is this station's place: what its owner entered, whether shared or
-// not, or else its place in the practice region.
+// here is this station's place: from its GPS, or what its owner entered,
+// whether shared or not, or else its place in the practice region.
 func (a *App) here(lat, lon float64) mapView {
 	if p := a.set.APRS; p.Lat != 0 || p.Lon != 0 {
 		lat, lon = p.Lat, p.Lon
+	}
+	if a.gps != nil {
+		if f, ok := a.gps.Fix(); ok {
+			lat, lon = f.Lat, f.Lon
+		}
 	}
 	v := mapView{Lat: lat, Lon: lon, Here: lat != 0 || lon != 0}
 	v.View = a.maps.View(lat, lon, v.Here)

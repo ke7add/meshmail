@@ -80,7 +80,7 @@ func Unpack(dir string) (string, error) {
 type Devices struct {
 	In    []Device `json:"in"`
 	Out   []Device `json:"out"`
-	CM108 []string `json:"cm108"`
+	CM108 []Device `json:"cm108"`
 }
 
 type Device struct {
@@ -91,7 +91,7 @@ type Device struct {
 // ListDevices asks the built-in modem which sound cards and CM108 keying
 // interfaces this computer has. It does not open or key anything.
 func ListDevices(bin string) (Devices, error) {
-	d := Devices{In: []Device{}, Out: []Device{}, CM108: []string{}}
+	d := Devices{In: []Device{}, Out: []Device{}, CM108: []Device{}}
 	if bin == "" {
 		return d, errors.New("This build has no built-in modem.")
 	}
@@ -152,19 +152,89 @@ func parseAudio(out string) (in, o []Device) {
 			if id == "default" {
 				name = "The computer's usual sound card"
 			}
-			*cur = append(*cur, Device{id, name})
+			d := Device{ID: id, Name: name}
+			if at := steady(id); at != id {
+				d.Name += ", USB socket " + socketName(at)
+			}
+			*cur = append(*cur, d)
 		}
 	}
 	return
 }
 
-func parseCM108(out string) []string {
-	var l []string
+func parseCM108(out string) []Device {
+	var l []Device
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") {
-			l = append(l, strings.TrimSpace(line))
+			l = append(l, Device{Name: strings.TrimSpace(line)})
+		} else if v, ok := strings.CutPrefix(strings.TrimSpace(line), "path:"); ok && len(l) > 0 {
+			l[len(l)-1].ID = steadyChip(strings.TrimSpace(v))
 		}
 	}
 	return l
+}
+
+// socketName is the socket in a name that steady made.
+func socketName(id string) string {
+	s, _, _ := strings.Cut(strings.TrimPrefix(id, "usb:"), "/")
+	return s
+}
+
+// Settle notes which USB socket each sound card is in, for a station where two
+// could change places. old is what this radio was set to before.
+func (c *Config) Settle(old Config) {
+	fix := func(now string, at *string, was, wasAt string) {
+		if now == was && wasAt != "" {
+			*at = wasAt
+		} else if *at = ""; steady(now) != now {
+			*at = steady(now)
+		}
+	}
+	fix(c.In, &c.InAt, old.In, old.InAt)
+	fix(c.Out, &c.OutAt, old.Out, old.OutAt)
+}
+
+// Refresh puts the names the cards have now into In and Out.
+func (c *Config) Refresh() {
+	for _, v := range []struct{ id, at *string }{{&c.In, &c.InAt}, {&c.Out, &c.OutAt}} {
+		if *v.at != "" {
+			if s, err := cardNow(*v.at); err == nil {
+				*v.id = s
+			}
+		}
+	}
+}
+
+// chip is the keying chip to use: the one chosen, or the one on the interface
+// that the transmit sound goes to, if that is known.
+func (c Config) chip() string {
+	if c.Chip == "" && c.OutAt != "" {
+		return "usb:" + socketName(c.OutAt)
+	}
+	return c.Chip
+}
+
+// Clash says what two radios of one station cannot share, or "".
+func (c Config) Clash(o Config, samePort func(a, b string) bool) string {
+	key := func(c Config) string {
+		if c.Kind == "builtin" && (c.PTT == "com" || c.PTT == "cat" && c.Cat != "rigctld") {
+			return c.ComPort
+		}
+		return ""
+	}
+	both := c.Kind == "builtin" && o.Kind == "builtin"
+	switch {
+	case both && c.Audio == "" && (c.In == o.In || c.Out == o.Out):
+		return "the same sound card. Each needs one of its own"
+	case both && samePort(key(c), key(o)):
+		return "the same serial port. Each needs one of its own"
+	case both && c.PTT == "cm108" && o.PTT == "cm108" && (c.chip() == o.chip() || c.chip() == "" || o.chip() == ""):
+		return "the same keying chip, or none was chosen. Choose a different chip for each"
+	case both && c.PTT == "cat" && o.PTT == "cat" && c.Cat == "rigctld" && o.Cat == "rigctld" && c.Addr == o.Addr:
+		return "the same rigctld address. Each needs one of its own"
+	case c.Kind == "kiss" && o.Kind == "kiss" && c.Addr == o.Addr:
+		return "the same modem address. Each needs a modem of its own"
+	}
+	return ""
 }

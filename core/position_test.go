@@ -92,3 +92,55 @@ func TestPositionTrust(t *testing.T) {
 		t.Fatal("took a report signed with a different key")
 	}
 }
+
+func TestPositionMotion(t *testing.T) {
+	p := Position{Lat: 44.05823, Lon: -121.31531, Symbol: "/>", Comment: "van", Fix: time.Unix(1798761600, 0), Motion: true, Speed: 26.8, Course: 271, High: true, Alt: -12, limit: 2}
+	b := p.encode()
+	if q, err := decodePosition(b); err != nil || q != p {
+		t.Errorf("%+v, %v", q, err)
+	}
+	for _, n := range []int{1, 2, 3, 5} {
+		if _, err := decodePosition(b[:len(b)-n]); err == nil {
+			t.Errorf("took one that is %d bytes short", n)
+		}
+	}
+	// Each alone, and the form 0.3.23 sends.
+	for _, f := range []func(*Position){func(p *Position) { p.High, p.Alt = false, 0 }, func(p *Position) { p.Motion, p.Speed, p.Course = false, 0, 0 },
+		func(p *Position) { p.High, p.Alt, p.Motion, p.Speed, p.Course = false, 0, false, 0, 0 }} {
+		w := p
+		f(&w)
+		if q, err := decodePosition(w.encode()); err != nil || q != w {
+			t.Errorf("%+v, %v", q, err)
+		}
+	}
+}
+
+func TestEarly(t *testing.T) {
+	now := time.Now()
+	at := func(speed, course float64) Position {
+		return Position{Lat: 44, Lon: -121, Motion: true, Speed: speed, Course: course}
+	}
+	far := at(0, 0)
+	far.Lat += .01
+	for _, c := range []struct {
+		what    string
+		was, is Position
+		ago     time.Duration
+		want    bool
+	}{
+		{"highway, 2:50", at(30, 90), at(30, 90), 170 * time.Second, false},
+		{"highway, 3:00", at(30, 90), at(30, 90), 180 * time.Second, true},
+		{"town, 3:00", at(13.5, 90), at(13.5, 90), 180 * time.Second, false},
+		{"town, 6:00", at(13.5, 90), at(13.5, 90), 361 * time.Second, true},
+		{"corner", at(13.5, 350), at(13.5, 80), 121 * time.Second, true},
+		{"corner too soon", at(13.5, 350), at(13.5, 80), 110 * time.Second, false},
+		{"slight bend over north", at(13.5, 350), at(13.5, 10), 121 * time.Second, false},
+		{"walking, course wanders", at(1.5, 0), at(1.5, 90), 121 * time.Second, false},
+		{"stopped somewhere new", at(13.5, 90), far, 121 * time.Second, true},
+		{"still standing", at(0, 90), at(.3, 270), time.Hour, false},
+	} {
+		if got := (posMark{now.Add(-c.ago), c.was}).early(c.is, now); got != c.want {
+			t.Errorf("%s: %v", c.what, got)
+		}
+	}
+}

@@ -53,7 +53,7 @@ func TestLevelTest(t *testing.T) {
 		return a
 	}
 	a, b := start("W7AAA"), start("W7BBB")
-	if err := a.LevelTest("W7BBB"); err == nil {
+	if err := a.LevelTest(0, "W7BBB"); err == nil {
 		t.Fatal("the test started with transmit off")
 	}
 	// The far station is set well; ours is at the default, which overdrives.
@@ -79,13 +79,13 @@ func TestLevelTest(t *testing.T) {
 		}
 		return false
 	})
-	if err := a.LevelTest("W7BBB"); err != nil {
+	if err := a.LevelTest(0, "W7BBB"); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Change([]byte(`{"radio":{"txLevel":50}}`)); err == nil {
 		t.Error("the level could be changed by hand during the test")
 	}
-	if err := a.LevelTest("W7BBB"); err == nil {
+	if err := a.LevelTest(0, "W7BBB"); err == nil {
 		t.Error("a second test started during the first")
 	}
 	wait(t, "the level test ends", 6*time.Minute, func() bool { return !a.State("").Radio.Tune.Running })

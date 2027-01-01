@@ -81,6 +81,11 @@ type Report struct {
 	Symbol   string // two characters
 	Comment  string
 	Fix      time.Time
+	Motion   bool    // Speed and Course are known
+	Speed    float64 // metres a second
+	Course   float64 // degrees
+	High     bool    // Alt is known
+	Alt      float64 // metres
 }
 
 // packet writes a report as APRS-IS wants it: no time stamp, no messaging.
@@ -93,7 +98,23 @@ func (r Report) packet(login string) string {
 	}
 	lat, a := degrees(r.Lat, 2, "NS")
 	lon, b := degrees(r.Lon, 3, "EW")
-	return fmt.Sprintf("%s>%s,%s:!%s%c%s%c%s!w%c%c!", r.Call, tocall, path, lat, r.Symbol[0], lon, r.Symbol[1], r.Comment, a, b)
+	// Course and speed in knots come first in the comment, and height in feet
+	// anywhere in it. North is 360, as 0 means the course is not known.
+	before, after := "", ""
+	if r.Motion {
+		c := (int(math.Round(r.Course))%360 + 360) % 360
+		if c == 0 {
+			c = 360
+		}
+		if r.Speed < 0.5 {
+			c = 0
+		}
+		before = fmt.Sprintf("%03d/%03d", c, int(min(math.Round(r.Speed*3600/1852), 999)))
+	}
+	if r.High && r.Alt >= 0 {
+		after = fmt.Sprintf("/A=%06d", int(math.Round(r.Alt/0.3048)))
+	}
+	return fmt.Sprintf("%s>%s,%s:!%s%c%s%c%s%s%s!w%c%c!", r.Call, tocall, path, lat, r.Symbol[0], lon, r.Symbol[1], before, r.Comment, after, a, b)
 }
 
 // degrees gives degrees and minutes to a hundredth, about 18 metres, and the
