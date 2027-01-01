@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,5 +37,29 @@ func TestTransmitKeptAcrossUpdate(t *testing.T) {
 			t.Errorf("%s: the note was not removed", c.name)
 		}
 		a.Close()
+	}
+}
+
+// A version that does not know a radio's own switch, or HF, must not find
+// transmit on for it.
+func TestTransmitGoingBack(t *testing.T) {
+	for _, c := range []struct {
+		radio       string
+		older, want bool
+	}{
+		{`{}`, true, true}, {`{"mute":true}`, true, false}, {`{"band":"hf"}`, true, false},
+		{`{"mute":true}`, false, true}, {`{"band":"hf"}`, false, true},
+	} {
+		s := Settings{Mode: "radio"}
+		if err := json.Unmarshal([]byte(c.radio), &s.Radio); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.txAfter(c.older); got != c.want {
+			t.Errorf("%s, to an older version %v: transmit on %v", c.radio, c.older, got)
+		}
+		s.TxOff = true
+		if s.txAfter(c.older) {
+			t.Error("transmit was off and is on after the restart")
+		}
 	}
 }

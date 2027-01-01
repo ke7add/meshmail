@@ -799,13 +799,20 @@ func (a *App) Restart() {
 		}
 	}
 	a.mu.Lock()
-	on := a.set.Mode == "radio" && !a.set.TxOff
+	on := a.set.txAfter(a.up != nil && a.up.older.Load())
 	a.mu.Unlock()
 	if on {
 		os.WriteFile(filepath.Join(a.dir, keepTxNote), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 	}
 	a.Close()
 	os.Exit(exitRestart)
+}
+
+// txAfter says whether transmit stays on over the restart to another version.
+// Versions before 0.3.25 know only the station's own switch and only FM: going
+// back to one, a first radio that only listens, or is on HF, must not send.
+func (s *Settings) txAfter(older bool) bool {
+	return s.Mode == "radio" && !s.TxOff && !(older && (s.Radio.Mute || s.Radio.Band == "hf"))
 }
 
 // keepTxNote is a file Restart leaves when transmit was on, so that the new

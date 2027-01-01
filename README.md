@@ -263,7 +263,9 @@ radio's transmitter can damage another's receiver.
 
 On Linux, two sound interfaces of the same kind are told apart by the USB
 socket they are in, so keep each in its own. Version 0.3.24 knows only the
-first radio. Going back to it leaves the others out until you update again.
+first radio, and only FM, so keep a VHF one first. Going back to it leaves the
+others out, and changing any setting there forgets them. Transmit is then off
+if the first radio only listened or was on HF.
 
 ### HF
 
