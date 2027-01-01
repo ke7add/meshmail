@@ -183,6 +183,8 @@ From 0.3.25:
 From 0.3.26:
 
 - Live keyboard chat with everyone in reach: see "Chat" below.
+- When both stations send at the same moment, the one that goes second keeps its
+  speed too. In 0.3.25 only the first one did.
 - Fewer screens in the menu, and every setting in one place, under Setup.
 - The transmit level test shows again. 0.3.25 put stray text in its place.
 
