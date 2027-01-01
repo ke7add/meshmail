@@ -214,6 +214,7 @@ type Node struct {
 	foldPort   *port
 	folded     bool
 	listOnly   bool      // a list of missing pieces is being handled that the re-sent piece may acknowledge
+	roomTill   time.Time // until then no message of ours goes on: others have a moment to send
 	listComes  bool      // the piece just acknowledged was answered with such a list, which is handled next
 	resent     bool      // and the piece has been queued
 	introSoft  bool      // the same, for a station already known that asked again
@@ -1010,7 +1011,12 @@ func (n *Node) receive(p *port, rx Rx) {
 			p.gap = now.Add(gapOpen)
 			if t := p.next(); t != nil && p.tryTm != nil && t.prio != prioAck && p.waiting == nil {
 				p.tryTm.Stop()
-				p.tryTm = n.after(n.jitter(100, 1500), p.attempt)
+				most := 1500
+				if t.f.Type == TChat {
+					most = 100 + n.chatSpread()
+					p.nav = now // that was for the answer just heard
+				}
+				p.tryTm = n.after(n.jitter(100, most), p.attempt)
 			}
 		case f.Prev == p.navFrom && f.Next == p.navTo:
 			// The sender has acknowledged a list of missing pieces instead of
