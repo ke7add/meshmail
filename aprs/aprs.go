@@ -91,16 +91,21 @@ func (r Report) packet(login string) string {
 	if r.Call == login {
 		path = "TCPIP*"
 	}
-	return fmt.Sprintf("%s>%s,%s:!%s%c%s%c%s", r.Call, tocall, path,
-		degrees(r.Lat, 2, "NS"), r.Symbol[0], degrees(r.Lon, 3, "EW"), r.Symbol[1], r.Comment)
+	lat, a := degrees(r.Lat, 2, "NS")
+	lon, b := degrees(r.Lon, 3, "EW")
+	return fmt.Sprintf("%s>%s,%s:!%s%c%s%c%s!w%c%c!", r.Call, tocall, path, lat, r.Symbol[0], lon, r.Symbol[1], r.Comment, a, b)
 }
 
-// degrees gives degrees and minutes to a hundredth, about 18 metres.
-func degrees(v float64, width int, ends string) string {
+// degrees gives degrees and minutes to a hundredth, about 18 metres, and the
+// character that tells where in that hundredth, to a ninety-first part. Those
+// characters, between !w and !, are how APRS carries an exact place (the "DAO"
+// extension of APRS 1.2). Programs that do not know it show them as comment.
+func degrees(v float64, width int, ends string) (string, byte) {
 	end := ends[0]
 	if v < 0 {
 		v, end = -v, ends[1]
 	}
-	n := int(math.Round(v * 6000))
-	return fmt.Sprintf("%0*d%02d.%02d%c", width, n/6000, n/100%60, n%100, end)
+	u := int(math.Round(v * 6000 * 91))
+	n := u / 91
+	return fmt.Sprintf("%0*d%02d.%02d%c", width, n/6000, n/100%60, n%100, end), byte('!' + u%91)
 }

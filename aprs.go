@@ -29,7 +29,7 @@ type aprsSettings struct {
 	Server   string  `json:"server"` // empty for the usual one
 }
 
-var aprsDefaults = aprsSettings{Symbol: "/-", Minutes: int(core.PosEvery / time.Minute), Hops: core.PosHops}
+var aprsDefaults = aprsSettings{Symbol: "\\(", Minutes: int(core.PosEvery / time.Minute), Hops: core.PosHops}
 
 func (s aprsSettings) position() core.Position {
 	return core.Position{Lat: s.Lat, Lon: s.Lon, Symbol: s.Symbol, Comment: s.Comment, Private: s.MeshOnly}

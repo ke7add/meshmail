@@ -44,6 +44,14 @@ type savedNeighbors struct {
 	Nb []savedNeighbor
 }
 
+func (s *Store) has(name string) bool {
+	if s.dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(s.dir, name))
+	return err == nil
+}
+
 func (s *Store) read(name string, v any) bool {
 	if s.dir == "" {
 		return false

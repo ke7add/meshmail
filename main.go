@@ -25,7 +25,7 @@ import (
 	"meshmail/release"
 )
 
-var version = "0.3.23" // a test build may set another
+var version = "0.3.24" // a test build may set another
 
 //go:embed web
 var web embed.FS
@@ -112,6 +112,7 @@ func run(data, listen, password string, quiet bool) error {
 	child(app.Close)
 	app.up = NewUpdater(data, app.Restart)
 	app.up.SetURL(app.set.UpdateURL) // a bad one leaves the built-in address
+	app.up.SetTesting(app.set.Testing)
 	go app.up.Watch(func() bool { app.mu.Lock(); defer app.mu.Unlock(); return app.set.AutoUpdate })
 	go func() {
 		// Say we are well only once the screens answer and the station runs.
@@ -188,6 +189,7 @@ func (a *App) routes() http.Handler {
 	}
 	page("/{$}", "index.html", "text/html; charset=utf-8")
 	page("/app.js", "app.js", "text/javascript; charset=utf-8")
+	page("/dashboard.js", "dashboard.js", "text/javascript; charset=utf-8")
 	page("/style.css", "style.css", "text/css; charset=utf-8")
 	page("/logo.svg", "logo.svg", "image/svg+xml")
 	page("/favicon.svg", "favicon.svg", "image/svg+xml")
@@ -195,6 +197,10 @@ func (a *App) routes() http.Handler {
 	m.HandleFunc("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {})
 	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, a.State(r.URL.Query().Get("view")), nil)
+	})
+	m.HandleFunc("GET /api/oldmail", func(w http.ResponseWriter, r *http.Request) {
+		v, err := a.OldMail(r.URL.Query().Get("call"))
+		reply(w, v, err)
 	})
 	m.HandleFunc("GET /api/radio/devices", func(w http.ResponseWriter, r *http.Request) {
 		d, err := a.Devices()
@@ -212,6 +218,7 @@ func (a *App) routes() http.Handler {
 		})
 	}
 	post := func(path string, f func([]byte) (any, error)) { postUpTo(64<<10, path, f) }
+	a.mapRoutes(m, post)
 	post("/api/settings", func(b []byte) (any, error) { return nil, a.Change(b) })
 	m.HandleFunc("GET /api/trace", func(w http.ResponseWriter, r *http.Request) { reply(w, a.Trace(), nil) })
 	post("/api/aprs/passcode", func(b []byte) (any, error) {
@@ -270,6 +277,13 @@ func (a *App) routes() http.Handler {
 		}
 		return nil, a.Mail(q.Action, q.ID)
 	})
+	post("/api/board", func(b []byte) (any, error) {
+		var q boardAction
+		if json.Unmarshal(b, &q) != nil {
+			return nil, errors.New("That could not be read.")
+		}
+		return nil, a.Board(q)
+	})
 	post("/api/update", func(b []byte) (any, error) {
 		var q struct{ Action, URL string }
 		json.Unmarshal(b, &q)
@@ -278,6 +292,10 @@ func (a *App) routes() http.Handler {
 			return nil, a.up.Check()
 		case "install":
 			return nil, a.up.InstallFound()
+		case "back":
+			return nil, a.up.GoBack()
+		case "stable", "testing":
+			return nil, a.SetTesting(q.Action == "testing")
 		case "address":
 			return nil, a.SetUpdateURL(q.URL)
 		}

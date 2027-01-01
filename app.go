@@ -18,28 +18,31 @@ import (
 
 	"meshmail/aprs"
 	"meshmail/core"
+	"meshmail/maps"
 	"meshmail/radio"
 	"meshmail/sim"
 )
 
 type Settings struct {
-	Call       string          `json:"call"`
-	Mode       string          `json:"mode"` // practice, join or radio
-	Role       int             `json:"role"`
-	Place      int             `json:"place"`
-	Join       string          `json:"join"`  // address of the hosting computer
-	Share      bool            `json:"share"` // let other computers join
-	Speed      float64         `json:"speed"`
-	Loss       float64         `json:"loss"`
-	TxOff      bool            `json:"txOff"`
-	Narrow     bool            `json:"narrow"`
-	HopLimit   int             `json:"hopLimit"`
-	Hold       bool            `json:"hold"` // keep mail for other stations
-	Off        map[string]bool `json:"off"`  // simulated stations switched off
-	AutoUpdate bool            `json:"autoUpdate"`
-	UpdateURL  string          `json:"updateUrl"` // empty means the built-in address
-	Radio      radio.Config    `json:"radio"`     // for mode radio
-	APRS       aprsSettings    `json:"aprs"`
+	Call       string           `json:"call"`
+	Mode       string           `json:"mode"` // practice, join or radio
+	Role       int              `json:"role"`
+	Place      int              `json:"place"`
+	Join       string           `json:"join"`  // address of the hosting computer
+	Share      bool             `json:"share"` // let other computers join
+	Speed      float64          `json:"speed"`
+	Loss       float64          `json:"loss"`
+	TxOff      bool             `json:"txOff"`
+	Narrow     bool             `json:"narrow"`
+	HopLimit   int              `json:"hopLimit"`
+	Hold       bool             `json:"hold"` // keep mail for other stations
+	Off        map[string]bool  `json:"off"`  // simulated stations switched off
+	AutoUpdate bool             `json:"autoUpdate"`
+	UpdateURL  string           `json:"updateUrl"` // empty means the built-in address
+	Testing    bool             `json:"testing"`   // take testing versions too, not only stable ones
+	Radio      radio.Config     `json:"radio"`     // for mode radio
+	APRS       aprsSettings     `json:"aprs"`
+	Board      core.BoardConfig `json:"board"` // the bulletin board, if this station is a cloud
 }
 
 type practiceStation struct {
@@ -73,16 +76,19 @@ type App struct {
 	err   string
 	up    *Updater
 	tune  tuneView // the last transmit level test
+	maps  *maps.Store
+	old   []string // earlier callsigns with mail on this computer
 }
 
 func OpenApp(dir string) (*App, error) {
-	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}, APRS: aprsDefaults}}
+	a := &App{dir: dir, set: Settings{Mode: "practice", Speed: 1, HopLimit: 8, Off: map[string]bool{}, APRS: aprsDefaults, Board: core.DefaultBoard()}}
 	for _, s := range sim.Practice {
 		a.set.Off[s.Call] = s.Off
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	a.maps = maps.Open(filepath.Join(dir, "maps"), "SkyHop73/"+version)
 	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &a.set)
@@ -91,6 +97,9 @@ func OpenApp(dir string) (*App, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("could not read settings.json: %w", err)
+	}
+	if p := &a.set.APRS; p.Symbol == "/-" && p.Lat == 0 && p.Lon == 0 {
+		p.Symbol = aprsDefaults.Symbol // the default up to 0.3.23; nobody has chosen it, as no position was ever saved
 	}
 	if a.set.Mode == "radio" {
 		// A real radio never starts keyed: after every start the owner
@@ -131,6 +140,7 @@ func (a *App) start() error {
 	if err != nil {
 		return err
 	}
+	a.old = a.oldBoxes(call.String())
 	now := time.Now()
 	e := &engine{}
 	role := core.Role(s.Role)
@@ -219,8 +229,12 @@ func (a *App) start() error {
 		}
 	}
 	a.sharePosition(e.node)
+	boardErr := e.node.SetBoard(s.Board)
 	go e.loop.Run()
 	a.eng, a.err = e, ""
+	if boardErr != nil {
+		a.err = boardErr.Error()
+	}
 	a.startGate()
 	return nil
 }
@@ -263,6 +277,7 @@ func (e *engine) powerOn(p *practiceStation, seed int64) {
 			Source: core.Fixed{Lat: cfg.Lat, Lon: cfg.Lon, Symbol: symbol, Comment: "made up"}})
 	}
 	p.node.Start()
+	e.practiceBoard(p)
 }
 
 // answer makes the practice friend reply to real people, never to itself or
@@ -443,6 +458,12 @@ func (a *App) Change(b []byte) error {
 			return err
 		}
 	}
+	next.Testing = old.Testing // only SetTesting changes it, and tells the updater
+	if next.Board != old.Board {
+		if err := next.Board.Check(); err != nil {
+			return err
+		}
+	}
 	if next.Role != old.Role && next.Hold == old.Hold {
 		next.Hold = next.Role != 0 // repeaters hold mail unless told not to
 	}
@@ -489,6 +510,11 @@ func (a *App) Change(b []byte) error {
 		if next.Narrow != old.Narrow {
 			e.node.SetWide(!next.Narrow)
 		}
+		if next.Board != old.Board {
+			if err := e.node.SetBoard(next.Board); err != nil {
+				return err
+			}
+		}
 		e.node.SetHopLimit(next.HopLimit)
 		if e.air != nil {
 			e.air.Loss = next.Loss
@@ -527,6 +553,20 @@ func (a *App) SetUpdateURL(s string) error {
 		a.up.SetURL(old)
 		return fmt.Errorf("The settings could not be saved: %w", err)
 	}
+	return nil
+}
+
+// SetTesting chooses whether testing versions are offered, or stable ones only.
+func (a *App) SetTesting(on bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	old := a.set.Testing
+	a.set.Testing = on
+	if err := a.save(); err != nil {
+		a.set.Testing = old
+		return fmt.Errorf("The settings could not be saved: %w", err)
+	}
+	a.up.SetTesting(on)
 	return nil
 }
 
@@ -619,6 +659,9 @@ type State struct {
 	Update   UpdateView             `json:"update"`
 	Radio    radioView              `json:"radio"`
 	APRS     aprsView               `json:"aprs"`
+	Map      mapView                `json:"map"`
+	Boards   *core.BoardsView       `json:"boards"`
+	Boxes    []string               `json:"boxes"` // earlier callsigns with mail here
 }
 
 // radioView is what the screens show about a real modem.
@@ -660,20 +703,13 @@ func (a *App) State(view string) *State {
 		s.Me = &me
 		s.Lat, s.Lon = e.node.Cfg.Lat, e.node.Cfg.Lon
 		s.APRS = a.aprsView(e)
+		s.Map = a.here(s.Lat, s.Lon)
+		b := e.node.Boards()
+		s.Boards = &b
 		if err := e.node.Store.Err; err != nil {
 			s.Error = "Messages cannot be saved on this computer: " + err.Error()
 		}
-		for _, box := range []core.Box{core.Inbox, core.Sent, core.Held, core.Trash} {
-			s.Mail[string(box)] = []*mailView{}
-			for _, it := range e.node.Store.List(box) {
-				if it.Mail.Kind != core.KindMail && box != core.Held || len(s.Mail[string(box)]) >= 300 {
-					continue
-				}
-				m := it.Mail
-				s.Mail[string(box)] = append(s.Mail[string(box)], &mailView{m.ID.String(), m.Kind, m.From, m.To, m.Time, m.Subject, m.Body,
-					it.Status, it.HeldAt, it.Read, it.KeyState, append([]core.Step(nil), it.Steps...)})
-			}
-		}
+		s.Mail, s.Boxes = mailViews(e.node.Store), a.old
 		for _, p := range e.stations {
 			v := siteView{Call: p.Call, Role: p.Role.String(), Note: p.Note, Off: p.node == nil,
 				Held: len(p.store.List(core.Held)), Inbox: len(p.store.List(core.Inbox))}
@@ -731,7 +767,7 @@ func (a *App) Devices() (radio.Devices, error) {
 }
 
 // Close stops the station. Everything it needs is already on disk.
-func (a *App) Close() { a.mu.Lock(); a.stop(); a.mu.Unlock() }
+func (a *App) Close() { a.maps.Close(); a.mu.Lock(); a.stop(); a.mu.Unlock() }
 
 // Restart lets messages in progress finish, for up to two minutes, and hands
 // over to the launcher.

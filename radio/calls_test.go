@@ -26,6 +26,7 @@ type pairAir struct {
 	ends  [2]*airLink
 	lose  func(from int, f *core.Frame, size int) bool // a frame the far end is not to get
 	log   []airFrame
+	ids   []airFrame // callsigns in Morse
 }
 
 // airFrame is one transmission.
@@ -460,5 +461,149 @@ func TestSameCount(t *testing.T) {
 	t.Logf("62 messages, %d cut again into as many pieces, %d refused as damaged", same, refused)
 	if refused > 0 || same == 0 {
 		t.Errorf("refused %d, cut again into as many pieces %d", refused, same)
+	}
+}
+
+// TestFastestStep: the fastest step loses two pieces in three, as it did on
+// the air on 31 December 2026 from the laptop to the office. A link that the
+// table does not give it to must never use it, and one that it does must soon
+// leave it alone. Where nothing is lost it must stay in use.
+func TestFastestStep(t *testing.T) {
+	top := rungs[len(rungs)-2].m.room // pieces above this size are of the fastest step
+	for _, c := range []struct {
+		snr, loss   float64
+		least, most int // pieces of the fastest step, per 20 messages
+	}{{27.5, 0.64, 0, 0}, {31, 0.64, 1, 12}, {31, 0, 60, 200}} {
+		var ds []time.Duration
+		sent := 0
+		for seed := int64(1); seed <= 10; seed++ {
+			from := int(seed % 2)
+			p := newPair(t, seed, c.snr)
+			p.on(0)
+			p.on(1)
+			p.until(5*time.Minute, func() bool { return p.knows(0) && p.knows(1) })
+			p.run(4 * time.Minute)
+			p.lose = func(by int, f *core.Frame, size int) bool {
+				if f.Type != core.TData || size <= top {
+					return false
+				}
+				sent++
+				return p.rng.Float64() < c.loss
+			}
+			for i := 0; i < 20; i++ {
+				ds = append(ds, p.mail(from, 30000))
+				p.run(20 * time.Second)
+			}
+		}
+		t.Logf("signal %.1f dB, %.0f%% lost at the fastest step: %d of its pieces in 200 messages; %s", c.snr, c.loss*100, sent, spread(ds))
+		if sent < 10*c.least || sent > 10*c.most {
+			t.Errorf("%d pieces went at the fastest step, wanted %d to %d", sent, 10*c.least, 10*c.most)
+		}
+	}
+}
+
+// TestNoLateList: a station that has the whole message does not ask for
+// pieces of it. On the air on 31 December 2026 its list of missing pieces had
+// waited for the channel while they came, and went out after the receipt.
+func TestNoLateList(t *testing.T) {
+	late, lists := 0, 0
+	for seed := int64(1); seed <= 120; seed++ {
+		from := int(seed % 2)
+		p := newPair(t, seed, 31)
+		p.on(0)
+		p.on(1)
+		p.until(5*time.Minute, func() bool { return p.knows(0) && p.knows(1) })
+		p.run(4 * time.Minute)
+		big := 0
+		p.lose = func(by int, f *core.Frame, size int) bool {
+			if f.Type != core.TData || size < 6000 {
+				return false
+			}
+			big++
+			return big <= 1+int(seed)%4
+		}
+		first := len(p.log)
+		p.mail(from, 7500)
+		p.run(time.Minute)
+		done := false
+		for _, x := range p.log[first:] {
+			if x.f.Type == core.TStatus && x.from != from {
+				list := x.f.Payload[8] == 0
+				done = done || !list && !x.lost
+				if list {
+					lists++
+				}
+				if list && done {
+					late++
+				}
+			}
+		}
+	}
+	t.Logf("%d lists of missing pieces, %d of them after the receipt", lists, late)
+	if late > 0 || lists == 0 {
+		t.Errorf("%d of %d lists came after the receipt", late, lists)
+	}
+}
+
+// TestBothAtOnce: both stations begin to send at the same moment, so that
+// neither hears the other. On the air on 31 December 2026 their second tries
+// met again in three rounds of six. They must meet once at most, and lengths
+// that differ must not keep them meeting for long.
+func TestBothAtOnce(t *testing.T) {
+	for _, c := range []struct {
+		chars, again int           // in how many rounds of 60 they may meet again
+		limit        time.Duration // for nine in ten of the messages
+	}{{60, 1, 30 * time.Second}, {7500, 1, 50 * time.Second}, {30000, 6, 120 * time.Second}} {
+		var ds []time.Duration
+		again := 0
+		for seed := int64(1); seed <= 60; seed++ {
+			p := settled(t, seed, 240, 60)
+			first, start := len(p.log), p.l.Now()
+			var it [2]*core.Item
+			for i := range it {
+				it[i], _ = p.node[i].Compose(p.node[1-i].Cfg.Call, "x", strings.Repeat("The quick brown fox. ", c.chars/21+1)[:c.chars])
+			}
+			for i := range it {
+				p.until(10*time.Minute, func() bool { return it[i].Status == core.Delivered })
+				ds = append(ds, p.l.Now().Sub(start))
+			}
+			met, last := 0, -time.Hour
+			for i, x := range p.log[first:] {
+				for _, y := range p.log[first+i+1:] {
+					if x.from != y.from && y.at < x.until && x.at < y.until {
+						if x.at > last+4*time.Second {
+							met++
+						}
+						last = x.until
+						break
+					}
+				}
+			}
+			if met > 1 {
+				again++
+			}
+		}
+		t.Logf("%d characters each way: %s; they met again in %d of 60", c.chars, spread(ds), again)
+		if again > c.again || ds[len(ds)*9/10] > c.limit {
+			t.Errorf("%d characters: met again in %d of 60, nine in ten within %v", c.chars, again, ds[len(ds)*9/10])
+		}
+	}
+}
+
+// TestSpeedFoundLate: the link tests before a long message are lost, so it
+// starts in the sturdiest pieces. It must not stay so once the far station
+// has answered and said how well it hears.
+func TestSpeedFoundLate(t *testing.T) {
+	for from := 0; from < 2; from++ {
+		var ds []time.Duration
+		for seed := int64(1); seed <= 40; seed++ {
+			p := settled(t, seed, 960, 1)
+			p.lose = func(by int, f *core.Frame, size int) bool { return f.Type == core.TProbe }
+			ds = append(ds, p.mail(from, 30000))
+		}
+		t.Logf("sender %d: %s", from, spread(ds))
+		if ds[len(ds)*9/10] > 90*time.Second {
+			t.Errorf("sender %d stayed slow", from)
+		}
 	}
 }

@@ -51,7 +51,8 @@ type Item struct {
 	Read      bool      `json:"read"`
 	KeyState  string    `json:"keyState,omitempty"` // first, same or changed
 	Receipted bool      `json:"receipted,omitempty"`
-	N         uint64    `json:"n,omitempty"` // order of arrival here, whatever any clock says
+	Withdrawn bool      `json:"withdrawn,omitempty"` // a bulletin its author has taken back
+	N         uint64    `json:"n,omitempty"`         // order of arrival here, whatever any clock says
 	retry     *Timer
 	lastTry   time.Time
 }
@@ -197,6 +198,8 @@ type xfer struct {
 	started  bool
 	over     bool
 	big      bool          // cut into full-size pieces for a fast link
+	round    int           // counts the cuts
+	wasBig   bool          // and has been at some time: fast pieces were tried
 	probes   int           // times the link was measured before cutting
 	cut      int           // the frame size it was cut for, when big
 	ran      bool          // the piece before this one went unacknowledged, in a run
@@ -207,7 +210,10 @@ type xfer struct {
 	has      spans         // what has arrived, by the receiver's lists
 	hasAt    Addr          // and which station has it
 	ask      bool          // the next piece goes alone, to hear what has arrived
+	cuts     map[int]int   // the piece sizes used so far, by the number of pieces
 	hi       int           // one more than the highest piece sent so far
+	board    func(bool)    // set for what a bulletin board sends: called once, at the end, and nothing is kept or tried again
+	took     bool          // the far station has it all
 }
 
 // stumbles counts the pieces lost so far on the links to a neighbour.
@@ -308,7 +314,7 @@ func (x *xfer) begin() {
 				return
 			}
 			if f := n.frameFor(p, nh); f > n.long() {
-				x.big, x.cut = true, f
+				x.big, x.wasBig, x.cut = true, true, f
 				size = f - HeaderSize - dataHeader
 			}
 		}
@@ -316,7 +322,16 @@ func (x *xfer) begin() {
 	if len(b) <= ShortFrame-HeaderSize-dataHeader {
 		size = len(b)
 	}
+	x.round++
 	again := x.hi > 0 // pieces of another cut have gone out
+	if nb := n.nb[x.target]; nb == nil || nb.Caps&capResend == 0 {
+		// A version before 0.3.23 tells one cut from another only by the
+		// number of pieces. A cut into as many as before gets one more, or
+		// that station puts pieces of both together and refuses the message.
+		for k := (len(b) + size - 1) / size; k > 1 && x.cuts[k] > 0 && x.cuts[k] != size; k++ {
+			size = (len(b) + k) / (k + 1)
+		}
+	}
 	x.frags, x.todo, x.polls, x.started = nil, nil, 0, false
 	x.hi = 0
 	for len(b) > 0 {
@@ -324,6 +339,10 @@ func (x *xfer) begin() {
 		x.frags = append(x.frags, b[:k])
 		b = b[k:]
 	}
+	if x.cuts == nil {
+		x.cuts = map[int]int{}
+	}
+	x.cuts[len(x.frags)] = size
 	if len(x.frags) > maxPieces {
 		x.n.step(it, "It is too long to send in pieces this small")
 		x.end()
@@ -348,6 +367,16 @@ func (x *xfer) next() {
 	}
 	if len(x.todo) == 0 {
 		x.wait()
+		return
+	}
+	if x.board != nil && !x.ran && x.n.mailUnderWay() {
+		// Private mail goes first. A run already on the air is finished.
+		x.timer.Stop()
+		x.timer = x.n.after(x.n.jitter(2000, 4000), x.next)
+		return
+	}
+	if x.faster() {
+		x.begin()
 		return
 	}
 	i := x.todo[0]
@@ -378,8 +407,12 @@ func (x *xfer) next() {
 	}
 	follows := x.ran
 	x.ran = more
+	round := x.round
 	ok := x.n.routeRun(TData, target, b, more, follows, func(ok bool) {
-		if x.over || x.target != target {
+		if x.over || x.target != target || x.round != round {
+			// Of an earlier cut: a list may have set a second piece going
+			// while the first still waited to go again. Its failure once
+			// ended the message for two minutes, with the new cut under way.
 			return
 		}
 		if !ok {
@@ -421,6 +454,27 @@ func (x *xfer) next() {
 	}
 }
 
+// faster says whether a message that is going out in sturdy pieces had better
+// be cut again into fast ones. It was cut without word of how well the far
+// station hears this one, because the link tests met other frames, and its
+// answers to the first pieces have brought that word since. What has arrived
+// is kept (see recut.go).
+func (x *xfer) faster() bool {
+	n, nb := x.n, x.n.nb[x.target]
+	if x.wasBig || x.ran || x.hi == 0 || nb == nil || nb.Caps&capResend == 0 {
+		return false
+	}
+	nh, p, ok := n.nextHop(x.target, None)
+	if !ok || nh != x.target || n.frameFor(p, nh) <= n.long() {
+		return false
+	}
+	left := 0
+	for _, i := range x.todo {
+		left += len(x.frags[i])
+	}
+	return left > 4*n.long()
+}
+
 // wait gives the far end time to answer, then asks again.
 func (x *xfer) wait() {
 	x.timer.Stop()
@@ -443,6 +497,10 @@ func (x *xfer) end() {
 	x.over = true
 	x.timer.Stop()
 	delete(x.n.xfers, x.it.Mail.ID)
+	if f := x.board; f != nil {
+		x.board = nil
+		x.n.after(0, func() { f(x.took) })
+	}
 }
 
 // failed moves on: to a mailbox that can hold the message, or to a later try.
@@ -451,6 +509,10 @@ func (x *xfer) failed(why byte, home Addr) {
 		return
 	}
 	n, it := x.n, x.it
+	if x.board != nil {
+		x.end()
+		return
+	}
 	if x.target == it.Mail.To {
 		switch why {
 		case whyHops:
@@ -461,6 +523,8 @@ func (x *xfer) failed(why byte, home Addr) {
 			n.step(it, "Nobody in reach knows "+it.Mail.To.String())
 		case whyNoRoute:
 			n.step(it, "There is no route to "+it.Mail.To.String()+" right now")
+		case whyDamaged:
+			n.step(it, "All of it reached "+it.Mail.To.String()+", but it did not fit together there")
 		default:
 			n.step(it, "No answer came back from "+it.Mail.To.String())
 		}
@@ -512,6 +576,7 @@ func (n *Node) onUnreach(f *Frame) {
 		return
 	}
 	delete(n.learn, dst)
+	n.boardUnreach(dst)
 	for _, x := range n.sortedXfers() {
 		if x.target != dst || x.over {
 			continue
@@ -601,6 +666,9 @@ func (n *Node) onStatus(f *Frame) {
 	code := r.u8()
 	x := n.xfers[id]
 	if r.bad || x == nil || f.Src != x.target {
+		if code == stAccepted && !r.bad {
+			n.lateReceipt(f.Src, id, r)
+		}
 		return
 	}
 	it := x.it
@@ -668,6 +736,11 @@ func (n *Node) onStatus(f *Frame) {
 				}
 			}
 		}
+		if x.board != nil {
+			x.took = true
+			x.end()
+			return
+		}
 		if x.target != it.Mail.To {
 			x.end()
 			if it.Box == Held {
@@ -686,31 +759,71 @@ func (n *Node) onStatus(f *Frame) {
 			n.Store.Remove(id)
 			return
 		}
-		var key []byte
-		if len(r.b) < 32+64 {
-			// A receipt without the key, from a station whose key we hold.
-			key = n.Store.State.Contacts[it.Mail.To.String()]
-		} else {
-			key = r.take(32)
+		if key := n.receiptKey(it, r); key != nil {
+			x.end()
+			n.delivered(it, n.checkKey(it.Mail.To, key))
 		}
-		sig := r.take(64)
-		if r.bad || len(key) != 32 || !ed25519.Verify(key, receiptText(id, it.Mail.To), sig) {
-			return
-		}
-		x.end()
-		n.delivered(it, n.checkKey(it.Mail.To, key))
 	case stRefused:
 		x.end()
+		if n.Store.Items[id] != it {
+			return // a bulletin board's, kept in no box
+		}
 		if it.Box == Held {
+			n.Store.Remove(id)
+			if it.Mail.Kind == KindBulletin && x.target == it.Mail.To {
+				n.post(&Mail{Kind: KindBounce, To: it.Mail.From, Ref: id})
+			}
+			return
+		}
+		if it.Mail.Kind == KindWithdraw {
 			n.Store.Remove(id)
 			return
 		}
 		it.Status = Expired
-		n.step(it, x.target.String()+" refused this message")
+		if it.Mail.Kind == KindBulletin {
+			n.step(it, x.target.String()+" did not take this bulletin. The thread or the board is switched off, or its owner has blocked this station")
+		} else {
+			n.step(it, x.target.String()+" refused this message")
+		}
 		n.Store.Save(it)
+	case stDamaged:
+		x.failed(whyDamaged, None)
 	default:
 		x.failed(whySilent, None)
 	}
+}
+
+// receiptKey gives the key that signed a receipt for a message of ours, or
+// nil if it is no good.
+func (n *Node) receiptKey(it *Item, r reader) []byte {
+	// A receipt without the key is from a station whose key we hold.
+	key := n.Store.State.Contacts[it.Mail.To.String()]
+	if len(r.b) >= 32+64 {
+		key = r.take(32)
+	}
+	sig := r.take(64)
+	if r.bad || len(key) != 32 || !ed25519.Verify(key, receiptText(it.Mail.ID, it.Mail.To), sig) {
+		return nil
+	}
+	return key
+}
+
+// lateReceipt takes the addressee's signed receipt when this station has
+// given up on the message for now, or has gone on to a mailbox with it. A
+// piece already on its way can complete it at the far end after that.
+func (n *Node) lateReceipt(from Addr, id MailID, r reader) {
+	it := n.Store.Items[id]
+	if it == nil || it.Box != Sent || it.Status == Delivered || from != it.Mail.To {
+		return
+	}
+	key := n.receiptKey(it, r)
+	if key == nil {
+		return
+	}
+	if x := n.xfers[id]; x != nil {
+		x.end()
+	}
+	n.delivered(it, n.checkKey(from, key))
 }
 
 func (n *Node) delivered(it *Item, keyState string) {
@@ -719,7 +832,10 @@ func (n *Node) delivered(it *Item, keyState string) {
 	if keyState == "changed" {
 		n.step(it, "Warning: the receipt was signed with a different key than before")
 	}
-	if it.Mail.Kind != KindMail {
+	if it.Mail.Kind == KindWithdraw {
+		n.Store.Remove(it.Mail.Ref) // the bulletin is gone, so our own note of it can go
+	}
+	if it.Mail.Kind != KindMail && it.Mail.Kind != KindBulletin {
 		n.Store.Remove(it.Mail.ID)
 		return
 	}
@@ -893,6 +1009,9 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 		return
 	}
 	now := n.L.Now()
+	if n.boardMail(from, m) {
+		return
+	}
 	if m.To != n.Cfg.Call {
 		if !n.Cfg.Mailbox {
 			n.sendStatus(from, id, stNotHere, nil)
@@ -950,7 +1069,11 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 			n.delivered(it, n.checkKey(m.From, m.Key))
 		} else if m.Kind == KindBounce && m.From == it.HeldAt {
 			it.Status = Expired
-			n.step(it, "Not delivered: "+m.From.String()+" kept it for 14 days without hearing "+it.Mail.To.String())
+			if it.Mail.Kind == KindBulletin {
+				n.step(it, "Not put up: "+m.From.String()+" held it, but "+it.Mail.To.String()+" did not answer for 14 days or did not take it")
+			} else {
+				n.step(it, "Not delivered: "+m.From.String()+" kept it for 14 days without hearing "+it.Mail.To.String())
+			}
 			n.Store.Save(it)
 		}
 	default:
@@ -1001,7 +1124,7 @@ func (n *Node) expireMail() {
 			}
 			n.Store.Remove(id)
 			n.logf("Mail for %s expired after 14 days", it.Mail.To)
-			if it.Mail.Kind == KindMail {
+			if it.Mail.Kind == KindMail || it.Mail.Kind == KindBulletin {
 				n.post(&Mail{Kind: KindBounce, To: it.Mail.From, Ref: id})
 			}
 		case it.Box == Sent && it.Status != Delivered && it.Status != Expired &&
@@ -1009,7 +1132,7 @@ func (n *Node) expireMail() {
 			if x := n.xfers[id]; x != nil {
 				x.end()
 			}
-			if it.Mail.Kind != KindMail {
+			if it.Mail.Kind != KindMail && it.Mail.Kind != KindBulletin {
 				n.Store.Remove(id)
 				continue
 			}

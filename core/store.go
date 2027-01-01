@@ -95,6 +95,25 @@ func OpenStore(dir string) (*Store, error) {
 	return s, nil
 }
 
+// ReadMail reads the messages a folder holds and changes nothing there. The
+// store it gives has no folder, so nothing done to it is ever saved.
+func ReadMail(dir string) *Store {
+	s := &Store{Items: map[MailID]*Item{}}
+	names, _ := os.ReadDir(filepath.Join(dir, "mail"))
+	for _, e := range names {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "mail", e.Name()))
+		it := &Item{}
+		if err == nil && json.Unmarshal(b, it) == nil && it.Mail != nil {
+			s.Items[it.Mail.ID] = it
+		}
+	}
+	s.number()
+	return s
+}
+
 // number gives an order to messages saved by versions that kept none.
 func (s *Store) number() {
 	var old []*Item

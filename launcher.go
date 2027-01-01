@@ -26,7 +26,8 @@ import (
 
 const (
 	exitRestart = 75
-	childEnv    = "MESHMAIL_CHILD" // the file a version on trial writes when it is well
+	childEnv    = "MESHMAIL_CHILD"    // the file a version on trial writes when it is well
+	launcherEnv = "MESHMAIL_LAUNCHER" // the launcher's own version
 	trialTime   = 60 * time.Second
 	quickCrash  = time.Minute
 )
@@ -186,6 +187,9 @@ func (s *Slots) accept() {
 	s.Previous, s.Active = s.Active, *s.Trial
 	s.Trial, s.Tries = nil, 0
 	s.Note = "Updated to version " + s.Active.Version + "."
+	if release.Newer(s.Previous.Version, s.Active.Version) {
+		s.Note = "Went back to version " + s.Active.Version + "."
+	}
 }
 
 // notStarted is why the last program could not be started at all, or "".
@@ -201,7 +205,7 @@ func runChild(path string, args []string, data string, trial bool, stop chan os.
 			in.Close()
 		}
 		c := exec.Command(p, args...)
-		c.Env = append(os.Environ(), childEnv+"="+mark)
+		c.Env = append(os.Environ(), childEnv+"="+mark, launcherEnv+"="+version)
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		in, _ = c.StdinPipe() // closes if the launcher dies, which stops the child
 		return c

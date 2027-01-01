@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.23
+# SkyHop73 0.3.24
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.23_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.23_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.24_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.24_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -145,6 +145,24 @@ From 0.3.23:
   newer version came out after the last check. If that happens on an older
   version, press "Check now", then "Install and restart".
 
+From 0.3.24:
+
+- The fastest speed step (1024-QAM 5/6) is used only when the far station
+  reports a signal strong enough for it, not after clean messages alone. Once
+  it fails it is left alone for an hour, then longer.
+- Two stations that sent at the same moment do not meet again on the next try:
+  with nobody else about, one goes on and the other waits to hear it.
+- A receipt that comes late is still taken, and a message that reached the other
+  station but did not fit together there says so.
+- A list of missing pieces that is out of date by the time the channel is free
+  is not sent. The first position report goes out twice, a few minutes apart.
+- The Dashboard with a local map, bulletins on a cloud, a callsign in Morse, and
+  a choice between stable and testing versions: see below.
+- After a change of callsign, the mail under the old one is still there: choose
+  it under "Mail under the callsign" on the Mailbox page.
+- An update carries on where it stopped when the connection drops, has no time
+  limit while anything still arrives, and shows how far it is.
+
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
 
@@ -192,22 +210,56 @@ carries that reading, so the Stations screen shows how well each station
 hears you as well as how well you hear it. On Windows 11, turn off "Audio
 enhancements" for the interface's input, or modem73 hears nothing.
 
+Every frame carries your callsign as data. If you would like people listening
+by ear to know who you are too, tick "Send your callsign in Morse too" on the
+Radio page. It is off unless you do. The station then sends the callsign,
+without its station number, at 19 words a minute, within about ten minutes of
+anything it has sent and never twice within nine. It waits until no mail is
+moving and the channel has been quiet for some seconds, takes about 4 seconds,
+and works with every way of keying the radio. With VOX a quieter, higher tone
+fills the gaps so that the radio stays keyed. While it is being sent your
+station hears nothing, and other stations may not notice it and send over it.
+It needs the built-in modem. Tested in software only, not yet on the air.
+
 "Another modem you start yourself" connects to any modem with KISS over TCP,
 such as Dire Wolf at 127.0.0.1:8001. Sound card, keying and speed are then
 set in that modem. Every station on a channel must use the same modem.
 
+## The dashboard and the local map
+
+The program opens on the Dashboard: how the station is doing, a map of the
+stations around it, short messages, and a list of who has been heard. Choose
+a station on the map or in the list to write to it. A short message is up to
+75 characters and goes as ordinary mail without a subject.
+
+The map needs this station's latitude and longitude, from the Positions
+screen. They need not be shared. "Get the map" then downloads the area around
+you, about 10 to 25 MB, once, and it works without internet from then on. It
+works anywhere in the world. The roads come from OpenFreeMap and the hills from
+Amazon's public data; both can tell roughly where you are from what is asked
+for, so nothing is fetched until you press the button. Under Map options you can
+get the map for somewhere else before you travel, and carry it to a computer
+without internet as a file. Without it, stations still show with their distances.
+
+Map data: OpenFreeMap © OpenMapTiles Data from © OpenStreetMap contributors,
+under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).
+United States and global terrain data courtesy of the U.S. Geological Survey.
+Canada terrain data contains information licensed under the Open Government
+Licence – Canada. `maps/LICENSE.txt` has the full credits, and `maps/README.md`
+says how the map is made.
 ## Positions and aprs.fi
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, on the Positions screen. This has not yet been tried on the air or
-against the real APRS-IS.
+them on, on the Positions screen. Sharing has worked on the air between two
+stations. The link to the real APRS-IS has not been tried yet.
 
 **Sharing your position** publishes where you are. Anyone listening can read
 it, and once an iGate has passed it on it is on public maps. aprs.fi keeps it
 for up to two years and does not remove it on request. Type in a latitude and
-longitude, with fewer decimals if you would rather not show your house. A
-report is signed, goes out every 30 minutes (10 at the least) and only while
+longitude, or a UTM place such as `10T 634960 4879840`. Places are kept, sent
+and shown to about a metre, and go to APRS-IS as exactly as APRS can carry
+them. The map symbol is a cloud unless you pick another. A report is signed, goes out every 30 minutes (10 at the least) and only while
 transmit is on, waits for mail to pass, and is not acknowledged. The hop limit
 is 2 unless changed: your own transmission and one cloud. Clouds pass
 each report on once, never further than 4 hops, and at most one a minute for a
@@ -224,6 +276,35 @@ does not encrypt it on the way to the server.
 Going on a real radio from practice switches both off. Practice stations never
 reach the internet. Versions up to 0.3.22 ignore position reports and do not
 pass them on, so the cloud between two stations has to be updated too.
+
+## Bulletins
+
+A cloud (a repeater) can keep a bulletin board that any station may read, like
+the packet BBSs of old. It is off until the cloud's owner switches it on, on
+the Bulletins screen. This has not yet been tried on the air.
+
+**Reading.** Pick a cloud and press "Get titles". Only titles you do not have
+yet are sent, and the text of a bulletin only when you fetch it. What you have
+fetched stays on your computer until it expires. Nothing is fetched unless you
+ask, and nothing about the board is sent on a timer.
+
+**Posting.** A bulletin has a title and up to 2,000 characters, no files, and
+stays up for 1 to 30 days as you choose. It travels like mail: it waits in a
+mailbox if the cloud is off, and a signed receipt comes back. It is signed, so
+nobody can change it on the way, and anyone can read it. You can take it back.
+
+**Running a board.** There are up to five threads, each with a name you choose
+and its own switch. One is enough. A thread that is off is hidden, and its
+bulletins return if it goes on again before they expire. Each thread keeps its
+newest 10. A new station's first bulletin waits for your approval unless you
+turn that off. You can remove any bulletin and block any station; blocking
+stops its bulletins and not its mail. The board is in `board.json` in the
+station's folder.
+
+All of it gives way to private mail. In simulation a short message sent while
+another station read bulletins one after another took about 4 seconds longer on
+average. Clouds up to 0.3.23 pass questions and bulletins on but cannot keep a
+board.
 
 ## Two computers
 
@@ -260,7 +341,8 @@ keys go in `release-keys.json`:
     {"url": "https://...", "threshold": 1, "keys": ["PUBLIC KEY", ...]}
 
 The address is a GitHub project, or any website folder that serves plain files.
-It can be changed on the Updates screen. `threshold` is how
+It can be changed on the Updates screen, where the owner also chooses between
+stable versions, the default, and testing versions. `threshold` is how
 many different keys must sign. The first version with a key in it has to be
 installed by hand; later ones install from the Updates screen.
 
@@ -270,10 +352,25 @@ pass a self-check within 60 seconds. Otherwise the old version comes back and
 the failed one is not tried again. Mail and keys are kept outside the slots. A
 release that changes the mail format must still leave mail the old one can read.
 
+**Stable and testing.** A GitHub release marked as a pre-release is a testing
+version. Only stations set to Testing see it: they take the highest version
+number of all releases, stable or not. All others follow the release that
+GitHub calls the latest, which is never a pre-release. A station put back on
+Stable stays on its testing version until a newer stable one is out, unless its
+owner presses "Go back". So everything on disk must also stay readable to the
+current stable version, not only to the version before. A station cannot go
+back past the version that was installed by hand. An update address that is
+not on GitHub has stable versions only.
+
 To make a release, run `NOTES="What is new" ./build.sh`. The release kit in
 `dist` holds the files for the website and `Sign release.exe`, which signs them
-after a double-click. Make a GitHub release from the files in its `upload`
-folder and mark it as the latest. The `signed.zip` it also makes is for
+after a double-click and then gives the address of a release page with
+"Set as a pre-release" already ticked. Add the files from its `upload` folder
+there and publish: it is now a testing version. When it has proved itself, edit
+that same release on GitHub, untick "Set as a pre-release", tick "Set as the
+latest release" and save. Nothing is built, signed or uploaded again, and
+stations that tested it have it already. So never give a testing version a
+number that a different build will use. The `signed.zip` it also makes is for
 installing from a file. The plugin in `wordpress/` publishes to a WordPress
 site instead, if that site lets programs download.
 A signature lasts one year. Keep the private key off the internet. If it is
@@ -283,6 +380,7 @@ lost, everyone has to install the next version by hand.
 
 - `core/` mesh frames, links, routing, mail. The `Modem` interface in
   `frame.go` is the slot for a real modem.
+- `core/board.go`, `board.go` the bulletin board.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
 - `aprs/`, `aprs.go` the one-way gateway to APRS-IS. A GPS receiver would be a

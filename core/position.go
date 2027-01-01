@@ -147,7 +147,7 @@ func decodePosition(b []byte) (Position, error) {
 func (n *Node) SharePosition(c PositionConfig) {
 	c.Every = max(c.Every, MinPosEvery)
 	c.Hops = max(1, min(c.Hops, MaxPosHops))
-	n.sharing, n.posDue, n.posNote = c, time.Time{}, time.Time{}
+	n.sharing, n.posDue, n.posNote, n.posFirst = c, time.Time{}, time.Time{}, true
 	n.posTimer.Stop()
 	n.posTimer = nil
 	if c.Source == nil {
@@ -179,6 +179,13 @@ func (n *Node) posTick() {
 	if air {
 		p.limit = byte(n.sharing.Hops)
 		n.posDue, n.posSent = now.Add(n.sharing.Every), now
+		if n.posFirst {
+			// Nobody answers a report, so one that met another frame is
+			// lost unseen. The first goes twice, so that the others need not
+			// wait half an hour to learn where this station is.
+			n.posFirst = false
+			n.posDue = now.Add(n.jitter(150000, 270000))
+		}
 		n.floodPosition(&Frame{Type: TPos, Hops: byte(n.sharing.Hops), Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: p.encode()})
 	}
 }

@@ -22,7 +22,7 @@ function s(tag, props, ...kids) {
 const mono = t => h("span", { class: "mono" }, t);
 const btn = (t, f, o = {}) => h("button", { type: "button", class: "b " + (o.main ? "main" : ""), onclick: f, "aria-pressed": o.on == null ? null : String(o.on), disabled: o.disabled }, t);
 
-let S = null, page = "mail", folder = "inbox", open = null, draft = null, view = "QB1WST", undo = null, last = "", gone = 0, loaded = "";
+let S = null, page = "dashboard", folder = "inbox", open = null, draft = null, view = "QB1WST", undo = null, last = "", gone = 0, loaded = "";
 
 async function call(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "X-Meshmail": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -54,7 +54,7 @@ const clock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute:
 // Sped-up practice time leaves Meshmail's clock ahead until it is restarted.
 function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 1000) / 60) : 0; return m < 2 ? "" : m < 120 ? m + " minutes" : Math.round(m / 60) + " hours"; }
 
-const pages = [["mail", "Mailbox"], ["stations", "Stations"], ["routes", "Routes"], ["positions", "Positions"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
+const pages = [["dashboard", "Dashboard"], ["mail", "Mailbox"], ["board", "Bulletins"], ["stations", "Stations"], ["routes", "Routes"], ["positions", "Positions"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
 
 function draw(force) {
   if (problem && Date.now() - problemAt > 12000) problem = "";
@@ -67,12 +67,13 @@ function draw(force) {
   const need = !S.settings.call;
   const unread = S.ready ? S.mail.inbox.filter(m => !m.read).length : 0;
   incoming(unread);
-  const top = JSON.stringify([need, page, unread, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100)]);
+  const bwait = S.boards ? S.boards.waiting.length : 0;
+  const top = JSON.stringify([need, page, unread, bwait, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100)]);
   if (top !== draw.top) {
     draw.top = top;
     $("who").replaceChildren(...(need ? [] : ["You are ", mono(S.settings.call)]));
     $("nav").replaceChildren(...(need ? [] : pages.filter(p => p[0] !== "region" || S.settings.mode === "practice").map(([id, name]) =>
-      h("button", { type: "button", "aria-current": id === page ? "page" : null, onclick: () => go(id) }, name, id === "mail" && unread ? h("span", {}, String(unread)) : null))));
+      h("button", { type: "button", "aria-current": id === page ? "page" : null, onclick: () => go(id) }, name, id === "mail" && unread ? h("span", {}, String(unread)) : id === "board" && bwait ? h("span", {}, String(bwait)) : null))));
     $("facts").replaceChildren(...(need || !S.me ? [] : [h("div", {}, "Transmit: ", S.settings.txOff ? "off" : "on", real ? " (real radio)" : " (simulated)"),
       h("div", {}, "Home cloud: ", S.me.home || (S.settings.role === 2 ? "not needed" : "looking")), h("div", {}, "Channel use: ", Math.round(S.me.load * 100) + "%"), h("div", {}, "Version ", S.version)]));
   }
@@ -81,7 +82,7 @@ function draw(force) {
   const key = JSON.stringify([body, folder, open, view, undo, draft && draft.id, need ? 0 : show[body].key()]);
   if (key === last && !force) return;
   const f = document.activeElement;
-  if (!force && f && $("page").contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName) && f.type !== "checkbox" && last && JSON.parse(last)[0] === body && !draft) return;
+  if (!force && body && !show[body].live && f && $("page").contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName) && f.type !== "checkbox" && last && JSON.parse(last)[0] === body && !draft) return;
   last = key;
   if (need) { if (!$("setup")) $("page").replaceChildren(setupForm(true)); return; }
   const focus = f && f.dataset ? f.dataset.k : null;
@@ -115,20 +116,39 @@ function incoming(unread) {
   if (bar.dataset.k === key && !bar.hidden) return;
   bar.dataset.k = key;
   bar.replaceChildren(h("span", {}, fresh.length > 1 ? fresh.length + " new messages. The newest is from " : "New message from ", h("strong", {}, m.from), m.subject ? ": " + m.subject : ""),
-    h("button", { type: "button", class: "go", onclick: () => { folder = "inbox"; page = "mail"; pick(m); window.scrollTo(0, 0); } }, "Read it"),
+    h("button", { type: "button", class: "go", onclick: () => { leave(); folder = "inbox"; page = "mail"; pick(m); window.scrollTo(0, 0); } }, "Read it"),
     h("button", { type: "button", onclick: () => { hushed = m.id; bar.hidden = true; } }, "Close"));
   bar.hidden = false;
 }
-function go(p) { page = p; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
+function go(p) { page = p; leave(); bdraft = null; bset = null; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
 
 const show = {};
 
 // ---- mailbox ----
 const folders = [["inbox", "Inbox"], ["sent", "Sent"], ["held", "Held for others"], ["trash", "Deleted"]];
 const notes = { inbox: "Mail for you, saved on this computer.", sent: "Mail you wrote, and where each message is now.", held: "Mail this station is keeping for others until they are heard.", trash: "Kept for 14 days, then removed." };
-function status(m) {
-  if (folder === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
-  if (folder === "held") return "For " + m.to + (m.kind === 1 ? ", a receipt" : m.kind === 2 ? ", a delivery notice" : "");
+const oldNotes = { inbox: "Mail received under ", sent: "Mail written under ", held: "Mail kept for others under ", trash: "Mail deleted under " };
+// Mail kept under a callsign this station used before: to read only.
+let whose = "", oldMail = null;
+const box = () => whose ? oldMail : S.mail;
+function leave() { whose = ""; oldMail = null; }
+async function lookAt(c) {
+  open = null; draft = null; undo = null; sel = null; arm = null; folder = "inbox";
+  if (c === S.settings.call) leave();
+  else try { const m = await call("/api/oldmail?call=" + encodeURIComponent(c)); whose = c; oldMail = m; if (!m.inbox.length && m.sent.length) folder = "sent"; } catch (e) { leave(); fail(e); }
+  draw(true);
+}
+function callsigns() {
+  if (!(S.boxes || []).length) return null;
+  const e = h("select", { "data-k": "whose", onchange: x => { x.target.blur(); lookAt(x.target.value); } }, h("option", { value: S.settings.call }, S.settings.call + " (your callsign now)"), S.boxes.map(c => h("option", { value: c }, c + " (before)")));
+  e.value = whose || S.settings.call;
+  return h("label", { class: "whose" }, "Mail under the callsign", e);
+}
+function status(m, box = folder) {
+  if (box === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
+  if (box === "held") return "For " + m.to + (m.kind === 1 ? ", a receipt" : m.kind === 2 ? ", a delivery notice" : "");
+  if (whose && m.status === "waiting") return "Not delivered when the callsign changed";
+  if (whose && m.status === "sending") return "On its way when the callsign changed";
   return { waiting: "Waiting on this computer", sending: "On its way", held: "Waiting in the mailbox at " + m.heldAt, delivered: "Delivered" + took(m), expired: "Not delivered", received: "" }[m.status];
 }
 // took says how long a delivered message was on its way, from its own steps.
@@ -163,13 +183,14 @@ async function bulk(action) {
   await refresh();
 }
 show.mail = {
-  key: () => [S.mail[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm, (S.me.neighbors || []).map(n => [n.call, n.down, n.said, n.rate, n.step6, Math.round(n.their6 || 0), Math.round(n.snr), Math.round(n.their)])],
+  key: () => [whose, S.boxes, box()[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm, (S.me.neighbors || []).map(n => [n.call, n.down, n.said, n.rate, n.step6, Math.round(n.their6 || 0), Math.round(n.snr), Math.round(n.their)])],
   draw(root) {
-    const list = S.mail[folder], cur = list.find(m => m.id === open);
+    if (whose && !(S.boxes || []).includes(whose)) leave(); // the callsign was changed back
+    const list = box()[folder], cur = list.find(m => m.id === open);
     const left = h("div", { class: "stack" },
-      h("p", { class: "note" }, notes[folder]),
-      folder === "inbox" ? check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound") : null,
-      list.length ? (sel ? h("div", { class: "row bulk" },
+      whose ? h("p", { class: "note" }, oldNotes[folder], mono(whose), ". You can read it here, and it stays as it is. Nothing here is sent. Messages you write go out as ", mono(S.settings.call), ".") : h("p", { class: "note" }, notes[folder]),
+      folder === "inbox" && !whose ? check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound") : null,
+      list.length && !whose ? (sel ? h("div", { class: "row bulk" },
         h("span", { class: "note" }, sel.size + " chosen"),
         btn("All", () => { sel = new Set(list.map(m => m.id)); draw(true); }), btn("None", () => { sel = new Set(); draw(true); }),
         folder === "inbox" ? btn("Mark as read", () => bulk("read"), { disabled: !sel.size }) : null,
@@ -178,17 +199,17 @@ show.mail = {
         btn("Done", () => { sel = null; arm = null; draw(true); }),
         arm === "bulk" ? h("span", { class: "note" }, "This cannot be undone. Press again to remove them.") : null)
         : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }), h("span", { class: "note" }, "or Ctrl-click to add one, Shift-click to take a run"))) : null,
-      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: e => choose(e, m, list) },
+      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || whose || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: e => whose ? pick(m) : choose(e, m, list) },
         h("span", { class: "top" }, mono((sel ? (sel.has(m.id) ? "\u2611 " : "\u2610 ") : "") + (folder === "sent" ? m.to : m.from)), h("span", {}, when(m.time))),
-        h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, "Nothing here yet."));
+        h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, whose ? "Nothing here." : "Nothing here yet." + (folder === "inbox" && (S.boxes || []).length ? " Mail from before you changed your callsign is under “Mail under the callsign” above." : "")));
     let right = $("compose");
     if (!draft) right = cur ? reader(cur) : h("p", { class: "note" }, list.length ? "Pick a message to read it." : "");
     else if (!right || right.dataset.id !== String(draft.id)) right = compose();
-    const heads = [h("div", { class: "row between" }, h("h1", {}, "Mailbox"), btn("Write a message", () => write(""), { main: true })),
-      h("div", { class: "row", role: "group", "aria-label": "Folders" }, folders.filter(f => f[0] !== "held" || S.settings.hold || S.mail.held.length).map(([id, name]) => {
-        const n = id === "inbox" ? S.mail.inbox.filter(m => !m.read).length : id === "held" ? S.mail.held.length : 0;
+    const heads = [h("div", { class: "row between" }, h("h1", {}, "Mailbox"), btn("Write a message", () => write(""), { main: true })), callsigns(),
+      h("div", { class: "row", role: "group", "aria-label": "Folders" }, folders.filter(f => f[0] !== "held" || (!whose && S.settings.hold) || box().held.length).map(([id, name]) => {
+        const n = whose ? box()[id].length : id === "inbox" ? S.mail.inbox.filter(m => !m.read).length : id === "held" ? S.mail.held.length : 0;
         return btn(name + (n ? " (" + n + ")" : ""), () => { folder = id; open = null; draft = null; undo = null; sel = null; arm = null; draw(true); }, { on: folder === id });
-      })), signals(), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
+      })), whose ? null : signals(), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
     if (draft && right.isConnected) { // keep the form, with its cursor, where it is
       const cols = right.parentNode;
       cols.firstChild.replaceWith(left);
@@ -236,7 +257,7 @@ function fileLink(x) {
   return a;
 }
 async function act(action, id) { try { await call("/api/mail", { action, id }); } catch (e) { fail(e); } await refresh(); }
-function pick(m) { open = m.id; draft = null; undo = null; if (folder === "inbox" && !m.read) act("read", m.id); draw(true); }
+function pick(m) { open = m.id; draft = null; undo = null; if (folder === "inbox" && !m.read && !whose) act("read", m.id); draw(true); }
 function reader(m) {
   const key = { first: "Signed. This is the first message seen from this callsign, so its key is now remembered.", same: "Signed with the same key as before.", changed: "Warning: this callsign used a different key before. Someone else may be using the callsign, or the sender set up a new computer." }[m.keyState];
   const P = parts(m.body);
@@ -246,15 +267,15 @@ function reader(m) {
     P.files.length ? h("div", { class: "box" }, h("h3", {}, P.files.length > 1 ? "Files sent with this message" : "File sent with this message"), h("div", { class: "row" }, P.files.map(fileLink)), h("p", { class: "note" }, "SkyHop73 cannot tell what is in a file. Open it only if you trust ", mono(m.from), ".")) : null, key ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
     m.steps && m.steps.length ? h("div", { class: "box" }, h("h3", {}, folder === "inbox" ? "How it got here" : "Where this message is"), h("ol", { class: "steps", "aria-live": "polite" }, m.steps.map(x => h("li", {}, x.text, h("time", {}, clock(x.at)))))) : null,
     h("div", { class: "row" }, folder === "inbox" ? btn("Reply", () => write(m.from, /^Re: /.test(m.subject) ? m.subject : [..."Re: " + m.subject].slice(0, 60).join("")), { main: true }) : null,
-      folder === "trash" ? btn("Put back", () => { open = null; act("restore", m.id); }) : null,
-      btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => {
+      whose ? null : folder === "trash" ? btn("Put back", () => { open = null; act("restore", m.id); }) : null,
+      whose ? null : btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => {
         if (folder === "held" && !confirmOnce(m.id)) return;
         open = null; if (folder === "inbox" || folder === "sent") undo = m.id; act("delete", m.id);
       }), arm === m.id ? h("span", { class: "note" }, "This cannot be undone. Press again to remove it.") : null));
 }
 let arm = null;
 function confirmOnce(id) { if (arm === id) { arm = null; return true; } arm = id; draw(true); return false; }
-function write(to, subject) { page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) f.elements[to ? 2 : 0].focus(); }); }
+function write(to, subject) { if (whose) { leave(); folder = "inbox"; open = null; } page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) f.elements[to ? 2 : 0].focus(); }); }
 function known() {
   const all = new Set();
   for (const m of [...S.mail.inbox.map(m => m.from), ...S.mail.sent.map(m => m.to)]) all.add(m);
@@ -319,23 +340,36 @@ function compose() {
 
 // ---- stations ----
 function table(heads, rows, empty) { return rows.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map(x => h("th", { scope: "col" }, x)))), h("tbody", {}, rows.map(r => h("tr", {}, r.map((c, i) => h(i ? "td" : "th", i ? {} : { scope: "row" }, c))))))) : h("p", { class: "note" }, empty); }
-const KM = 79.85;
-function miles(a, b) { const x = (b.lon - a.lon) * KM, y = (b.lat - a.lat) * 111; return Math.hypot(x, y) * 0.621; }
+const KM = lat => 111.32 * Math.cos(lat * Math.PI / 180); // kilometres in a degree of longitude
+function miles(a, b) { const x = (b.lon - a.lon) * KM((a.lat + b.lat) / 2), y = (b.lat - a.lat) * 111.2; return Math.hypot(x, y) * 0.6214; }
+const mi = d => d < 0.1 ? Math.round(d * 5280) + " ft" : (d < 10 ? d.toFixed(1) : d.toFixed(0)) + " mi";
 function map(points, links, label) {
-  const xs = points.map(p => p.lon * KM), ys = points.map(p => -p.lat * 111);
-  // Never zoom in so far that two stations fill the whole map.
-  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-  const w = Math.max(Math.max(...xs) - Math.min(...xs) + 32, 110), hh = Math.max(Math.max(...ys) - Math.min(...ys) + 28, 36), at = {};
-  const x0 = cx - w / 2, y0 = cy - hh / 2;
+  const k = KM(points.reduce((a, p) => a + p.lat, 0) / points.length), lons = points.map(p => p.lon * k), lats = points.map(p => -p.lat * 111.2);
+  const span = l => Math.max(...l) - Math.min(...l), mid = l => (Math.max(...l) + Math.min(...l)) / 2;
+  // The picture is 110 wide or more. Stations close together are drawn larger,
+  // until the whole of it is about a mile across.
+  const zoom = Math.max(1, Math.min(78 / Math.max(span(lons), .01), 30 / Math.max(span(lats), .01), 110 / 1.6));
+  const xs = lons.map(x => (x - mid(lons)) * zoom), ys = lats.map(y => (y - mid(lats)) * zoom), at = {};
+  const w = Math.max(span(xs) + 32, 110), hh = Math.max(span(ys) + 28, 36), x0 = -w / 2, y0 = -hh / 2;
   points.forEach((p, i) => at[p.call] = [xs[i], ys[i]]);
   const g = s("svg", { class: "map", viewBox: `${x0} ${y0} ${w} ${hh}`, role: "img", "aria-label": label });
   for (const [a, b, strong] of links) if (at[a] && at[b]) g.append(s("line", { x1: at[a][0], y1: at[a][1], x2: at[b][0], y2: at[b][1], stroke: strong ? "#f0a07f" : "#5f8d93", "stroke-width": strong ? .7 : .5 }));
   const f = Math.max(2.6, w / 62);
+  // Each callsign goes above or below its mark, or beside it, where it covers
+  // no mark and no other callsign.
+  const taken = points.map((p, i) => [xs[i] - f * .8, ys[i] - f * .8, xs[i] + f * .8, ys[i] + f * .6]);
+  const clear = b => b[0] > x0 && b[2] < x0 + w && b[1] > y0 && b[3] < y0 + hh && !taken.some(t => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1]);
   for (const p of points) {
-    const [x, y] = at[p.call];
+    const [x, y] = at[p.call], name = p.call + (p.off ? " off" : ""), half = name.length * f * .29;
     g.append(p.role === "station" ? s("circle", { cx: x, cy: y, r: f * .45, fill: p.off ? "none" : p.me ? "#f0a07f" : "#fff", stroke: "#fff", "stroke-width": .3 }) : s("path", { d: `M${x} ${y - f * .8}l${f * .8} ${f * 1.4}h${-f * 1.6}z`, fill: p.off ? "none" : p.role[0] === "b" ? "#fff" : "#9cc3c8", stroke: "#fff", "stroke-width": .3 }));
-    g.append(s("text", { x, y: p.role === "station" ? y - f * .8 : y + f * 1.6, "text-anchor": "middle", "font-size": f, "font-family": "Consolas,monospace", "font-weight": 600, fill: p.off ? "#9cc3c8" : "#fff" }, p.call + (p.off ? " off" : "")));
+    const over = [x, y - f * 1.05], under = [x, y + f * 1.65], spots = p.role === "station" ? [over, under] : [under, over];
+    for (const n of [1, 2, 3]) spots.push([x + half + f, y + f * (.35 + 1.1 * (n - 1))], [x - half - f, y + f * (.35 + 1.1 * (n - 1))], [x, y - f * (1.05 + 1.1 * n)], [x, y + f * (1.65 + 1.1 * n)]);
+    const box = ([a, b]) => [a - half, b - f * .75, a + half, b + f * .2], spot = spots.find(q => clear(box(q))) || spots[0];
+    taken.push(box(spot));
+    g.append(s("text", { x: spot[0], y: spot[1], "text-anchor": "middle", "font-size": f, "font-family": "Consolas,monospace", "font-weight": 600, fill: p.off ? "#9cc3c8" : "#fff" }, name));
   }
+  const unit = zoom * 1.609, size = [100, 50, 20, 10, 5, 2, 1, .5, .2].find(n => n * unit < w / 4) || .1, sx = x0 + f, sy = y0 + hh - f * .8;
+  g.append(s("path", { d: `M${sx} ${sy - f * .5}v${f * .5}h${size * unit}v${-f * .5}`, fill: "none", stroke: "#fff", "stroke-width": .3 }), s("text", { x: sx + size * unit + f * .5, y: sy, "font-size": f * .8, fill: "#fff" }, size + (size === 1 ? " mile" : " miles")));
   return g;
 }
 const meAt = () => ({ call: S.settings.call, role: S.me.role, lat: S.lat, lon: S.lon, me: true });
@@ -348,7 +382,7 @@ show.stations = {
     root.replaceChildren(h("h1", {}, "Stations heard"), h("p", {}, ns.length ? "These stations reach you directly. Everyone else is reached through a cloud." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
       h("p", { class: "note" }, "A cloud is what hams know as a repeater or an iGate: a station that passes messages on for others, or passes positions on to the internet. An area cloud serves the stations near it. A backbone cloud also keeps the routes between clouds. Most clouds hold mail for stations that are off."),
       pts.length > 1 ? map(pts, ns.map(n => [S.settings.call, n.call, n.call === S.me.home]), "Map of stations heard directly") : "",
-      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home cloud" : ""), n.lat ? miles(meAt(), n).toFixed(0) + " mi" : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : "", n.signed ? "" : "not yet signed"].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""),
+      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home cloud" : ""), n.lat ? mi(miles(meAt(), n)) : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : "", n.signed ? "" : "not yet signed"].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""),
       (S.me.keyChanged || []).map(c => h("p", { class: "err" }, c + " is signing with a different key than the one this station has on file, so what it says about itself and about routes is being ignored. If you know that station was set up again, accept its new key. ", btn("Accept the new key for " + c, () => call("/api/key/accept", { call: c }).then(refresh)))));
   }
 };
@@ -372,13 +406,136 @@ function tables(v) {
     h("div", { class: "stack" }, h("h2", {}, "Directory: who uses which cloud"), table(["Callsign", "Cloud"], v.directory.map(d => [mono(d.call), mono(d.home)]), "None yet.")));
 }
 
+// ---- bulletins ----
+// bsel: the cloud, thread and bulletin being looked at. bdraft: a bulletin being
+// written. bset: the owner's settings while they are being changed.
+const bsel = { cloud: "", thread: 0, n: 0 };
+let bdraft = null, bset = null;
+async function bact(o) { pblur(); try { await call("/api/board", o); problem = ""; last = ""; await refresh(); return true; } catch (e) { fail(e); return false; } }
+function clouds() {
+  const all = new Set(S.boards.boards.map(b => b.cloud));
+  if (S.me.home) all.add(S.me.home);
+  for (const n of S.me.neighbors) if (/cloud|repeater/.test(n.role)) all.add(n.call);
+  for (const d of S.me.directory) if (d.home) all.add(d.home);
+  return [...all].filter(Boolean);
+}
+function boardNow() {
+  const l = clouds();
+  if (!bsel.cloud || (bsel.cloud === S.settings.call && !S.boards.boards.some(b => b.own))) bsel.cloud = (S.boards.boards[0] || {}).cloud || S.me.home || l[0] || "";
+  return S.boards.boards.find(b => b.cloud === bsel.cloud);
+}
+const kb = n => n < 1000 ? n + " characters" : (n / 1000).toFixed(1) + " thousand characters";
+function bstatus(m) {
+  if (m.withdrawn) return "Being taken back";
+  return { waiting: "Waiting on this computer", sending: "On its way", held: "Waiting in the mailbox at " + m.heldAt, delivered: "Taken by " + m.cloud, expired: "Not put up" }[m.status] || "";
+}
+show.board = {
+  key: () => [S.boards, S.settings.board, S.settings.role, S.settings.txOff, S.me.home, clouds(), bsel, bdraft && bdraft.id, arm].map((x, i) => i ? x : { ...x, boards: x.boards.map(b => ({ ...b, ago: Math.floor(b.ago / 60) })) }),
+  draw(root) {
+    const B = S.boards, cur = boardNow(), own = cur && cur.own, here = bsel.cloud;
+    const asking = B.asking && B.asking === here, note = B.notes[here];
+    if (cur && bsel.thread && !cur.threads.some(t => t.id === bsel.thread)) bsel.thread = 0;
+    const posts = cur ? cur.posts.filter(p => !bsel.thread || p.thread === bsel.thread) : [];
+    const post = cur && cur.posts.find(p => p.n === bsel.n);
+    const tname = id => ((cur && cur.threads.find(t => t.id === id)) || {}).name || "Thread " + id;
+    const sel = h("select", { "data-k": "bcloud", "aria-label": "Cloud", onchange: () => {
+      if (sel.value === "+") { bsel.other = true; } else { bsel.cloud = sel.value; bsel.other = false; }
+      bsel.thread = bsel.n = 0; bdraft = null; pblur(); draw(true);
+    } }, [...new Set([...(here ? [here] : []), ...clouds()])].map(c => h("option", { value: c }, c === S.settings.call ? c + " (this station)" : c)), h("option", { value: "+" }, "Another cloud…"));
+    sel.value = bsel.other ? "+" : here;
+    const other = bsel.other ? h("form", { class: "row", onsubmit: async e => { e.preventDefault(); const c = oi.value.trim().toUpperCase(); if (await bact({ action: "get", cloud: c })) { bsel.cloud = c; bsel.other = false; draw(true); } } }) : null;
+    const oi = h("input", { maxlength: 12, spellcheck: "false", autocomplete: "off", "aria-label": "Callsign of the cloud", placeholder: "Callsign", "data-k": "bother" });
+    if (other) other.append(oi, h("button", { type: "submit", class: "b main" }, "Get titles"));
+    const line = asking ? (B.titles ? "Asking " + here + " for its titles. " : "Fetching the bulletin from " + here + ". ") + (B.sent ? "Waiting for the answer." : "Waiting for a quiet moment on the channel.")
+      : note ? note.text : own ? "" : cur ? "" : here ? "The titles on " + here + " have not been fetched yet." : "No cloud has been heard yet.";
+    const left = h("div", { class: "stack" },
+      h("div", { class: "row pickcloud" }, sel, own || bsel.other || !here ? null : btn(cur ? "Get new titles" : "Get titles", () => bact({ action: "get", cloud: here }), { main: !cur, disabled: !!asking || S.settings.txOff })),
+      other,
+      line || cur && !own ? h("p", { class: note && note.bad && !asking ? "err" : "note", role: "status" }, line, cur && !own ? (line ? " " : "") + "Titles last checked " + ago(cur.ago) + "." : "") : null,
+      S.settings.txOff && !own ? h("p", { class: "note" }, "Transmit is off, so a cloud cannot be asked. Titles and bulletins already fetched can be read.") : null,
+      cur && cur.threads.length > 1 ? h("div", { class: "row", role: "group", "aria-label": "Threads" }, btn("All", () => { bsel.thread = 0; draw(true); }, { on: !bsel.thread }), cur.threads.map(t => btn(t.name, () => { bsel.thread = t.id; draw(true); }, { on: bsel.thread === t.id }))) : null,
+      cur ? posts.length ? h("div", { class: "list" }, posts.map(p => h("button", { type: "button", "data-k": "b" + p.n, "aria-pressed": String(p.n === bsel.n), onclick: () => { bsel.n = p.n; bdraft = null; draw(true); } },
+        h("span", { class: "top" }, mono(p.from), h("span", {}, when(p.time))), h("span", { class: "subj" }, p.title),
+        h("span", { class: "st" }, [tname(p.thread), p.asked ? "being fetched" : p.have ? "" : kb(p.size) + ", not fetched"].filter(Boolean).join(" · "))))) : h("p", {}, "No bulletins here.") : null);
+    let right = $("bwrite");
+    if (bdraft) { if (!right || right.dataset.id !== String(bdraft.id)) right = bcompose(cur); }
+    else if (post) right = h("article", { class: "stack" }, h("h2", {}, post.title),
+      h("p", { class: "note" }, "From ", mono(post.from), " in " + tname(post.thread) + ", " + new Date(post.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) + ". Comes down in " + post.days + (post.days === 1 ? " day." : " days.")),
+      post.have ? h("p", { class: "body" }, post.body) : h("div", { class: "stack" }, h("p", {}, post.asked ? "The bulletin is being fetched. It appears here when it arrives." : "Only the title has been fetched so far. The bulletin is " + kb(post.size) + " long."),
+        btn("Fetch it", () => bact({ action: "read", cloud: here, n: post.n }), { main: true, disabled: post.asked || S.settings.txOff })),
+      post.have ? h("p", { class: post.key === "changed" ? "err" : "note" }, { same: "Signed with the key this station knows for " + post.from + ".", new: "Signed. This station has not had mail from " + post.from + " yet, so it cannot say whether the key is the usual one.", changed: "Warning: signed with a different key than the one this station knows for " + post.from + "." }[post.key]) : null,
+      h("div", { class: "row" }, post.from !== S.settings.call ? btn("Write to " + post.from, () => write(post.from, [..."Re: " + post.title].slice(0, 60).join(""))) : null,
+        own ? btn(arm === "rm" + post.n ? "Press again to remove it" : "Remove from the board", () => { if (confirmOnce("rm" + post.n)) { bsel.n = 0; bact({ action: "remove", n: post.n }); } }) : null,
+        own && post.from !== S.settings.call ? btn(arm === "bl" + post.n ? "Press again to block " + post.from : "Block " + post.from, () => { if (confirmOnce("bl" + post.n)) bact({ action: "block", call: post.from }); }) : null));
+    else right = h("p", { class: "note" }, posts.length ? "Pick a title to read the bulletin." : "");
+    root.replaceChildren(h("div", { class: "row between" }, h("h1", {}, "Bulletins"), btn("Write a bulletin", () => { bdraft = { id: Date.now() }; draw(true); }, { main: true, disabled: !cur || !cur.threads.length })),
+      h("p", {}, "A cloud (repeater) can keep a board of bulletins that anyone may read. Your station fetches the titles first, then only the bulletins you pick."),
+      h("div", { class: "cols" }, left, h("div", { class: "wide" }, right)),
+      B.mine.length ? h("div", { class: "stack" }, h("h2", {}, "Bulletins you sent"), table(["Title", "Cloud", "Where it is", ""], B.mine.map(m => [m.title, mono(m.cloud), h("span", {}, bstatus(m), m.status === "delivered" && !m.withdrawn ? h("span", { class: "note" }, " If its owner checks new stations first, it shows after that.") : m.status === "expired" && !m.withdrawn && m.step ? h("span", { class: "note" }, " " + m.step + ".") : null),
+        m.withdrawn ? "" : btn(m.status === "expired" ? "Clear" : arm === "w" + m.id ? "Press again to take it back" : "Take it back", () => { if (m.status === "expired" || confirmOnce("w" + m.id)) bact({ action: "withdraw", id: m.id }); })]), "")) : "",
+      S.settings.role ? bowner() : "");
+  }
+};
+function bcompose(cur) {
+  const err = h("p", { class: "err", role: "alert", hidden: true }), size = h("p", { class: "note" });
+  const thread = h("select", {}, cur.threads.map(t => h("option", { value: t.id }, t.name))); if (bsel.thread) thread.value = bsel.thread;
+  const days = h("select", {}, [[1, "1 day"], [3, "3 days"], [7, "1 week"], [14, "2 weeks"], [30, "30 days"]].map(([d, t]) => h("option", { value: d }, t))); days.value = 14;
+  const title = h("input", { maxlength: 60, required: true }), body = h("textarea", { rows: 8, required: true });
+  const go = h("button", { type: "submit", class: "b main" }, cur.own ? "Put it up" : "Send to " + cur.cloud);
+  const count = () => { const n = [...body.value].length; size.textContent = n.toLocaleString() + " of 2,000 characters."; go.disabled = n > 2000; }; body.addEventListener("input", count); count();
+  const f = h("form", { id: "bwrite", class: "stack", "data-id": bdraft.id, onsubmit: async e => {
+    e.preventDefault(); go.disabled = true; err.hidden = true;
+    try { await call("/api/board", { action: "post", cloud: cur.cloud, thread: +thread.value, days: +days.value, title: title.value, body: body.value }); bdraft = null; f.remove(); bsel.n = 0; last = ""; await refresh(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; go.disabled = false; }
+  } }, h("h2", {}, "New bulletin on " + cur.cloud),
+    h("label", { class: "f" }, "Thread", thread), h("label", { class: "f" }, "Title", title), h("label", { class: "f" }, "Bulletin", body), size,
+    h("label", { class: "f" }, "Take it down after", days),
+    h("p", { class: "note" }, "Anyone can read a bulletin. Keep it to things of interest to radio amateurs. You may offer your own ham gear for sale, but not on a regular basis."), err,
+    h("div", { class: "row" }, go, btn("Cancel", () => { bdraft = null; f.remove(); draw(true); })));
+  return f;
+}
+// bowner is what only the owner of a cloud sees.
+function bowner() {
+  const B = S.boards, c = S.settings.board, d = bset || (bset = JSON.parse(JSON.stringify(c)));
+  const save = async o => { pblur(); try { await call("/api/settings", { board: { ...d, ...o } }); bset = null; problem = ""; } catch (e) { fail(e); return; } last = ""; await refresh(); };
+  const tname = id => c.threads[id - 1] && c.threads[id - 1].name || "thread " + id;
+  return h("div", { class: "stack" }, h("h2", {}, "The board on this cloud"),
+    h("p", { class: "box" }, h("strong", {}, c.on ? "Your board is on. " : "Your board is off. "), "You answer for what your cloud sends on the air. You can remove any bulletin and block any station."),
+    B.waiting.length ? h("div", { class: "stack" }, h("h3", {}, "Waiting for your approval"), B.waiting.map(m => h("div", { class: "box stack" },
+      h("p", {}, h("strong", {}, m.title), " from ", mono(m.from), " for " + tname(m.thread) + ", " + when(m.time)), h("p", { class: "body" }, m.body),
+      m.why === "changed" ? h("p", { class: "err" }, "Signed with a different key than when you last approved " + m.from + ".") : null,
+      h("div", { class: "row" }, btn("Approve", () => bact({ action: "approve", id: m.id }), { main: true }), btn("Reject", () => bact({ action: "reject", id: m.id })), btn("Block " + m.from, () => bact({ action: "block", call: m.from })))))) : null,
+    h("form", { class: "stack threads", onsubmit: e => { e.preventDefault(); save({}); } },
+      h("h3", {}, "Threads"), h("p", { class: "note" }, "Name each one as you like. One is enough. A thread that is off is hidden, and its bulletins come back if you switch it on again before they expire."),
+      d.threads.map((t, i) => h("div", { class: "row" }, h("input", { value: t.name, maxlength: 24, "aria-label": "Name of thread " + (i + 1), placeholder: "Thread " + (i + 1), "data-k": "bt" + i, oninput: e => { t.name = e.target.value; } }), check("On", t.on, v => { t.on = v; }, "bo" + i))),
+      check("Check a new station’s first bulletin before it goes up", d.approve, v => { d.approve = v; }, "bappr"),
+      h("div", { class: "row" }, c.on ? [h("button", { type: "submit", class: "b main" }, "Save"), btn("Switch the board off", () => save({ on: false }))] : [btn("Switch the board on", () => save({ on: true }), { main: true }), h("button", { type: "submit", class: "b" }, "Save without switching on")])),
+    B.blocked.length ? h("div", { class: "row" }, h("h3", {}, "Blocked"), B.blocked.map(x => btn("Unblock " + x, () => bact({ action: "unblock", call: x })))) : null);
+}
+
 // ---- positions ----
-const symbols = [["/-", "House"], ["/>", "Car"], ["/k", "Truck"], ["/[", "Person on foot"], ["/;", "Campsite"], ["/Y", "Boat"], ["/#", "Repeater"], ["/r", "Tower"]];
+const symbols = [["\\(", "Cloud"], ["/-", "House"], ["/>", "Car"], ["/k", "Truck"], ["/[", "Person on foot"], ["/;", "Campsite"], ["/Y", "Boat"], ["/#", "Repeater"], ["/r", "Tower"]];
 // What is being typed is kept here, so a redraw does not undo it.
 let pdraft = null;
 const pfresh = () => { const a = S.settings.aprs; return { lat: a.lat || a.lon ? String(a.lat) : "", lon: a.lat || a.lon ? String(a.lon) : "", symbol: a.symbol, comment: a.comment, meshOnly: a.meshOnly, minutes: String(a.minutes), hops: String(a.hops), login: a.login, server: a.server }; };
-const pbody = d => { const n = (t, what) => { const v = Number(t); if (!String(t).trim() || !isFinite(v)) throw new Error("Enter the " + what + " as a number, such as " + (what === "latitude" ? "44.05" : "-121.3") + ". West and south are negative."); return v; };
+const pbody = d => { const n = (t, what) => { const v = Number(t); if (!String(t).trim() || !isFinite(v)) throw new Error("Enter the " + what + " as a number, such as " + (what === "latitude" ? "44.05823" : "-121.31531") + ". West and south are negative."); return v; };
   return { lat: n(d.lat, "latitude"), lon: n(d.lon, "longitude"), symbol: d.symbol, comment: d.comment, meshOnly: d.meshOnly, minutes: +d.minutes, hops: +d.hops }; };
+// fromUTM reads a UTM place such as "10T 634960 4879840" (WGS 84). The letter
+// is a latitude band: N and later lie north of the equator. It is null for
+// anything else, and for a place that is not in the band named.
+function fromUTM(t) {
+  const m = /^\s*(\d{1,2})\s*([C-HJ-NP-X])[\s,]+(\d{6}(?:\.\d+)?)\s*m?\s*E?[\s,]+(\d{1,8}(?:\.\d+)?)\s*m?\s*N?\s*$/i.exec(t);
+  if (!m || +m[1] < 1 || +m[1] > 60) return null;
+  const a = 6378137, e = .00669437999014, band = "CDEFGHJKLMNPQRSTUVWX".indexOf(m[2].toUpperCase()), north = band >= 10;
+  const x = +m[3] - 500000, y = north ? +m[4] : +m[4] - 1e7, e2 = e / (1 - e), g = (1 - Math.sqrt(1 - e)) / (1 + Math.sqrt(1 - e));
+  const u = y / .9996 / (a * (1 - e / 4 - 3 * e * e / 64 - 5 * e ** 3 / 256));
+  const p = u + (3 * g / 2 - 27 * g ** 3 / 32) * Math.sin(2 * u) + (21 * g * g / 16 - 55 * g ** 4 / 32) * Math.sin(4 * u) + 151 * g ** 3 / 96 * Math.sin(6 * u) + 1097 * g ** 4 / 512 * Math.sin(8 * u);
+  const T = Math.tan(p) ** 2, C = e2 * Math.cos(p) ** 2, w = 1 - e * Math.sin(p) ** 2, N = a / Math.sqrt(w), R = a * (1 - e) / w ** 1.5, D = x / (N * .9996);
+  const lat = p - N * Math.tan(p) / R * (D * D / 2 - (5 + 3 * T + 10 * C - 4 * C * C - 9 * e2) * D ** 4 / 24 + (61 + 90 * T + 298 * C + 45 * T * T - 252 * e2 - 3 * C * C) * D ** 6 / 720);
+  const lon = (D - (1 + 2 * T + C) * D ** 3 / 6 + (5 - 2 * C + 28 * T - 3 * C * C + 8 * e2 + 24 * T * T) * D ** 5 / 120) / Math.cos(p);
+  const q = { lat: lat * 180 / Math.PI, lon: lon * 180 / Math.PI + +m[1] * 6 - 183 }, low = band * 8 - 80;
+  return q.lat >= low - .1 && q.lat <= low + (band === 19 ? 12 : 8) + .1 ? q : null;
+}
 const pblur = () => { if (document.activeElement) document.activeElement.blur(); }; // a screen is not redrawn under someone's typing
 async function psave(o) { pblur(); try { await call("/api/settings", { aprs: typeof o === "function" ? o() : o }); pdraft = null; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
 show.positions = {
@@ -388,17 +545,22 @@ show.positions = {
     const txt = (k, o) => h("input", { value: d[k], spellcheck: "false", autocomplete: "off", "data-k": "p" + k, ...o, oninput: e => { d[k] = e.target.value; } });
     const pick = (k, l) => { if (!l.some(x => x[0] === d[k])) l = [...l, [d[k], d[k]]]; const e = h("select", { "data-k": "p" + k, onchange: () => { d[k] = e.value; } }, l.map(([x, t]) => h("option", { value: x }, t))); e.value = d[k]; return e; };
     const me = ps.find(p => p.call === c.call);
+    const utm = h("input", { spellcheck: "false", autocomplete: "off", "data-k": "putm", placeholder: "10T 634960 4879840", oninput: () => {
+      const q = fromUTM(utm.value); utmErr.textContent = q || !utm.value.trim() ? "" : "Give the zone with its letter, then easting and northing in metres, such as 10T 634960 4879840.";
+      if (q) ["lat", "lon"].forEach(k => { d[k] = q[k].toFixed(5); root.querySelector(`[data-k=p${k}]`).value = d[k]; });
+    } }), utmErr = h("p", { class: "note", role: "status" });
     const code = h("input", { type: "password", autocomplete: "off", "aria-label": "APRS-IS passcode", inputmode: "numeric", maxlength: 5 });
     const saveCode = async t => { pblur(); try { await call("/api/aprs/passcode", { passcode: t }); code.value = ""; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); };
     root.replaceChildren(h("h1", {}, "Positions"),
       h("p", {}, ps.length ? "Stations that share where they are, heard directly or passed on by a cloud." : "No station has shared its position yet."),
-      ps.length > 1 ? map(ps.map(p => ({ call: p.call, role: "station", lat: p.lat, lon: p.lon, me: p.call === c.call })), [], "Map of stations sharing their position") : "",
-      ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), p.lat.toFixed(4) + ", " + p.lon.toFixed(4), me && p !== me ? miles(me, p).toFixed(0) + " mi" : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
+      ps.length ? positionsMap(ps) : "",
+      ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), p.lat.toFixed(5) + ", " + p.lon.toFixed(5), me && p !== me ? mi(miles(me, p)) : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
       h("div", { class: "cols" },
         h("form", { class: "stack", onsubmit: e => { e.preventDefault(); psave(() => pbody(d)); } }, h("h2", {}, "This station's position"),
-          h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh where you are. An internet cloud (iGate) may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request. For less exact, give fewer decimals: two is good to about half a mile."),
-          h("label", { class: "f" }, "Latitude, in degrees (south is negative)", txt("lat", { placeholder: "44.05", maxlength: 12 })),
-          h("label", { class: "f" }, "Longitude, in degrees (west is negative)", txt("lon", { placeholder: "-121.3", maxlength: 12 })),
+          h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh exactly where you are. An internet cloud (iGate) may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request."),
+          h("label", { class: "f" }, "Latitude, in degrees (south is negative)", txt("lat", { placeholder: "44.05823", maxlength: 20 })),
+          h("label", { class: "f" }, "Longitude, in degrees (west is negative)", txt("lon", { placeholder: "-121.31531", maxlength: 20 })),
+          h("label", { class: "f" }, "Or UTM: zone, easting and northing, in WGS 84", utm), utmErr,
           h("label", { class: "f" }, "Map symbol", pick("symbol", symbols)),
           h("label", { class: "f" }, "Comment, up to 43 characters", txt("comment", { maxlength: 43 })),
           h("label", { class: "f" }, "Send it every", pick("minutes", [["10", "10 minutes"], ["20", "20 minutes"], ["30", "30 minutes"], ["60", "hour"], ["120", "2 hours"]])),
@@ -451,14 +613,14 @@ async function loadDevices() {
 }
 function radioForm() {
   const c = S.settings.radio || {};
-  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense };
+  if (!rdraft) rdraft = { kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense, cwId: !!c.cwId };
   const d = rdraft, err = h("p", { class: "err", role: "alert", hidden: true });
   const sel = (k, opts) => { const e = h("select", { "data-k": "r" + k, onchange: () => { d[k] = e.value; last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
   const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
   const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
   const builtin = d.kind === "builtin";
   if (builtin && !rdev) loadDevices();
-  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense });
+  const changed = JSON.stringify(d) !== JSON.stringify({ kind: c.kind, addr: c.addr, in: c.in, out: c.out, ptt: c.ptt, comPort: c.comPort, comLine: c.comLine, gpio: c.gpio, txLevel: c.txLevel, txDelay: c.txDelay, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense, cwId: !!c.cwId });
   const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save" : "Restart the modem");
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault(); rsaving = true; err.hidden = true;
@@ -481,6 +643,7 @@ function radioForm() {
       h("label", { class: "f" }, "Signal the other station must report before 64-QAM 2/3 (speed step 5 of 12) is used, 15 to 40 dB. The other steps are set from this one. Lower is faster, but frames are lost more often; a step that fails is left alone for a while", txt("fastAt", "20", true)),
       h("label", { class: "f" }, "Where the signal sits in the audio. Every station must use the same, or they cannot hear each other", sel("center", [["1500", "Centre 1500 Hz (before 0.3.17)"], ["1800", "Centre 1800 Hz"], ["2100", "Centre 2100 Hz"], ["2400", "Centre 2400 Hz (usual)"], ["2700", "Centre 2700 Hz"], ["3000", "Centre 3000 Hz"], ["3300", "Centre 3300 Hz"]])),
       check("Hold off while the receiver passes any sound. A station then knows within a quarter of a second that another has keyed up, not after a second, so far fewer transmissions meet. Only for a radio whose squelch is set so that an empty channel is silent" + (S.radio && S.radio.live && S.radio.open ? ". Your squelch is open, and SkyHop73 already hears other stations key up by the hiss going quiet, so you do not need this" : S.radio && S.radio.live && S.radio.stuck ? ". Right now the sound never stops, so the squelch looks open and this is not being used" : ""), d.sense, v => { d.sense = v; last = ""; draw(true); }, "rsense"),
+      check("Send your callsign in Morse too, about every 10 minutes while the station is transmitting. Every frame already carries your callsign as data; this lets anyone listening by ear know who it is. It waits for a quiet channel and takes about 4 seconds", d.cwId, v => { d.cwId = v; last = ""; draw(true); }, "rcwid"),
       check("Wide mode, a trial: long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way", d.wide6, v => { d.wide6 = v; last = ""; draw(true); }, "rwide6"),
     ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
       h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. SkyHop73 cannot tell when its channel is busy, and sends everything at one speed.")],
@@ -555,10 +718,13 @@ show.region = {
 let waiting = false;
 async function upd(f) { waiting = true; draw(true); try { await f(); problem = ""; } catch (e) { fail(e); } waiting = false; last = ""; await refresh(); }
 show.updates = {
-  key: () => [S.version, S.update, S.settings.autoUpdate, waiting],
+  key: () => [S.version, S.update, S.settings.autoUpdate, S.settings.testing, waiting],
   draw(root) {
     const u = S.update, idle = !waiting && !u.busy;
     const addr = h("input", { value: u.url, "aria-label": "Update address", spellcheck: "false", autocomplete: "off" });
+    const test = S.settings.testing && u.tests;
+    // Look at once, so that the page tells what the choice means today.
+    const pick = (to, name, text) => h("label", { class: "c" }, h("input", { type: "radio", name: "channel", checked: (to === "testing") === !!test, disabled: !idle, "data-k": to, onchange: () => upd(async () => { await call("/api/update", { action: to }); await call("/api/update", { action: "check" }); }) }), h("span", {}, h("strong", {}, name), " ", text));
     const setAddr = url => upd(() => call("/api/update", { action: "address", url }));
     const file = h("input", { type: "file", accept: ".zip", "aria-label": "Update file", onchange: () => { const f = file.files[0]; file.blur(); if (f) upd(async () => {
       const r = await fetch("/api/update/file", { method: "POST", headers: { "X-Meshmail": "1" }, body: f });
@@ -567,14 +733,17 @@ show.updates = {
     root.replaceChildren(...[h("h1", {}, "Updates"), h("p", {}, "Version ", mono(S.version), " is running."), u.note ? h("p", { class: "box" }, u.note) : null,
       !u.ready ? h("p", {}, "Updating is not set up in this version yet. It will be switched on once the release keys are chosen.") : null,
       u.online ? h("div", { class: "stack" }, h("h2", {}, "From the internet"),
-        u.found ? h("p", {}, "Version ", mono(u.found), " is ready to install. ", u.notes) : h("p", { class: "note" }, u.checked ? "No newer version at the last check, " + when(u.checked) + "." : "Checked once a day."),
-        h("div", { class: "row" }, u.found ? btn("Install and restart", () => upd(() => call("/api/update", { action: "install" })), { main: true, disabled: !idle }) : null, btn("Check now", () => upd(() => call("/api/update", { action: "check" })), { disabled: !idle })),
+        u.found ? h("p", {}, "Version ", mono(u.found), " is ready to install. ", u.notes) : u.back ? h("p", {}, "The newest stable version is ", mono(u.back), ", which is older than the one running. ", u.byHand ? "Version " + S.version + " or a later one was installed here by hand, so to go back, install " + u.back + " by hand as well. Otherwise this" : "You can go back to it now. Your mail and settings stay. Otherwise this", " station stays on ", mono(S.version), " until a newer stable version comes out.") : h("p", { class: "note" }, u.checked ? "No newer version at the last check, " + when(u.checked) + "." : "Checked once a day."),
+        h("div", { class: "row" }, u.found ? btn("Install and restart", () => upd(() => call("/api/update", { action: "install" })), { main: true, disabled: !idle }) : null, u.back && !u.byHand ? btn("Go back to " + u.back, () => upd(() => call("/api/update", { action: "back" })), { disabled: !idle }) : null, btn("Check now", () => upd(() => call("/api/update", { action: "check" })), { disabled: !idle })),
+        u.tests ? h("fieldset", { class: "pick" }, h("legend", {}, "Which versions"),
+          pick("stable", "Stable.", "Versions that have proved themselves. Best for most stations."),
+          pick("testing", "Testing.", "New versions first, before they have been tried much. Things may break.")) : null,
         check("Install new versions by themselves", S.settings.autoUpdate, v => change({ autoUpdate: v }), "auto")) : null,
       u.ready ? h("details", {}, h("summary", {}, "Where updates come from"), h("p", {}, "Change this only if the project moves. A GitHub project address works too."),
         h("div", { class: "row" }, addr, btn("Save address", () => setAddr(addr.value), { disabled: !idle }), u.own ? btn("Use the built-in address", () => setAddr(""), { disabled: !idle }) : null)) : null,
       u.ready ? h("div", { class: "stack" }, h("h2", {}, "From a file"), h("p", {}, "For a computer with no internet. Pick an update file from a USB stick."), h("div", {}, file)) : null,
-      !idle ? h("p", { role: "status" }, u.busy || "Working", "…") : null, u.error && !problem ? h("p", { class: "err" }, u.error) : null,
+      !idle ? h("p", { role: "status" }, u.busy || "Working", u.size ? ": " + (u.got / 1e6).toFixed(1) + " of " + (u.size / 1e6).toFixed(1) + " MB" : "", "…") : null, u.error && !problem ? h("p", { class: "err" }, u.error) : null,
       u.ready ? h("p", { class: "note" }, "Only updates signed with the release keys are accepted. A new version must pass a self-check, or the old one comes back. Your mail is kept separately.") : null].filter(Boolean));
   }
 };
-tick();
+addEventListener("DOMContentLoaded", tick); // once dashboard.js is here too

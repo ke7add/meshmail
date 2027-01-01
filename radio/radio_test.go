@@ -104,12 +104,16 @@ func newStation(t *testing.T, w interface{ Addr() string }, call string, bin str
 	if d, _ := strconv.Atoi(os.Getenv("TEST_TXDELAY")); d > 0 {
 		rc.TxDelay = d
 	}
+	rc.CWID = os.Getenv("TEST_CWID") != "" // the callsign in Morse too
 	s.link = New(s.loop, rc, bin)
 	st, err := core.OpenStore(storeDir[call])
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := core.Config{Call: core.MustAddr(call), Role: core.Client, Wide: true, HopLimit: 8}
+	if roles[call] != core.Client {
+		cfg.Role, cfg.Mailbox = roles[call], true
+	}
 	cfg.Wide = os.Getenv("TEST_STURDY") == "" // TEST_STURDY=1 keeps every piece at the sturdy size, as a weak link does
 	cfg.Trace = func(step string, f *core.Frame, n int) { traced(call, step, f, n) }
 	s.node = core.NewNode(s.loop, cfg, st, []core.Port{{Name: "radio", Modem: s.link}}, time.Now().UnixNano())

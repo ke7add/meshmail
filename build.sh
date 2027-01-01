@@ -2,7 +2,7 @@
 # Builds every package into dist/.
 set -eu
 cd "$(dirname "$0")"
-V=0.3.23
+V=0.3.24
 if grep -q GITHUB-USER release-keys.json && [ "${TRIAL:-}" != 1 ]; then
   echo "Put the GitHub name in release-keys.json first." >&2; exit 1
 fi
@@ -117,7 +117,7 @@ cp build/arm64/usr/bin/meshmail $U/meshmail-$V-linux-arm64.bin
 rm -f radio/bin/modem73 radio/bin/modem73.exe
 if [ "${NOMODEM:-}" != 1 ] && [ -f "modem/out/modem73-$(go env GOOS)-$(go env GOARCH)" ]; then cp "modem/out/modem73-$(go env GOOS)-$(go env GOARCH)" radio/bin/modem73; fi
 go run ./cmd/release list $V 365 "${NOTES:-See the project page.}" $U
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$K/Sign release.exe" ./cmd/release
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.project=$(python3 -c 'import json; print(json.load(open("release-keys.json"))["url"])')" -o "$K/Sign release.exe" ./cmd/release
 M="build/key/Meshmail key maker"; mkdir -p "$M"
 cp "$K/Sign release.exe" "$M/Make signing key.exe"
 (cd build/key && python3 -m zipfile -c ../../dist/meshmail-key-maker.zip "Meshmail key maker")

@@ -205,7 +205,10 @@ type Node struct {
 	posDue   time.Time // when our next report may go
 	posNote  time.Time // when our own place is next noted here
 	posSent  time.Time
+	posFirst bool // the first report since sharing began has not gone out
 	pos      map[Addr]*heardPos
+
+	bd board // the bulletin board, see board.go
 
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
@@ -228,6 +231,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
+	n.loadCopies()
 	for i, p := range ports {
 		pt := &port{n: n, i: i, name: p.Name, m: p.Modem}
 		n.ports = append(n.ports, pt)
@@ -787,6 +791,7 @@ func (n *Node) housekeep() {
 	n.chooseHome()
 	n.expireMail()
 	n.expirePositions()
+	n.expireBoard()
 }
 
 // ---- receiving and forwarding ----
@@ -957,6 +962,8 @@ func (n *Node) handle(p *port, f *Frame, snr float64) {
 		n.onStatus(f)
 	case TUnreach:
 		n.onUnreach(f)
+	case TBoard:
+		n.onBoard(f)
 	}
 }
 
@@ -989,6 +996,12 @@ func (n *Node) forward(p *port, f *Frame) {
 	if !ok {
 		p.ack(f)
 		n.unreach(f, n.whyNot(f.Dst))
+		return
+	}
+	if f.Type == TBoard && n.privateMoving() {
+		p.ack(f)
+		n.Relayed++
+		n.holdRelay(&g, n.L.Now().Add(jobLife))
 		return
 	}
 	// The previous station will hear us pass this on, which saves an
@@ -1088,6 +1101,7 @@ const (
 	whyHops    = 3
 	whyNoRoute = 4 // known, but no way to its repeater
 	whySilent  = 5 // sent, but no answer came back
+	whyDamaged = 6 // it arrived, but did not make up the message
 )
 
 func (n *Node) whyNot(dst Addr) byte {

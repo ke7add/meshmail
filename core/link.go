@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"time"
@@ -43,7 +44,8 @@ type txItem struct {
 	wideTries int
 	wide      bool
 	done      func(bool)
-	again     func() // a position report: starts its wait over if mail begins to move while it is queued
+	again     func()      // a position report or board frame: starts its wait over if mail begins to move while it is queued
+	hold      func() bool // for a board frame, says whether it must wait
 }
 
 type airUse struct {
@@ -75,6 +77,10 @@ type port struct {
 	lost     int // frames in a row that went unanswered
 	lostAt   time.Time
 	lastAir  time.Time // when a frame was last heard or sent
+	idAt     time.Time // when the callsign was last sent in Morse
+	idWait   bool      // it is to be sent when the channel is free
+	idSince  time.Time // and has been since then
+	idTm     *Timer    // for what was sent since the last time
 }
 
 // Timed is an extra a real modem offers: how long its own frames take, and
@@ -345,12 +351,27 @@ func (p *port) kick() {
 	switch {
 	case t.prio == prioAck:
 		gap = 50 * time.Millisecond
+	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next):
+		// Only the two of us are about, so an unanswered frame met either
+		// noise or a frame that the other station sent at the same moment.
+		// Then its frame went unanswered too, at about the same time as
+		// ours. So that the two do not meet again, one goes on at once and
+		// the other, by the order of their callsigns, leaves it long enough
+		// to be heard. Two frames of very different lengths can still meet that
+		// way, so every second wait is drawn instead.
+		gap = p.n.jitter(50, 300)
+		if bytes.Compare(p.n.Cfg.Call[:], t.f.Next[:]) > 0 {
+			if p.lost%2 == 1 {
+				gap += 1800 * time.Millisecond
+			} else {
+				gap += p.n.jitter(0, 2400)
+			}
+		}
 	case t.tries == 0 && p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && p.n.othersNear(t.f.Next):
 		// The last frame from here went unanswered, most likely because
 		// another station sent at the same moment. A new frame, such as the
 		// next try at a run of pieces, would otherwise go out at once, and
-		// so would the other station's: again and again. (With no third
-		// station about it was noise, and waiting would gain nothing.)
+		// so would the other station's: again and again.
 		gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
 	case t.quick && t.tries == 0:
 		gap = p.n.jitter(50, 250)
@@ -383,6 +404,20 @@ func (p *port) attempt() {
 	if t == nil {
 		return
 	}
+	if t.prio != prioAck && isList(t.f) && t.f.Src == p.n.Cfg.Call {
+		// The rest of the message may have come while its list of missing
+		// pieces waited for the channel: nothing is left to ask for.
+		k := rxKey{from: t.f.Dst}
+		copy(k.id[:], t.f.Payload)
+		if p.n.rxs[k] == nil {
+			p.q = p.q[1:]
+			if t.done != nil {
+				t.done(true)
+			}
+			p.kick()
+			return
+		}
+	}
 	if t.f.Type == THello && t.f.Next != Everyone && p.n.mailMoving(p) {
 		// The same for a call to one station (a signed introduction, an
 		// answer to a call): on the air, 31 Dec 2026, three of them went out
@@ -405,8 +440,8 @@ func (p *port) attempt() {
 		p.kick()
 		return
 	}
-	if t.again != nil && p.n.mailMoving(p) {
-		// Nor may a position report.
+	if t.again != nil && (t.hold != nil && t.hold() || t.hold == nil && p.n.mailMoving(p)) {
+		// Nor may a position report, or a question to a bulletin board.
 		p.q = p.q[1:]
 		t.again()
 		p.kick()
@@ -575,6 +610,7 @@ func (p *port) transmit(t *txItem) {
 		p.trace("sent", t.f, len(data))
 		p.sending = false
 		p.lastAir = n.L.Now()
+		p.sentOne()
 		if unicast && !t.f.NoAck {
 			p.waiting = t
 			d := 100*time.Millisecond + p.air(HeaderSize+4, false) + 300*time.Millisecond + p.slack()
@@ -893,6 +929,8 @@ func (n *Node) LevelChanged() {
 		for _, lk := range nb.Links {
 			if lk != nil {
 				lk.TheirAt = time.Time{}
+				// A step that failed at the old level may do at the new one.
+				lk.bans, lk.holds, lk.loss = nil, nil, nil
 			}
 		}
 	}
@@ -945,7 +983,7 @@ func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
 // back by clean messages, so a step that failed is tried once more before
 // long; each time it fails again it is left twice as long, up to five
 // minutes, and each clean message at it halves that again. It gives the
-// step now in use.
+// step now in use. The fastest step is left alone far longer: see topHold.
 func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	now := n.L.Now()
 	if now.Sub(p.otherAt) < 30*time.Second {
@@ -954,9 +992,13 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	if now.Before(lk.bans[step]) {
 		return n.rung(p, to) // already left alone
 	}
-	hold := 20 * time.Second
+	first, most := 20*time.Second, 5*time.Minute
+	if r, ok := p.m.(Rated); ok && step == r.Steps() {
+		first, most = topHold, 24*time.Hour
+	}
+	hold := first
 	if h := lk.holds[step]; h > 0 {
-		hold = min(2*h, 5*time.Minute)
+		hold = min(2*h, most)
 	}
 	if lk.holds == nil {
 		lk.holds, lk.bans = map[int]time.Duration{}, map[int]time.Time{}
@@ -979,6 +1021,14 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	n.logf("Speed step %d to %s is losing pieces, one step down for %d seconds", step, to, int(hold.Seconds()))
 	return step - 1
 }
+
+// topHold is how long the fastest step is left alone once it has failed, twice
+// as long each time up to a day. Its pieces take as long on the air as those
+// of the step below and hold only a ninth more, so it saves about a second a
+// piece, and one lost piece costs seven or more. On the air on 31 December
+// 2026 it lost 9 pieces of 14, the step below 3 of 36. Trying it again every
+// few minutes cost more than it can ever give.
+const topHold = time.Hour
 
 // climbSlack is how far below the table's figure for a step, in dB, the far
 // station's report may be for that step still to be tried.
@@ -1015,8 +1065,10 @@ func (n *Node) cleanMessage(p *port, lk *Link, to Addr, pieces int) {
 		return
 	}
 	table := table(r, lk)
-	if now != max(0, min(r.Steps(), table+lk.boost)) || now >= r.Steps() {
-		return // held down by a step that failed lately, or at the top
+	if now != max(0, min(r.Steps(), table+lk.boost)) || now >= r.Steps()-1 {
+		// Held down by a step that failed lately, or as high as a link may
+		// climb: the fastest step is for a signal that the table gives it to.
+		return
 	}
 	if lk.theirAvg < r.Need(now+1)-climbSlack {
 		return // the far station hears too little for the next step to be worth a try
