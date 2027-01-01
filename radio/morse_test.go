@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestMorseText(t *testing.T) {
-	for call, want := range map[string]string{"KE7ADD-4": "-.- . --... .- -.. -..", "n0aa": "-. ----- .- .-", "": "", "K/1": ""} {
+	for call, want := range map[string]string{"KE7ADD-1": "-.- . --... .- -.. -..", "KE7ADD-4": "-.- . --... .- -.. -..", "n0aa": "-. ----- .- .-", "": "", "K/1": ""} {
 		if got := idMorse(call); got != want {
 			t.Errorf("%q: %q, want %q", call, got, want)
 		}
@@ -325,6 +326,39 @@ func TestMorseSound(t *testing.T) {
 				t.Error("no silence between the characters")
 			}
 		})
+	}
+}
+
+// TestMorseStation runs a whole station, on VOX, with nobody else about. Its
+// first call must be followed by the callsign in Morse, once.
+func TestMorseStation(t *testing.T) {
+	if !HasBuiltin() {
+		t.Skip("no modem73 for this computer in this build; run modem/build.sh")
+	}
+	bin, err := Unpack(t.TempDir())
+	if err != nil || bin == "" {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_CWID", "1")
+	t.Setenv("TEST_VOX", "250,150")
+	r := record(t)
+	s := newStation(t, r, "KE7ADD-1", bin)
+	said := func() (n int) {
+		s.loop.Do(func() {
+			for _, x := range s.node.Log {
+				if strings.Contains(x.Text, "Morse") {
+					n++
+				}
+			}
+		})
+		return
+	}
+	d := waitFor(t, "the callsign in Morse", 90*time.Second, func() bool { return said() > 0 })
+	time.Sleep(20 * time.Second)
+	got, _ := copyMorse(r.take())
+	t.Logf("%q after %v", got, d.Round(time.Second))
+	if got != idMorse("KE7ADD") || said() != 1 {
+		t.Errorf("heard %q, sent %d times", got, said())
 	}
 }
 

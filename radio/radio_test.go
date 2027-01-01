@@ -104,6 +104,7 @@ func newStation(t *testing.T, w interface{ Addr() string }, call string, bin str
 	if d, _ := strconv.Atoi(os.Getenv("TEST_TXDELAY")); d > 0 {
 		rc.TxDelay = d
 	}
+	rc.CWID = os.Getenv("TEST_CWID") != "" // the callsign in Morse too
 	s.link = New(s.loop, rc, bin)
 	st, err := core.OpenStore(storeDir[call])
 	if err != nil {
