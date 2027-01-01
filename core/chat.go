@@ -464,7 +464,8 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 		if n.mailMoving(p) {
 			l.behind = true
 			if l.tries == 1 && now.Sub(l.wrote) > chatUnsaid && slices.ContainsFunc(l.wanted, func(a Addr) bool {
-				return !slices.Contains(l.Heard, a) && p.mailWith(a) && n.longMail(a)
+				with := func(q *port) bool { return q.mailWith(a) } // on whichever radio the mail goes
+				return !slices.Contains(l.Heard, a) && slices.ContainsFunc(n.ports, with) && n.longMail(a)
 			}) {
 				n.chatTransmit(l, true) // its answers come along with the mail as well, and none did
 				return
