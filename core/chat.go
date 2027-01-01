@@ -42,6 +42,7 @@ const (
 	chatStale   = 2 * time.Minute  // one still waiting then is given up, and its writer told
 	chatWaiting = 4                // own lines that may wait for the channel
 	chatListed  = 4                // lines named in one receipt
+	chatYield   = 40 * time.Second // a line gives way to receipts until it is this old
 
 	// A modem takes about a second to tell that another station has keyed up.
 	chatTurn   = 2200 * time.Millisecond // between one station's turn to say what it has got and the next one's
@@ -117,6 +118,8 @@ type chat struct {
 	who     map[Addr]*chatter
 	owed    map[chatRef]chatOwed
 	owedTm  *Timer
+	turnAt  time.Time // when our own turn to say what we have got comes
+	clearAt time.Time // and when everyone's turns are over
 	hereTm  *Timer
 	hereAt  time.Time
 	spoke   int                  // own lines sent: a word of greeting still waiting then is dropped
@@ -320,6 +323,19 @@ func (n *Node) chatOwing() (b []byte, hops int, refs []chatRef) {
 
 func (n *Node) chatTransmit(l *ChatLine, again bool) {
 	c := &n.ct
+	// While the others are saying what they have got, a line waits for its
+	// station's own turn, and takes the place of the receipt it carries.
+	// Started at any other moment it would meet one of theirs.
+	if now := n.L.Now(); now.Sub(l.wrote) < chatYield && len(n.chatOthers()) <= chatFew {
+		at := c.clearAt
+		if len(c.owed) > 0 {
+			at = c.turnAt.Add(-50 * time.Millisecond) // ahead of the receipt
+		}
+		if at.After(now) {
+			n.after(at.Sub(now), func() { n.chatTransmit(l, again) })
+			return
+		}
+	}
 	got, hops, _ := n.chatOwing()
 	c.owed = map[chatRef]chatOwed{} // they go along with this line
 	c.owedTm.Stop()
@@ -354,6 +370,11 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 				}
 				p.chatRoom(byte(hops))
 				// Those who got it are about to say so.
+				w := time.Duration(1+len(n.chatOthers())) * chatTurn
+				if hops > 1 && n.chatCloud() {
+					w += chatPassIn + p.air(HeaderSize+len(f.Payload), false)
+				}
+				c.clearAt = n.L.Now().Add(w)
 				if t := n.L.Now().Add(chatQuiet + p.air(HeaderSize+len(f.Payload), false)); t.After(p.hold) {
 					p.hold = t
 				}
@@ -572,8 +593,11 @@ func (n *Node) chatGiveIn(from Addr, d time.Duration) {
 		// takes itself for the only one as well.
 		turn = n.rng.Intn(3)
 	}
+	wait := d + time.Duration(turn)*chatTurn + n.jitter(0, 300)
+	c.turnAt = n.L.Now().Add(wait)
+	c.clearAt = n.L.Now().Add(d + time.Duration(1+max(more, 1))*chatTurn)
 	c.owedTm.Stop()
-	c.owedTm = n.after(d+time.Duration(turn)*chatTurn+n.jitter(0, 300), n.chatGive)
+	c.owedTm = n.after(wait, n.chatGive)
 }
 
 func (n *Node) chatGive() {
@@ -581,6 +605,17 @@ func (n *Node) chatGive() {
 	b, hops, refs := n.chatOwing()
 	if len(refs) == 0 || !n.chatAttended() {
 		return
+	}
+	for _, p := range n.ports {
+		for _, t := range p.q {
+			if f := t.f; f.Type == TChat && f.Src == n.Cfg.Call && f.Payload[0] == chatGot {
+				// One is still waiting for the channel. What has come since
+				// goes together in the next, not in a row of them.
+				c.owedTm.Stop()
+				c.owedTm = n.after(n.jitter(1500, 3000), n.chatGive)
+				return
+			}
+		}
 	}
 	was := c.owed
 	c.owed = map[chatRef]chatOwed{}
@@ -631,6 +666,9 @@ func (n *Node) chatEcho(f *Frame) {
 			n.chatSave()
 		}
 	}
+	if n.ct.who[f.Prev] != nil {
+		n.chatTaken(f.Prev, num) // a cloud in the chat leaves it at that
+	}
 }
 
 func (n *Node) onChat(p *port, f *Frame) {
@@ -660,9 +698,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		n.distrust(f.Src, "Ignored chat from "+f.Src.String()+": "+why)
 		return
 	}
-	if key == "" {
-		n.chatPassOn(f)
-	}
+	passing := key == "" && n.chatPassOn(f)
 	// Our own cloud's line, or one it has just passed on, needs no room: nobody
 	// else is going to send it again for us.
 	pass := f.Hops > 1 && f.Prev != n.home && n.chatCloud()
@@ -720,7 +756,12 @@ func (n *Node) onChat(p *port, f *Frame) {
 			if pass {
 				wait += chatPassIn + p.air(HeaderSize+len(f.Payload), false) // after it has been passed on
 			}
-			n.chatOwe(chatRef{f.Src, num}, hops, wait) // also for one that comes again: our first receipt was lost
+			// To pass a line on is to say that we have got it: a frame more
+			// would only meet the answers. Otherwise one that comes again is
+			// answered too, as our first receipt was lost.
+			if !passing {
+				n.chatOwe(chatRef{f.Src, num}, hops, wait)
+			}
 		}
 		for _, l := range c.lines {
 			if l.From == f.Src && l.Num == num {
@@ -749,17 +790,17 @@ func (n *Node) chatTaken(a Addr, num uint32) {
 }
 
 // chatPassOn is the part of a cloud. The hop count is not under the
-// signature, so a large one is not trusted.
-func (n *Node) chatPassOn(f *Frame) {
+// signature, so a large one is not trusted. It says whether the frame will go.
+func (n *Node) chatPassOn(f *Frame) bool {
 	c, now := &n.ct, n.L.Now()
 	hops := min(f.Hops, MaxChatHops)
 	if !n.isRepeater() || hops <= 1 {
-		return
+		return false
 	}
 	late := slices.DeleteFunc(c.passed[f.Src], func(t time.Time) bool { return now.Sub(t) > time.Minute })
 	if len(late) >= chatRelays {
 		c.passed[f.Src] = late
-		return
+		return false
 	}
 	c.passed[f.Src] = append(late, now)
 	g := *f
@@ -777,6 +818,7 @@ func (n *Node) chatPassOn(f *Frame) {
 			}
 		}
 	})
+	return true
 }
 
 func (p *port) chatRelay(f *Frame, until time.Time) {
