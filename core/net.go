@@ -41,6 +41,7 @@ const (
 	netWord  = 3500 * time.Millisecond // within this long after a line the leader has begun to say that it has it
 	netRush  = 45 * time.Second        // after lines met, turns are given for this long
 	netIdle  = 9 * time.Second         // when nobody has said anything for this long, there is time for receipts
+	netFirst = 6 * time.Second         // what the leader is given to answer a line before receipts of the old kind
 	netTell  = 2100 * time.Millisecond // and they come this far apart
 	netEased = 3 * time.Minute         // one who led within this long still does
 	netOpen  = 2500 * time.Millisecond // after the last slot the leader goes first; anyone else after this
@@ -91,6 +92,8 @@ type chatNet struct {
 	// following, and while leading the same for ourselves
 	host    Addr
 	hostAt  time.Time
+	talkAt  time.Time          // when a line or a pack was last heard
+	telling bool               // a receipt for the pause is waiting to go out
 	num     byte               // of the last pack
 	mine    byte               // and of the last we gave out ourselves
 	have    map[byte]time.Time // the packs that came whole, and when
@@ -230,7 +233,9 @@ func (n *Node) netLeads() (bool, time.Duration) {
 		}
 	}
 	if k := &n.ct.net; k.host == n.Cfg.Call && n.L.Now().Sub(k.hostAt) < netEased {
-		return true, 0 // the others know who leads
+		// The others know who leads. But two may take themselves for it, so
+		// each leaves those before it the time in which it would notice them.
+		return true, time.Duration(rank) * 1500 * time.Millisecond
 	}
 	return rank <= 2, time.Duration(rank) * 4 * time.Second
 }
@@ -1011,8 +1016,11 @@ func (n *Node) netHeard(p *port, f *Frame) {
 		return
 	}
 	k.direct[f.Prev] = now
-	if f.Type == TChat && len(f.Payload) > 0 && f.Payload[0] != chatGot && k.tellTm != nil && !k.tellTm.dead {
-		n.netTellIn(netIdle) // not in the middle of a talk
+	if f.Type == TChat && len(f.Payload) > 0 && f.Payload[0] != chatGot {
+		k.talkAt = now
+		if k.tellTm != nil && !k.tellTm.dead || k.telling {
+			n.netTellIn(netIdle) // not in the middle of a talk
+		}
 	}
 	k.spoke[f.Prev] = true
 	i := slices.IndexFunc(k.slots, func(s netSlot) bool { return s.a == f.Prev })
@@ -1080,6 +1088,8 @@ func (n *Node) netSlotAt(p *port, at time.Time) {
 func (n *Node) netTellIn(d time.Duration) {
 	k := &n.ct.net
 	k.tellTm.Stop()
+	k.telling = false
+	pause := d >= netIdle
 	for _, a := range n.chatOthers() {
 		if a != k.host && a.String() < n.Cfg.Call.String() {
 			d += netTell
@@ -1098,8 +1108,13 @@ func (n *Node) netTellIn(d time.Duration) {
 			}
 			return
 		}
+		// Someone may have begun to speak just before, unheard as yet: then
+		// this waits for the next pause, and leaves the leader its answer.
+		k.telling = pause
 		p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioBulk, again: func() {},
-			hold: func() bool { return !k.owe || n.L.Now().Sub(now) > 4*time.Second }, make: n.netGot})
+			hold: func() bool {
+				return !k.owe || n.L.Now().Sub(now) > 4*time.Second || pause && k.talkAt.After(now)
+			}, make: n.netGot})
 	}
 	k.tellTm = n.after(d, tell)
 }
@@ -1108,7 +1123,7 @@ func (n *Node) netTellIn(d time.Duration) {
 func (n *Node) netGot() *Frame {
 	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1)}
 	n.sealWith(f, false)
-	n.ct.net.owe = false
+	n.ct.net.owe, n.ct.net.telling = false, false
 	return f
 }
 

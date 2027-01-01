@@ -658,6 +658,9 @@ func (n *Node) chatGiveIn(from Addr, d time.Duration) {
 	wait := d + time.Duration(turn)*chatTurn + n.jitter(0, 300)
 	c.turnAt = n.L.Now().Add(wait)
 	c.clearAt = n.L.Now().Add(d + time.Duration(1+max(more, 1))*chatTurn)
+	if k := &c.net; k.host != None && k.host != n.Cfg.Call && n.L.Now().Sub(k.hostAt) < netEased && !n.netMail(n.netPort()) {
+		wait += netFirst // the one who leads says it first, and then this need not
+	}
 	c.owedTm.Stop()
 	c.owedTm = n.after(wait, n.chatGive)
 }
