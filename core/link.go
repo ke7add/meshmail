@@ -371,6 +371,7 @@ func (p *port) enqueue(t *txItem) {
 		if t.done != nil {
 			t.done(false)
 		}
+		p.kick() // a frame that went unanswered comes back here too, and the rest must still go
 		return
 	}
 	i := len(p.q)
