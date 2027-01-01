@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.27
+# SkyHop73 0.3.28
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.27_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.27_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.28_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.28_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -201,23 +201,26 @@ From 0.3.26:
 - Fewer screens in the menu, and every setting in one place, under Setup.
 - The transmit level test shows again. 0.3.25 put stray text in its place.
 
-From 0.3.27:
-
-- A guided first setup, one step at a time.
-- Mail and chat each have their own sound and their own count in the browser
-  tab.
-- Chat repeats itself far less, most of all when a cloud's owner writes and when
-  people answer each other quickly. Update the cloud and its stations together:
-  a 0.3.26 station sends its lines twice more often through a 0.3.27 cloud.
-- N0CALL works on the practice channel only.
-
 From 0.3.28:
 
+- Chat is much quicker beside long mail, and in a group. People come first now:
+  while they talk, long mail takes longer. See "Chat" below.
+- Chat repeats itself far less, most of all when a cloud's owner writes and when
+  people answer each other quickly. Update the cloud and its stations together:
+  one older station in the chat sends its lines more often and slows a group.
+- Messages to and from people on APRS. It is off until you turn it on: see
+  "Messages to and from APRS" below.
 - A station with several radios uses them in a fixed order: UHF, VHF high band,
   VHF low band, HF. See "Several radios" below.
 - Clouds pick the quicker of two ways to another cloud, know their routes and
   stations at once after a restart, and hardly ever send route tables over HF.
   See "Routes between clouds" below.
+- A guided first setup, one step at a time.
+- Mail and chat each have their own sound and their own count in the browser
+  tab.
+- N0CALL works on the practice channel only.
+- A very busy cloud no longer stops sending on a radio until it is restarted,
+  and a rare crash while a cloud could not be reached is gone.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.

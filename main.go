@@ -26,7 +26,7 @@ import (
 	"meshmail/release"
 )
 
-var version = "0.3.27" // a test build may set another
+var version = "0.3.28" // a test build may set another
 
 //go:embed web
 var web embed.FS
