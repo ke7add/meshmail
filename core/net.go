@@ -89,6 +89,9 @@ type chatNet struct {
 	direct  map[Addr]time.Time
 	got     map[uint32]time.Time
 
+	self   uint32 // what we last said of ourselves in a line
+	selfAt time.Time
+
 	// following, and while leading the same for ourselves
 	host    Addr
 	hostAt  time.Time
@@ -318,6 +321,9 @@ func (n *Node) netOwn(l *ChatLine) bool {
 		return true
 	}
 	r := &packRec{l: l, src: n.Cfg.Call, line: true, at: now}
+	if k.host == n.Cfg.Call && len(k.pend) == 0 && !k.queued && n.netCalm() && n.netBare(l, n.netSelf(false)) {
+		return false // a few words of the leader's own need no pack, which is longer
+	}
 	if lead, _ := n.netLeads(); lead && (k.leading || k.host == n.Cfg.Call || n.isRepeater()) {
 		l.net = netWaits
 		k.pend = append(k.pend, r)
@@ -353,6 +359,20 @@ const (
 	netSent
 	netTaken // the leader has it and sees to the rest
 )
+
+// netBare says whether a line of our own goes without saying what this station
+// is and has. A few words fit the short frame then, which is half as long on
+// the air; the others know the rest from a line before.
+func (n *Node) netBare(l *ChatLine, self uint32) bool {
+	k, p := &n.ct.net, n.netPort()
+	if p == nil || l.tries > 0 || self != k.self || n.L.Now().Sub(k.selfAt) > 10*time.Minute {
+		return false
+	}
+	return p.air(chatBare(l.Text)+11, false) > p.air(chatBare(l.Text), false)
+}
+
+// chatBare is how long the frame of a line is that carries nothing else.
+func chatBare(text string) int { return HeaderSize + 7 + len(text) + sigPlain }
 
 // netBuild makes one transmission of what is waiting. turns is nil for a
 // station that leads nobody.
@@ -457,8 +477,12 @@ func (n *Node) netSeal(l *ChatLine, first, more bool) *Frame {
 	c, k := &n.ct, &n.ct.net
 	b := n.chatHead(chatLine, c.cfg.Hops)
 	b = binary.BigEndian.AppendUint32(b, l.Num)
+	self := n.netSelf(more)
 	var got []byte
-	if first {
+	bare := n.netBare(l, self) && (n.netCalm() || !n.netFollows()) && (n.netFollows() || len(c.owed) == 0)
+	if bare {
+		got = []byte{0} // and what we have is said in the next pause
+	} else if first {
 		if n.netFollows() {
 			got = n.netHave()
 			k.owe = false
@@ -474,17 +498,23 @@ func (n *Node) netSeal(l *ChatLine, first, more bool) *Frame {
 	} else {
 		got = []byte{0}
 	}
-	got[0]++
-	got = append(got, n.Cfg.Call[:]...)
-	self := n.netSelf(more)
-	if l.tries > 0 {
-		self |= selfOnce
+	if !bare {
+		got = n.netMark(got, self, l.tries > 0)
 	}
-	got = binary.BigEndian.AppendUint32(got, self)
 	b = append(append(b, got...), l.Text...)
 	f := &Frame{Type: TChat, Hops: byte(c.cfg.Hops), Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b}
 	n.chatSeal(f, n.chatPorts(false), l.tries > 0)
 	return f
+}
+
+// netMark adds to the receipts of a line what this station is.
+func (n *Node) netMark(got []byte, self uint32, again bool) []byte {
+	n.ct.net.self, n.ct.net.selfAt = self, n.L.Now()
+	got[0]++
+	if again {
+		self |= selfOnce
+	}
+	return binary.BigEndian.AppendUint32(append(got, n.Cfg.Call[:]...), self)
 }
 
 // netQuiet says whether the turns are under way, so that receipts of the old
@@ -763,7 +793,7 @@ func (n *Node) netStep() {
 	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioAck, again: func() {
 		n.netStepIn(500 * time.Millisecond)
 	}, hold: func() bool { return n.L.Now().Sub(start) > 8*time.Second }, make: func() *Frame {
-		if n.netAll() {
+		if n.netAll() || n.netCalm() && !n.netSplit() { // one who lacks it after all says so at once
 			for _, r := range k.pend {
 				r.brief = r.l == nil && r.sent == 0
 			}

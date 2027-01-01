@@ -197,3 +197,37 @@ func TestPackForged(t *testing.T) {
 		t.Errorf("only %d frames of several lines", packs)
 	}
 }
+
+// TestShortLineStaysShort: "ok" takes the short frame, which is half as long on
+// the air, whether the one who leads writes it or another.
+func TestShortLineStaysShort(t *testing.T) {
+	a := newTrio(t, 3, 1200*time.Millisecond, "QK1AAA", "QK2BBB-1", "QK3CCC")
+	for _, n := range a.node {
+		n.OnChat = func(core.Addr, string) {}
+		n.ChatJoin(false)
+		a.run(15 * time.Second)
+	}
+	a.run(3 * time.Minute)
+	for round := range 3 {
+		for i, n := range a.node {
+			from := len(a.log)
+			if err := n.ChatSend("ok"); err != nil {
+				t.Fatal(err)
+			}
+			a.run(40 * time.Second)
+			for _, x := range a.log[from:] {
+				if x.f != nil && x.from == i && x.f.Type == core.TChat && (x.f.Payload[0] == 1 || x.f.Payload[0] == 5) {
+					if d := x.until - x.at; round > 0 && d > 2*time.Second {
+						t.Errorf("%s, round %d: %v on the air", n.Cfg.Call, round, d)
+					}
+					break
+				}
+			}
+			for j, o := range a.node {
+				if l := o.Chat().Lines; len(l) != round*3+i+1 {
+					t.Errorf("%s has %d lines after %d", a.node[j].Cfg.Call, len(l), round*3+i+1)
+				}
+			}
+		}
+	}
+}

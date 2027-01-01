@@ -577,7 +577,7 @@ cloud if there is one, otherwise a station that hears all the others. It is all
 automatic. While people speak one at a time it only says that it has each line,
 and in simulation a line reaches four others in about 4 seconds. When lines
 start to meet on the air it sends several on in one go and says who goes next.
-With a cloud and three stations typing whenever they like, about 2 lines in 100
+With a cloud and three stations typing whenever they like, about 3 lines in 100
 then missed someone, and 35 in 100 without it. It also carries lines between two
 stations that cannot hear each other. That is slower, and about 10 in 100 still
 miss someone when all type at once. It works when everyone in the chat has

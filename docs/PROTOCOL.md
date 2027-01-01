@@ -112,7 +112,7 @@ after that, anyone may speak. In a pack with no turns and without flag 2, anothe
 pack follows at once.
 
 **Who leads.** A cloud before others, then by callsign, each 4 s after the one
-before; one that led within the last 3 minutes does not wait. A station leads only when it can hear everyone it chats with, and one
+before, or 1.5 s if it has led within the last 3 minutes. A station leads only when it can hear everyone it chats with, and one
 that is not a cloud leads beside its cloud only when that one led before and has
 twice left a line unanswered. It gives the lead up to one that comes before it. After two
 rounds in which nobody at all answered it stops, and begins again 1 to 9 s later.
@@ -138,7 +138,9 @@ them for lines they do not know and leave them alone.
 **Beside older versions.** A station shows that it reads kind 5 by flag 2 of "I
 am here", by the byte after receipts alone, and by the `0xFE` receipt in a line.
 While anyone in the chat has sent one of these without it, no pack is sent and
-all goes as in 0.3.27. The same holds on HF and for a station that chats on more
+all goes as in 0.3.27. A few words that fit the short frame only without the
+`0xFE` receipt go without it if the station has said the same within ten minutes,
+and say nothing about which version it is. The same holds on HF and for a station that chats on more
 than one radio.
 
 The turns and who has what are not signed, as the link's acknowledgements are

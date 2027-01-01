@@ -352,12 +352,9 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 	}
 	got, hops, _ := n.chatOwing(chatListed)
 	if n.netPort() != nil {
-		got[0]++
-		self := n.netSelf(false)
-		if again {
-			self |= selfOnce
+		if self := n.netSelf(false); again || got[0] > 0 || !n.netBare(l, self) {
+			got = n.netMark(got, self, again)
 		}
-		got = binary.BigEndian.AppendUint32(append(got, n.Cfg.Call[:]...), self)
 	}
 	c.owed = map[chatRef]chatOwed{} // they go along with this line
 	c.owedTm.Stop()
@@ -516,7 +513,7 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 			c.noRelay++
 		}
 	}
-	if len(n.chatOthers()) >= 2 && n.netAble() && l.tries < 4 && n.netPort().lastMail.Before(l.wrote.Add(-40*time.Second)) {
+	if len(n.chatOthers()) >= 2 && n.netAble() && c.net.host != n.Cfg.Call && l.tries < 4 && n.netPort().lastMail.Before(l.wrote.Add(-40*time.Second)) {
 		n.chatTransmit(l, true) // whoever leads would have said that it has the line
 		return
 	}
@@ -658,7 +655,7 @@ func (n *Node) chatGiveIn(from Addr, d time.Duration) {
 	wait := d + time.Duration(turn)*chatTurn + n.jitter(0, 300)
 	c.turnAt = n.L.Now().Add(wait)
 	c.clearAt = n.L.Now().Add(d + time.Duration(1+max(more, 1))*chatTurn)
-	if k := &c.net; k.host != None && k.host != n.Cfg.Call && n.L.Now().Sub(k.hostAt) < netEased && !n.netMail(n.netPort()) {
+	if k := &c.net; k.host != None && k.host != n.Cfg.Call && k.host != from && n.L.Now().Sub(k.hostAt) < netEased && !n.netMail(n.netPort()) {
 		wait += netFirst // the one who leads says it first, and then this need not
 	}
 	c.owedTm.Stop()
@@ -811,7 +808,10 @@ func (n *Node) onChat(p *port, f *Frame) {
 			a, v := q.addr(), q.u32()
 			marked = marked || a == f.Src && v>>24 == markSelf>>24
 		}
-		c.net.reads(f.Src, marked)
+		// A few words alone may leave it out, to fit the short frame.
+		if marked || !c.net.known[f.Src] || p.air(HeaderSize+len(g.Payload)+11+sigPlain, false) <= p.air(HeaderSize+len(g.Payload)+sigPlain, false) {
+			c.net.reads(f.Src, marked)
+		}
 	}
 	if kind == chatLine || kind == chatGot {
 		for i := int(r.u8()); i > 0 && !r.bad; i-- {
