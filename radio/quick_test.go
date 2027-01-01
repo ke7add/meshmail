@@ -5,7 +5,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +32,10 @@ func TestQuick(t *testing.T) {
 	t.Setenv("TEST_TXDELAY", "100")
 	t.Setenv("TEST_VOX", "250,150")
 	t.Setenv("FAST_AT", "15")
+	english, err := os.ReadFile("../README.md") // real text, which squeezes as real text does
+	if err != nil {
+		t.Fatal(err)
+	}
 	kinds := []string{"QK2BBB", "QK2BBB-1"}
 	if v := os.Getenv("QUICK_ONLY"); v != "" {
 		kinds = []string{v}
@@ -86,7 +89,7 @@ func TestQuick(t *testing.T) {
 			}
 			time.Sleep(4 * time.Second) // until nothing has been on the channel for 3 s, which is when a line goes at once
 		}
-		body := strings.Repeat("The quick brown fox jumps over the lazy dog. 0123456789\n", 140)[:7500]
+		body := string(english[len(english)-7500:])
 		if os.Getenv("QUICK_LOG") == "chat" {
 			body = "short"
 		}

@@ -114,7 +114,8 @@ func newStation(t *testing.T, w interface{ Addr() string }, call string, bin str
 	if roles[call] != core.Client {
 		cfg.Role, cfg.Mailbox = roles[call], true
 	}
-	cfg.Wide = os.Getenv("TEST_STURDY") == "" // TEST_STURDY=1 keeps every piece at the sturdy size, as a weak link does
+	cfg.Wide = os.Getenv("TEST_STURDY") == ""   // TEST_STURDY=1 keeps every piece at the sturdy size, as a weak link does
+	cfg.Plain = os.Getenv("TEST_SQUEEZE") == "" // these tests are about long messages, and most of their text squeezes to nothing
 	cfg.Trace = func(step string, f *core.Frame, n int) { traced(call, step, f, n) }
 	s.node = core.NewNode(s.loop, cfg, st, []core.Port{{Name: "radio", Modem: s.link}}, time.Now().UnixNano())
 	up := false

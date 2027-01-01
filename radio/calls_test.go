@@ -164,7 +164,7 @@ func (p *airPair) on(i int) {
 		p.node[i].Stop()
 	}
 	rc := Config{Call: "QK1AAA", TxDelay: 100, FastAt: 15}
-	cc := core.Config{Call: core.MustAddr("QK1AAA"), Role: core.Client, Wide: true, HopLimit: 8}
+	cc := core.Config{Call: core.MustAddr("QK1AAA"), Role: core.Client, Wide: true, HopLimit: 8, Plain: true} // what it sends must be as long as it looks
 	if i == 1 {
 		rc.Call, rc.PTT, rc.VoxLead, rc.VoxTail = "QK2BBB-4", "vox", 250, 150
 		cc.Call, cc.Role, cc.Mailbox = core.MustAddr("QK2BBB-4"), core.Area, true
