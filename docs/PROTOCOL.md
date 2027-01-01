@@ -13,8 +13,8 @@ follows", so a type must be below 64.
 | Type | Name | Use | State |
 |---|---|---|---|
 | 1-11 | THello to TProbe | see `core/frame.go` | released |
-| 12 | TPos | position report, always signed | positions and iGate, not yet released |
-| 13 | TBoard | questions to a bulletin board, and its short answers | bulletin board, not yet released |
+| 12 | TPos | position report, always signed | positions and iGate, from 0.3.23 |
+| 13 | TBoard | questions to a bulletin board, and its short answers | bulletin board, from 0.3.24 |
 | 14-63 | - | | free |
 
 A new type that is not urgent must wait while mail is moving (`mailMoving`
@@ -25,7 +25,7 @@ in `core/link.go`), both before it is queued and in the queue.
 | Bit | Name | State |
 |---|---|---|
 | 1, 2, 4, 8, 16, 32 | capWide, capMailbox, capAsk, capShort, capBurst, capWide6 | released |
-| 64 | capResend | a piece sent again acknowledges the list that asked for it, and what arrived in an earlier cut is kept; not yet released |
+| 64 | capResend | a piece sent again acknowledges the list that asked for it, and what arrived in an earlier cut is kept; from 0.3.23 |
 | 128 | capMore | more bytes follow; read by this version, not yet sent by any |
 
 **All eight are taken.** For more, with `capMore` set, the byte after "hang" is a length
@@ -40,9 +40,9 @@ a new frame type needs none if older stations can simply ignore it.
 | Kind | Use | State |
 |---|---|---|
 | 0, 1, 2 | mail, receipt, bounce | released |
-| 3 | bulletin; Ref holds the thread (byte 0) and days to keep it (byte 1) | bulletin board, not yet released |
-| 4 | list of titles, from a cloud to a station that asked; the body is not text | bulletin board, not yet released |
-| 5 | an author takes back bulletin Ref | bulletin board, not yet released |
+| 3 | bulletin; Ref holds the thread (byte 0) and days to keep it (byte 1) | bulletin board, from 0.3.24 |
+| 4 | list of titles, from a cloud to a station that asked; the body is not text | bulletin board, from 0.3.24 |
+| 5 | an author takes back bulletin Ref | bulletin board, from 0.3.24 |
 
 Attached files are text blocks in an ordinary message and use no number.
 
