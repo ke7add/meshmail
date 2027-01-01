@@ -209,6 +209,7 @@ function link(n) {
   const real = S.settings.mode === "radio";
   return h("div", { class: "sig" }, h("span", { class: "sigone" },
     h("span", {}, "You hear it ", meter(n.snr, "You hear " + n.call + " at"), " " + Math.round(n.snr) + " dB" + (!real || (S.radios || []).length > 1 ? " on " + n.band : "")),
+    (S.radios || []).length > 1 && n.use && !n.down ? h("span", {}, "Mail goes this way") : null,
     n.said ? h("span", {}, "It hears you ", meter(n.their, n.call + " hears you at"), " " + Math.round(n.their) + " dB") : h("span", {}, "It has not yet said how it hears you")),
     h("span", {}, n.down ? "Not answering now" : !real ? (n.wide ? "Takes wide data" : "Narrow only") : n.step6 ? "Wide, step " + n.step6 + " of 3" + (n.their6 ? " (it hears your wide frames at " + Math.round(n.their6) + " dB)" : "") : n.steps ? (n.rate ? "Long messages at speed step " + n.rate + " of " + n.steps + " (" + n.mode + ")" : "Long messages the sturdy way (" + n.mode + ")") : ["Sturdy speed", "Faster speed", "Fastest speed"][n.rate || 0]));
 }
@@ -413,7 +414,7 @@ function map(points, links, label) {
 const meAt = () => ({ call: S.settings.call, role: S.me.role, lat: S.lat, lon: S.lon, me: true });
 show.stations = {
   live: true, // nothing is typed here, and the map stays where it was put
-  key: () => [S.settings.mode, S.me.neighbors.map(n => [n.call, n.role, n.band, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, n.mode, n.step6, Math.round(n.their6 || 0), n.signed, n.lat, n.lon, Math.floor(n.ago / 60)]), S.me.home, S.me.keyChanged, S.map.here, S.map.lat, S.map.lon, S.map.pieces.length,
+  key: () => [S.settings.mode, S.me.neighbors.map(n => [n.call, n.role, n.band, n.use, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, n.mode, n.step6, Math.round(n.their6 || 0), n.signed, n.lat, n.lon, Math.floor(n.ago / 60)]), S.me.home, S.me.keyChanged, S.map.here, S.map.lat, S.map.lon, S.map.pieces.length,
     (S.aprs.positions || []).map(p => [p.call, p.lat, p.lon, p.symbol, p.comment, p.private, p.via, p.speed, p.course, Math.floor(p.ago / 60)])],
   draw(root) {
     const ps = around(), me = S.map.here ? S.map : null, own = (S.aprs.positions || []).find(p => p.call === S.settings.call);
@@ -697,7 +698,7 @@ async function setRadio(i, patch) { try { await saveRadio(i, patch); problem = "
 async function addRadio() {
   const n = radios().length;
   try {
-    await call("/api/settings", { ...(n === 1 && !S.settings.radio.name ? { radio: { ...S.settings.radio, name: S.settings.radio.band === "hf" ? "HF" : "VHF" } } : {}), moreRadios: [...(S.settings.moreRadios || []), { name: n === 1 && S.settings.radio.band !== "hf" ? "HF" : "Radio " + (n + 1), band: n === 1 && S.settings.radio.band !== "hf" ? "hf" : "", kind: S.radio.builtin ? "builtin" : "kiss", addr: S.radio.builtin ? "" : "127.0.0.1:8002", off: true }] });
+    await call("/api/settings", { ...(n === 1 && !S.settings.radio.name ? { radio: { ...S.settings.radio, name: S.settings.radio.band === "hf" ? "HF" : S.settings.radio.group === "uhf" ? "UHF" : "VHF" } } : {}), moreRadios: [...(S.settings.moreRadios || []), { name: n === 1 && S.settings.radio.band !== "hf" ? "HF" : "Radio " + (n + 1), band: n === 1 && S.settings.radio.band !== "hf" ? "hf" : "", kind: S.radio.builtin ? "builtin" : "kiss", addr: S.radio.builtin ? "" : "127.0.0.1:8002", off: true }] });
     ropen = n; problem = "";
   } catch (e) { fail(e); }
   rdraft = {}; last = ""; await refresh();
@@ -725,17 +726,19 @@ const rigNotes = {
   kenwood: ["Kenwood", ["The radio's menus must take the transmit sound from USB, or from the data socket, when it is keyed by command. The speed here must match the radio's menu."]],
   rigctld: ["Hamlib's rigctld", ["For radios not listed here. Start rigctld yourself for your model and enter its address."]],
 };
+// The bands, in the order they are used where several reach a station.
+const bandPicks = hf => [["uhf", "UHF, on FM: 70 cm and up"], ["", "VHF high band, on FM: 2 m or 220 MHz"], ["low", "VHF low band, on FM: 6 m"], ...(hf ? [["hf", "HF, on single sideband"]] : [])];
 // radioKit is what the radio form and the guide both build their boxes from.
 function radioKit(i) {
   const c = radios()[i] || {}, many = radios().length > 1;
-  const from = c => ({ name: c.name || "", band: c.band || "", turns: !!c.turns, kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, chip: c.chip || "", cat: c.cat || "yaesu", catBaud: String(c.catBaud || catBauds[c.cat || "yaesu"] || 0), catAddr: c.catAddr || "94", txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense, cwId: !!c.cwId });
+  const from = c => ({ name: c.name || "", use: c.band === "hf" ? "hf" : c.group || "", turns: !!c.turns, kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, chip: c.chip || "", cat: c.cat || "yaesu", catBaud: String(c.catBaud || catBauds[c.cat || "yaesu"] || 0), catAddr: c.catAddr || "94", txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense, cwId: !!c.cwId });
   if (!rdraft[i]) rdraft[i] = from(c);
-  const d = rdraft[i], hf = d.band === "hf";
+  const d = rdraft[i], hf = d.use === "hf";
   const again = () => { last = ""; draw(true); };
   const sel = (k, opts) => { const e = h("select", { "data-k": "r" + i + k, onchange: () => { d[k] = e.value; if (k === "cat") d.catBaud = String(catBauds[d.cat] || 0); last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
   const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + i + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
   const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
-  const changed = JSON.stringify(d) !== JSON.stringify(from(c)), patch = () => ({ ...d, center: +d.center, catBaud: d.ptt === "cat" ? +d.catBaud : 0 });
+  const changed = JSON.stringify(d) !== JSON.stringify(from(c)), patch = () => { const { use, ...r } = d; return { ...r, band: use === "hf" ? "hf" : "", group: use === "hf" ? "" : use, center: +d.center, catBaud: d.ptt === "cat" ? +d.catBaud : 0 }; };
   if (d.kind === "builtin" && !rdev) loadDevices();
   return { c, d, hf, again, sel, txt, cards, changed, patch };
 }
@@ -766,10 +769,11 @@ function radioForm(i) {
     rsaving = false; last = ""; await refresh();
   } },
     many ? h("label", { class: "f" }, "Name", txt("name", "HF")) : null,
-    d.kind === "builtin" ? h("label", { class: "f" }, "What the radio is for", sel("band", [["", "VHF and UHF, on FM"], ["hf", "HF, on single sideband"]])) : null,
+    h("label", { class: "f" }, "What the radio is for", sel("use", bandPicks(builtin))),
+    many ? h("p", { class: "note" }, "Mail goes by the first of these that works to the other station right now: UHF, VHF high band, VHF low band, HF.") : null,
     d.kind === "builtin" && hf ? h("div", { class: "box stack" }, h("p", {}, "On HF, SkyHop73 uses slower, sturdier modes that stand fading. A page of text takes about a minute. Every HF station must be set to HF here, on the same frequency, upper sideband."),
       h("p", {}, "You tune the radio yourself. To start with, try a dial setting of 10.144 MHz on 30 metres, and listen first. In the United States this takes a General licence or higher, at 200 watts or less, and 10.140 to 10.150 MHz is one of the few places where a station may send data by itself. Elsewhere on HF, stay at the controls while transmit is on."),
-      h("p", { class: "note" }, "Positions are not sent on HF, and mail goes by VHF or UHF where that is quicker.")) : null,
+      h("p", { class: "note" }, "Positions are not sent on HF, and mail goes by VHF or UHF wherever that works.")) : null,
     h("label", { class: "f" }, "Modem", sel("kind", [...(S.radio.builtin ? [["builtin", "Built in: modem73 " + S.radio.modem73 + ", run by SkyHop73"]] : []), ["kiss", "Another modem you start yourself (KISS over TCP)"]])),
     builtin ? [
       soundPart(k), keyPart(i, k, many),

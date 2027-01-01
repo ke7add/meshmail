@@ -44,6 +44,7 @@ type NeighborView struct {
 	Quality float64 `json:"quality"`
 	Ago     int     `json:"ago"`
 	Down    bool    `json:"down"`
+	Use     bool    `json:"use"` // of the radios that reach it, mail to it goes by this one now
 	Wide    bool    `json:"wide"`
 	Mailbox bool    `json:"mailbox"`
 	Signed  bool    `json:"signed"` // what it says of itself is under its signature
@@ -78,6 +79,7 @@ func (n *Node) Snapshot() Snapshot {
 	s := Snapshot{Call: n.Cfg.Call, Role: n.Cfg.Role.String(), Home: n.home, Sent: n.Sent, Relayed: n.Relayed,
 		Neighbors: []NeighborView{}, Routes: []RouteView{}, Directory: []DirectoryView{}, Attached: []Addr{}, Log: []LogView{}}
 	for _, nb := range n.sortedNeighbors() {
+		use, _ := n.bestLink(nb)
 		for i, p := range n.ports {
 			lk := nb.Links[i]
 			if lk == nil {
@@ -86,7 +88,7 @@ func (n *Node) Snapshot() Snapshot {
 			piece, air := n.pieceTo(p, nb.Addr)
 			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Their6: their6(lk, n.L.Now()), Step6: n.wide6(p, nb.Addr), Steps: steps(p), Mode: stepName(p, n.rung(p, nb.Addr)), Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
 				Piece: piece, Secs: air.Seconds(),
-				Quality: lk.Quality, Ago: ago(lk.Heard), Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
+				Quality: lk.Quality, Ago: ago(lk.Heard), Use: p == use, Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
 				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Signed: nb.proved != nil && !nb.doubt, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
 		}
 	}

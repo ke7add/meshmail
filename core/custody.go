@@ -227,6 +227,7 @@ type xfer struct {
 	places   []Addr // mailboxes to try if the addressee cannot be reached
 	started  bool
 	over     bool
+	moves    int           // times it went on by another radio or another way
 	big      bool          // cut into full-size pieces for a fast link
 	round    int           // counts the cuts
 	wasBig   bool          // and has been at some time: fast pieces were tried
@@ -413,8 +414,9 @@ func (x *xfer) next() {
 		x.timer = x.n.after(x.n.jitter(2000, 4000), x.next)
 		return
 	}
-	if x.faster() {
-		x.begin()
+	nh0, p0, hop0 := x.n.nextHop(x.target, None)
+	if x.faster() || x.big && hop0 && nh0 != x.target {
+		x.begin() // also when it now goes through a cloud, in pieces any link takes
 		return
 	}
 	i := x.todo[0]
@@ -459,6 +461,14 @@ func (x *xfer) next() {
 				// The fast pieces did not get through, and the link has
 				// stepped down. Cut it again, smaller.
 				x.begin()
+				return
+			}
+			if nh, p, hop := x.n.nextHop(target, None); hop && (nh != nh0 || p != p0) && x.moves < 6 {
+				// That station or cloud stopped answering, but there is
+				// another radio or another way.
+				x.moves++
+				x.ran, x.runAir = false, 0
+				x.next()
 				return
 			}
 			x.failed(x.n.whyNot(target), x.n.homeOf(target))
@@ -544,6 +554,10 @@ func (x *xfer) wait() {
 		}
 		x.polls++
 		if x.polls >= 3 {
+			if x.n.goStraight(x.target) {
+				x.begin()
+				return
+			}
 			x.failed(whySilent, None)
 			return
 		}
@@ -656,6 +670,11 @@ func (n *Node) onUnreach(f *Frame) {
 					x.next()
 				}
 			})
+			continue
+		}
+		if n.goStraight(dst) {
+			n.step(x.it, "No way through the cloud, so straight to "+dst.String()+" on HF")
+			x.begin()
 			continue
 		}
 		x.failed(why, home)

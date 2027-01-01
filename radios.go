@@ -9,6 +9,7 @@ import (
 	"meshmail/core"
 	"meshmail/gps"
 	"meshmail/radio"
+	"meshmail/sim"
 )
 
 // A station can have several radios. The first is kept in the settings where
@@ -112,10 +113,10 @@ func (s *Settings) checkRadios(old *Settings) error {
 }
 
 // sameModems says whether the radios differ at most in what can change while
-// their modems run: the level, the name, and the two switches.
+// their modems run: the level, the name, the band, and the two switches.
 func sameModems(a, b []radio.Config) bool {
 	plain := func(c radio.Config) radio.Config {
-		c.TxLevel, c.Name, c.Mute, c.Off = 0, "", false, false
+		c.TxLevel, c.Name, c.Group, c.Mute, c.Off = 0, "", "", false, false
 		return c
 	}
 	return slices.EqualFunc(a, b, func(x, y radio.Config) bool { return plain(x) == plain(y) })
@@ -137,10 +138,22 @@ func (e *engine) applyRadios(old, next []radio.Config) bool {
 		}
 		e.loop.Do(func() {
 			e.node.SetPortName(i, names[i])
+			e.node.SetPortBand(i, bandOf(r))
 			e.node.SetPortTx(i, !r.Mute)
 		})
 	}
 	return ok
+}
+
+// bandOf is where a radio comes in the order of bands. HF shows by its modem.
+func bandOf(c radio.Config) core.Band {
+	switch c.Group {
+	case "uhf":
+		return core.BandUHF
+	case "low":
+		return core.BandLow
+	}
+	return core.BandHigh
 }
 
 // startLinks makes a modem link for each radio.
@@ -160,7 +173,7 @@ func (a *App) startLinks(e *engine, call string) ([]core.Port, error) {
 		}
 		k := radio.New(e.loop, rc, bin)
 		e.links = append(e.links, k)
-		ports = append(ports, core.Port{Name: names[i], Modem: k, TxOff: rc.Mute, Turns: rc.Turns})
+		ports = append(ports, core.Port{Name: names[i], Modem: k, Band: bandOf(rc), TxOff: rc.Mute, Turns: rc.Turns})
 	}
 	return ports, nil
 }
@@ -215,4 +228,12 @@ func linkWords(rs []radioView) (string, bool) {
 		return "All radios are switched off.", false
 	}
 	return fmt.Sprintf("%d of %d radios in use", running, len(rs)), true
+}
+
+// simBand does the same for the practice radios.
+func simBand(name string) core.Band {
+	if name == sim.Trunk {
+		return core.BandUHF
+	}
+	return core.BandHigh
 }

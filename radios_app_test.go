@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"meshmail/core"
 	"meshmail/radio"
 )
 
@@ -37,6 +38,30 @@ func TestOldRadioStays(t *testing.T) {
 	json.Unmarshal(b, &back)
 	if back.Radio.In != want.In || back.Radio.Out != want.Out || back.Radio.TxLevel != 14 || back.Radio.Kind != "kiss" {
 		t.Errorf("0.3.24 would find %+v", back.Radio)
+	}
+}
+
+// The band of a radio can be set while it runs, and older versions, which know
+// only HF and not HF, still accept the settings.
+func TestRadioBand(t *testing.T) {
+	a := newApp(t, t.TempDir(), `{"call":"W7AAA","mode":"radio","txOff":true,"radio":{"kind":"kiss","addr":"127.0.0.1:1","name":"One"},"moreRadios":[{"kind":"kiss","addr":"127.0.0.1:2","name":"Two"}]}`)
+	link := a.eng.links[1]
+	s := a.State("").Settings
+	r := s.More[0]
+	was := r.Mute
+	r.Group = "uhf"
+	b, _ := json.Marshal(map[string]any{"moreRadios": []radio.Config{r}})
+	if err := a.Change(b); err != nil {
+		t.Fatal(err)
+	}
+	if s = a.State("").Settings; s.More[0].Group != "uhf" || s.More[0].Band != "" || s.More[0].Mute != was || a.eng.links[1] != link {
+		t.Errorf("%+v, modem kept %v", s.More[0], a.eng.links[1] == link)
+	}
+	if bandOf(s.More[0]) != core.BandUHF || bandOf(s.Radio) != core.BandHigh {
+		t.Error("wrong order")
+	}
+	if a.Change([]byte(`{"moreRadios":[{"kind":"kiss","addr":"127.0.0.1:2","name":"Two","group":"shf"}]}`)) == nil {
+		t.Error("took a band there is not")
 	}
 }
 
