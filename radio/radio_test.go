@@ -231,6 +231,10 @@ func TestOverModem73(t *testing.T) {
 			if d := end.Sub(start) - a.link.Airtime(c.n, c.fast); d > 700*time.Millisecond || d < -700*time.Millisecond {
 				t.Errorf("%d bytes in %s: took %v, planned %v", c.n, m.name, end.Sub(start), a.link.Airtime(c.n, c.fast))
 			}
+			// Up to 0.3.28 the modem handed a frame over 0.55 s late. See Lag.
+			if late := g.at.Sub(end); late > 250*time.Millisecond {
+				t.Errorf("%d bytes in %s: heard only %v after the sender had let go; is radio/bin/modem73 older than modem/early_apply.py?", c.n, m.name, late)
+			}
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%d bytes in %s: not heard", c.n, m.name)
 		}

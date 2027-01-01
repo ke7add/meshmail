@@ -555,8 +555,15 @@ func (k *Link) Hang() time.Duration {
 }
 
 // Lag is how long after the end of a frame the modem hands it over, which
-// is time a waiting station has already spent.
-func (k *Link) Lag() time.Duration { return 400 * time.Millisecond }
+// is time a waiting station has already spent. The modem inside this program
+// does so within a few hundredths of a second (modem/early_apply.py); it took
+// 0.55 s up to 0.3.28. An outside one is taken to be like that still.
+func (k *Link) Lag() time.Duration {
+	if k.cfg.Kind == "builtin" {
+		return 0
+	}
+	return 400 * time.Millisecond
+}
 
 // Rate says how fast mail may go to a station that reports hearing this
 // one at snr dB. The steps are first guesses, set with room to spare, and
