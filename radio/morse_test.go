@@ -189,8 +189,9 @@ func record(t *testing.T) *recorder {
 						r.s = append(r.s, float64(int16(uint16(b[i])|uint16(b[i+1])<<8))/32768)
 					}
 					r.mu.Unlock()
-					k = n % 2
-					b[0] = b[n-k]
+					if k = n % 2; k == 1 {
+						b[0] = b[n-1]
+					}
 				}
 			}()
 		}
