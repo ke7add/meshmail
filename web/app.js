@@ -9,7 +9,7 @@ function h(tag, props, ...kids) {
     else if (k === "value" || k === "checked") e[k] = v;
     else e.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of kids.flat(3)) if (c != null && c !== false) e.append(c);
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c);
   return e;
 }
 const SVG = "http://www.w3.org/2000/svg";
@@ -54,7 +54,14 @@ const clock = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute:
 // Sped-up practice time leaves Meshmail's clock ahead until it is restarted.
 function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 1000) / 60) : 0; return m < 2 ? "" : m < 120 ? m + " minutes" : Math.round(m / 60) + " hours"; }
 
-const pages = [["dashboard", "Dashboard"], ["mail", "Mailbox"], ["board", "Bulletins"], ["stations", "Stations"], ["routes", "Routes"], ["positions", "Positions"], ["radio", "Radio and setup"], ["region", "Practice region"], ["updates", "Updates"]];
+const pages = [["dashboard", "Dashboard"], ["mail", "Mailbox"], ["chat", "Chat"], ["board", "Bulletins"], ["stations", "Stations"], ["setup", "Setup"], ["region", "Practice region"]];
+// Some of them have tabs. Each tab is a screen of its own in show, and the
+// menu opens the tab used last.
+const tabs = { stations: [["stations", "In reach"], ["routes", "Routes"]], setup: [["station", "Station"], ["radio", "Radio"], ["positions", "My position"], ["igate", "iGate to aprs.fi"], ["boardset", "Bulletin board"], ["updates", "Updates"]] };
+const tabNow = { stations: "stations", setup: "station" };
+const parent = id => Object.keys(tabs).find(k => tabs[k].some(t => t[0] === id)) || id;
+const title = id => { const k = parent(id); return [h("h1", {}, pages.find(p => p[0] === k)[1]),
+  h("nav", { class: "tabs", "aria-label": "Parts of this screen" }, tabs[k].filter(t => t[0] !== "boardset" || S.settings.role).map(([t, name]) => h("button", { type: "button", "data-k": "tab" + t, "aria-current": t === id ? "page" : null, onclick: () => go(t) }, name, t === "updates" && S.update.found ? h("span", { class: "count" }, "1") : null)))]; };
 
 function draw(force) {
   if (problem && Date.now() - problemAt > 12000) problem = "";
@@ -68,12 +75,14 @@ function draw(force) {
   const unread = S.ready ? S.mail.inbox.filter(m => !m.read).length : 0;
   incoming(unread);
   const bwait = S.boards ? S.boards.waiting.length : 0;
-  const top = JSON.stringify([need, page, unread, bwait, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100)]);
+  if (page === "boardset" && !S.settings.role) page = tabNow.setup = "station"; // no longer a cloud
+  const talk = newTalk();
+  const top = JSON.stringify([need, page, unread, bwait, talk, S.settings, S.me && S.me.home, S.me && Math.round(S.me.load * 100), S.update && S.update.found]);
   if (top !== draw.top) {
     draw.top = top;
     $("who").replaceChildren(...(need ? [] : ["You are ", mono(S.settings.call)]));
     $("nav").replaceChildren(...(need ? [] : pages.filter(p => p[0] !== "region" || S.settings.mode === "practice").map(([id, name]) =>
-      h("button", { type: "button", "aria-current": id === page ? "page" : null, onclick: () => go(id) }, name, id === "mail" && unread ? h("span", {}, String(unread)) : id === "board" && bwait ? h("span", {}, String(bwait)) : null))));
+      h("button", { type: "button", "aria-current": id === parent(page) ? "page" : null, onclick: () => go(tabNow[id] || id) }, name, id === "mail" && unread ? h("span", { class: "count" }, String(unread)) : id === "chat" && talk ? h("span", { class: "count" }, String(talk)) : id === "board" && bwait ? h("span", { class: "count" }, String(bwait)) : id === "setup" && S.update.found ? h("span", { class: "count", title: "An update is ready" }, "1") : null))));
     $("facts").replaceChildren(...(need || !S.me ? [] : [h("div", {}, "Transmit: ", S.settings.txOff ? "off" : "on", real ? " (real radio)" : " (simulated)"),
       h("div", {}, "Home cloud: ", S.me.home || (S.settings.role === 2 ? "not needed" : "looking")), h("div", {}, "Channel use: ", Math.round(S.me.load * 100) + "%"), h("div", {}, "Version ", S.version)]));
   }
@@ -114,7 +123,7 @@ function incoming(unread) {
   if (seenMail && fresh.some(m => !seenMail.has(m.id)) && soundOn()) chime(); // not for what was there when the page opened
   seenMail = new Set(ids);
   const m = fresh[0], key = m ? m.id + "/" + fresh.length : "";
-  if (!m || hushed === m.id) { if (!bar.hidden) { bar.hidden = true; bar.dataset.k = ""; } return; }
+  if (!m || hushed === m.id || page === "mail" && folder === "inbox" && !whose) { if (!bar.hidden) { bar.hidden = true; bar.dataset.k = ""; } return; }
   if (bar.dataset.k === key && !bar.hidden) return;
   bar.dataset.k = key;
   bar.replaceChildren(h("span", {}, fresh.length > 1 ? fresh.length + " new messages. The newest is from " : "New message from ", h("strong", {}, m.from), m.subject ? ": " + m.subject : ""),
@@ -122,7 +131,7 @@ function incoming(unread) {
     h("button", { type: "button", onclick: () => { hushed = m.id; bar.hidden = true; } }, "Close"));
   bar.hidden = false;
 }
-function go(p) { page = p; leave(); bdraft = null; bset = null; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
+function go(p) { page = p; if (tabs[parent(p)]) tabNow[parent(p)] = p; leave(); bdraft = null; bset = null; draft = p === "mail" ? draft : null; undo = null; refresh(); window.scrollTo(0, 0); }
 
 const show = {};
 
@@ -166,14 +175,14 @@ function meter(db, label) {
   const w = Math.max(0, Math.min(100, db / 35 * 100));
   return h("span", { class: "meter", role: "img", "aria-label": label + " " + Math.round(db) + " dB" }, h("span", { style: "width:" + w.toFixed(0) + "%", class: db >= 20 ? "good" : db >= 14 ? "mid" : "low" }));
 }
-// signals is a strip of the stations heard by radio, with how well each way.
-function signals() {
-  const ns = (S.me.neighbors || []).filter(n => S.settings.mode === "radio" && !n.down).slice(0, 4);
-  if (!ns.length) return null;
-  return h("div", { class: "sig" }, ns.map(n => h("span", { class: "sigone" }, mono(n.call), (S.radios || []).length > 1 ? " on " + n.band : "",
-    h("span", {}, "you hear it ", meter(n.snr, "You hear " + n.call + " at"), " " + Math.round(n.snr) + " dB"),
-    n.said ? h("span", {}, "it hears you ", meter(n.their, n.call + " hears you at"), " " + Math.round(n.their) + " dB") : h("span", { class: "note" }, "it has not yet said how it hears you"),
-    h("span", { class: "note" }, n.step6 ? "wide, step " + n.step6 + " of 3" + (n.their6 ? " (it hears your wide frames at " + Math.round(n.their6) + " dB)" : "") : n.steps ? (n.rate ? "long messages at speed step " + n.rate + " of " + n.steps + " (" + n.mode + ")" : "long messages the sturdy way (" + n.mode + ")") : ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0]))));
+// link is how well a station heard by radio is heard, each way, and how fast
+// long messages to it go.
+function link(n) {
+  const real = S.settings.mode === "radio";
+  return h("div", { class: "sig" }, h("span", { class: "sigone" },
+    h("span", {}, "You hear it ", meter(n.snr, "You hear " + n.call + " at"), " " + Math.round(n.snr) + " dB" + (!real || (S.radios || []).length > 1 ? " on " + n.band : "")),
+    n.said ? h("span", {}, "It hears you ", meter(n.their, n.call + " hears you at"), " " + Math.round(n.their) + " dB") : h("span", {}, "It has not yet said how it hears you")),
+    h("span", {}, n.down ? "Not answering now" : !real ? (n.wide ? "Takes wide data" : "Narrow only") : n.step6 ? "Wide, step " + n.step6 + " of 3" + (n.their6 ? " (it hears your wide frames at " + Math.round(n.their6) + " dB)" : "") : n.steps ? (n.rate ? "Long messages at speed step " + n.rate + " of " + n.steps + " (" + n.mode + ")" : "Long messages the sturdy way (" + n.mode + ")") : ["Sturdy speed", "Faster speed", "Fastest speed"][n.rate || 0]));
 }
 let sel = null; // the messages ticked, while choosing several; null when not choosing
 async function bulk(action) {
@@ -185,13 +194,12 @@ async function bulk(action) {
   await refresh();
 }
 show.mail = {
-  key: () => [whose, S.boxes, box()[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm, (S.me.neighbors || []).map(n => [n.call, n.down, n.said, n.rate, n.step6, Math.round(n.their6 || 0), Math.round(n.snr), Math.round(n.their)])],
+  key: () => [whose, S.boxes, box()[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm],
   draw(root) {
     if (whose && !(S.boxes || []).includes(whose)) leave(); // the callsign was changed back
     const list = box()[folder], cur = list.find(m => m.id === open);
     const left = h("div", { class: "stack" },
       whose ? h("p", { class: "note" }, oldNotes[folder], mono(whose), ". You can read it here, and it stays as it is. Nothing here is sent. Messages you write go out as ", mono(S.settings.call), ".") : h("p", { class: "note" }, notes[folder]),
-      folder === "inbox" && !whose ? check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound") : null,
       list.length && !whose ? (sel ? h("div", { class: "row bulk" },
         h("span", { class: "note" }, sel.size + " chosen"),
         btn("All", () => { sel = new Set(list.map(m => m.id)); draw(true); }), btn("None", () => { sel = new Set(); draw(true); }),
@@ -200,7 +208,7 @@ show.mail = {
         btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => bulk("delete"), { disabled: !sel.size }),
         btn("Done", () => { sel = null; arm = null; draw(true); }),
         arm === "bulk" ? h("span", { class: "note" }, "This cannot be undone. Press again to remove them.") : null)
-        : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }), h("span", { class: "note" }, "or Ctrl-click to add one, Shift-click to take a run"))) : null,
+        : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }), h("span", { class: "note" }, "Ctrl-click and Shift-click work too"))) : null,
       list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || whose || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: e => whose ? pick(m) : choose(e, m, list) },
         h("span", { class: "top" }, mono((sel ? (sel.has(m.id) ? "\u2611 " : "\u2610 ") : "") + (folder === "sent" ? m.to : m.from)), h("span", {}, when(m.time))),
         h("span", { class: "subj" }, m.subject || (m.kind ? "Receipt" : "(no subject)")), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, whose ? "Nothing here." : "Nothing here yet." + (folder === "inbox" && (S.boxes || []).length ? " Mail from before you changed your callsign is under “Mail under the callsign” above." : "")));
@@ -211,7 +219,7 @@ show.mail = {
       h("div", { class: "row", role: "group", "aria-label": "Folders" }, folders.filter(f => f[0] !== "held" || (!whose && S.settings.hold) || box().held.length).map(([id, name]) => {
         const n = whose ? box()[id].length : id === "inbox" ? S.mail.inbox.filter(m => !m.read).length : id === "held" ? S.mail.held.length : 0;
         return btn(name + (n ? " (" + n + ")" : ""), () => { folder = id; open = null; draft = null; undo = null; sel = null; arm = null; draw(true); }, { on: folder === id });
-      })), whose ? null : signals(), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
+      })), undo ? h("div", { class: "row" }, "Message deleted.", btn("Undo", async () => { const id = undo; undo = null; await act("restore", id); })) : null];
     if (draft && right.isConnected) { // keep the form, with its cursor, where it is
       const cols = right.parentNode;
       cols.firstChild.replaceWith(left);
@@ -376,16 +384,26 @@ function map(points, links, label) {
 }
 const meAt = () => ({ call: S.settings.call, role: S.me.role, lat: S.lat, lon: S.lon, me: true });
 show.stations = {
-  key: () => [S.me.neighbors.map(n => [n.call, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, n.signed, Math.floor(n.ago / 60), Math.round(n.quality * 10)]), S.me.home, S.me.keyChanged],
+  live: true, // nothing is typed here, and the map stays where it was put
+  key: () => [S.settings.mode, S.me.neighbors.map(n => [n.call, n.role, n.band, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, n.mode, n.step6, Math.round(n.their6 || 0), n.signed, n.lat, n.lon, Math.floor(n.ago / 60)]), S.me.home, S.me.keyChanged, S.map.here, S.map.lat, S.map.lon, S.map.pieces.length,
+    (S.aprs.positions || []).map(p => [p.call, p.lat, p.lon, p.symbol, p.comment, p.private, p.via, p.speed, p.course, Math.floor(p.ago / 60)])],
   draw(root) {
-    const ns = S.me.neighbors, by = {};
-    ns.forEach(n => by[n.call] = by[n.call] || n);
-    const pts = [meAt(), ...Object.values(by).filter(n => n.lat || n.lon).map(n => ({ ...n, off: n.down }))];
-    root.replaceChildren(h("h1", {}, "Stations heard"), h("p", {}, ns.length ? "These stations reach you directly. Everyone else is reached through a cloud." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
-      h("p", { class: "note" }, "A cloud is what hams know as a repeater or an iGate: a station that passes messages on for others, or passes positions on to the internet. An area cloud serves the stations near it. A backbone cloud also keeps the routes between clouds. Most clouds hold mail for stations that are off."),
-      pts.length > 1 ? map(pts, ns.map(n => [S.settings.call, n.call, n.call === S.me.home]), "Map of stations heard directly") : "",
-      table(["Station", "What it is", "Distance", "Signal", "Offers", "Last heard", ""], ns.map(n => [mono(n.call), n.role + (n.call === S.me.home ? ", your home cloud" : ""), n.lat ? mi(miles(meAt(), n)) : "not given", Math.round(n.snr) + " dB on " + n.band + (n.said ? ", hears you at " + Math.round(n.their) + " dB" : "") + (n.down ? ", not answering" : ""), [n.band === "radio" ? ["sturdy speed", "faster speed", "fastest speed"][n.rate || 0] : n.wide ? "wide" : "narrow only", n.mailbox ? "mailbox" : "", n.signed ? "" : "not yet signed"].filter(Boolean).join(", "), ago(n.ago), btn("Write", () => write(n.call))]), ""),
-      (S.me.keyChanged || []).map(c => h("p", { class: "err" }, c + " is signing with a different key than the one this station has on file, so what it says about itself and about routes is being ignored. If you know that station was set up again, accept its new key. ", btn("Accept the new key for " + c, () => call("/api/key/accept", { call: c }).then(refresh)))));
+    const ps = around(), me = S.map.here ? S.map : null, own = (S.aprs.positions || []).find(p => p.call === S.settings.call);
+    const where = p => [p.placed && me && !p.me ? far(me, p) : null, p.placed ? h("span", { class: "note place" }, p.lat.toFixed(5) + ", " + p.lon.toFixed(5)) : "Not given", moving(p) ? "Moving " + moving(p) : null].filter(Boolean).map(x => h("div", {}, x));
+    const rows = ps.map(p => {
+      const ns = S.me.neighbors.filter(n => n.call === p.call), n = ns[0], q = (S.aprs.positions || []).find(x => x.call === p.call) || {};
+      const about = [n ? n.role + (n.call === S.me.home ? ", your home cloud" : "") : p.cloud ? "cloud" : "", n && n.mailbox ? "mailbox" : "", n && !n.signed ? "not yet signed" : ""].filter(Boolean).join(", ");
+      return [mono(p.call), [about, p.comment, p.secret ? "Not for the internet" : ""].filter(Boolean).map(x => h("div", {}, x[0].toUpperCase() + x.slice(1))), where({ ...p, speed: q.speed, course: q.course }), ns.length ? ns.map(link) : heard(p), ago(p.ago), btn("Write", () => write(p.call))];
+    });
+    if (own) rows.unshift([mono(own.call), [h("div", {}, "This station"), own.comment ? h("div", {}, own.comment) : null], where({ ...own, me: true, placed: true }), "Its position was last sent " + ago(own.ago), "", ""]);
+    const keep = posMap && posMap.el.isConnected && posMap.el.parentNode === root, mapped = me || ps.some(p => p.placed), m = mapped ? positionsMap() : null;
+    const before = [...title("stations"), h("p", {}, ps.length ? "Stations heard directly, and those a cloud has passed a position on for. Everyone else is reached through a cloud." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
+      h("details", { "data-k": "cloud" }, h("summary", {}, "What is a cloud?"), h("p", { class: "note" }, "A cloud is what hams know as a repeater or an iGate: a station that passes messages on for others, or passes positions on to the internet. An area cloud serves the stations near it. A backbone cloud also keeps the routes between clouds. Most clouds hold mail for stations that are off.")),
+      (S.me.keyChanged || []).map(c => h("p", { class: "err" }, c + " is signing with a different key than the one this station has on file, so what it says about itself and about routes is being ignored. If you know that station was set up again, accept its new key. ", btn("Accept the new key for " + c, () => call("/api/key/accept", { call: c }).then(refresh))))].flat();
+    const after = [mapped ? mapLegend() : null, rows.length ? h("div", { class: "people" }, table(["Station", "What it is", "Where", "How it is heard", "Last heard", ""], rows, "")) : null].filter(Boolean);
+    if (!keep || !m) return root.replaceChildren(...before, ...(m ? [m] : []), ...after);
+    for (const e of [...root.children]) if (e !== m) e.remove(); // the map keeps its place while it is dragged
+    m.before(...before); m.after(...after);
   }
 };
 
@@ -393,13 +411,12 @@ show.stations = {
 function logBox(v) { return h("details", { open: page === "region" }, h("summary", {}, "What it has been doing"), h("ol", { class: "steps", reversed: true }, v.log.map(l => h("li", {}, l.text, h("time", {}, ago(l.ago)))))); }
 const logKey = v => v.log.map(l => [l.text, Math.floor(l.ago / 60)]);
 show.routes = {
-  key: () => [S.me.home, S.settings.hopLimit, S.me.routes, S.me.directory.map(d => [d.call, d.home]), logKey(S.me), S.me.attached],
+  key: () => [S.me.home, S.me.routes, S.me.directory.map(d => [d.call, d.home]), logKey(S.me), S.me.attached],
   draw(root) {
-    const r = S.settings.role, lim = S.settings.hopLimit, set = n => change({ hopLimit: n });
-    root.replaceChildren(h("h1", {}, "Routes"),
+    const r = S.settings.role;
+    root.replaceChildren(...title("routes"),
       h("p", {}, r === 2 ? "This station is a backbone cloud, so it keeps a route to every other backbone cloud and the directory of who uses which cloud." : "Your station only needs to know its home cloud. The big tables live on the backbone clouds, which look up the rest of the way."),
       h("div", { class: "box row" }, h("span", {}, "Home cloud: "), S.me.home ? mono(S.me.home) : r === 2 ? "not needed" : "looking for one"),
-      h("div", { class: "box row" }, h("strong", {}, "Hop limit"), btn("−", () => set(lim - 1), { disabled: lim <= 1 }), h("span", { class: "mono big", "aria-live": "polite" }, String(lim)), btn("+", () => set(lim + 1), { disabled: lim >= 16 }), h("span", { class: "note" }, lim === 8 ? "8 is the recommended limit: you plus 7 relays." : lim < 8 ? "Distant stations may only be reached by way of a mailbox." : "More than 8 can take over 30 seconds and uses everyone's airtime.")),
       r === 2 ? tables(S.me) : r === 1 ? h("div", { class: "stack" }, h("h2", {}, "Stations using this cloud"), h("p", {}, S.me.attached.length ? S.me.attached.join(", ") : "None yet.")) : "", logBox(S.me));
   }
 };
@@ -475,7 +492,7 @@ show.board = {
       h("div", { class: "cols" }, left, h("div", { class: "wide" }, right)),
       B.mine.length ? h("div", { class: "stack" }, h("h2", {}, "Bulletins you sent"), table(["Title", "Cloud", "Where it is", ""], B.mine.map(m => [m.title, mono(m.cloud), h("span", {}, bstatus(m), m.status === "delivered" && !m.withdrawn ? h("span", { class: "note" }, " If its owner checks new stations first, it shows after that.") : m.status === "expired" && !m.withdrawn && m.step ? h("span", { class: "note" }, " " + m.step + ".") : null),
         m.withdrawn ? "" : btn(m.status === "expired" ? "Clear" : arm === "w" + m.id ? "Press again to take it back" : "Take it back", () => { if (m.status === "expired" || confirmOnce("w" + m.id)) bact({ action: "withdraw", id: m.id }); })]), "")) : "",
-      S.settings.role ? bowner() : "");
+      S.settings.role ? bwaiting() : "");
   }
 };
 function bcompose(cur) {
@@ -496,17 +513,22 @@ function bcompose(cur) {
     h("div", { class: "row" }, go, btn("Cancel", () => { bdraft = null; f.remove(); draw(true); })));
   return f;
 }
-// bowner is what only the owner of a cloud sees.
+// bwaiting is what only the owner of a cloud sees.
+const bname = id => (S.settings.board.threads[id - 1] || {}).name || "thread " + id;
+function bwaiting() {
+  const l = S.boards.waiting;
+  return h("div", { class: "stack" }, l.length ? [h("h2", {}, "Waiting for your approval"), l.map(m => h("div", { class: "box stack" },
+      h("p", {}, h("strong", {}, m.title), " from ", mono(m.from), " for " + bname(m.thread) + ", " + when(m.time)), h("p", { class: "body" }, m.body),
+      m.why === "changed" ? h("p", { class: "err" }, "Signed with a different key than when you last approved " + m.from + ".") : null,
+      h("div", { class: "row" }, btn("Approve", () => bact({ action: "approve", id: m.id }), { main: true }), btn("Reject", () => bact({ action: "reject", id: m.id })), btn("Block " + m.from, () => bact({ action: "block", call: m.from })))))] : null,
+    h("p", { class: "note" }, S.settings.board.on ? "Your cloud's own board is on. " : "Your cloud can keep a board of its own. It is off now. ", h("button", { type: "button", class: "link", onclick: () => go("boardset") }, "Board settings")));
+}
+show.boardset = { key: () => [S.settings.board, S.settings.role, S.boards.blocked], draw(root) { root.replaceChildren(...title("boardset"), bowner()); } };
 function bowner() {
   const B = S.boards, c = S.settings.board, d = bset || (bset = JSON.parse(JSON.stringify(c)));
   const save = async o => { pblur(); try { await call("/api/settings", { board: { ...d, ...o } }); bset = null; problem = ""; } catch (e) { fail(e); return; } last = ""; await refresh(); };
-  const tname = id => c.threads[id - 1] && c.threads[id - 1].name || "thread " + id;
   return h("div", { class: "stack" }, h("h2", {}, "The board on this cloud"),
     h("p", { class: "box" }, h("strong", {}, c.on ? "Your board is on. " : "Your board is off. "), "You answer for what your cloud sends on the air. You can remove any bulletin and block any station."),
-    B.waiting.length ? h("div", { class: "stack" }, h("h3", {}, "Waiting for your approval"), B.waiting.map(m => h("div", { class: "box stack" },
-      h("p", {}, h("strong", {}, m.title), " from ", mono(m.from), " for " + tname(m.thread) + ", " + when(m.time)), h("p", { class: "body" }, m.body),
-      m.why === "changed" ? h("p", { class: "err" }, "Signed with a different key than when you last approved " + m.from + ".") : null,
-      h("div", { class: "row" }, btn("Approve", () => bact({ action: "approve", id: m.id }), { main: true }), btn("Reject", () => bact({ action: "reject", id: m.id })), btn("Block " + m.from, () => bact({ action: "block", call: m.from })))))) : null,
     h("form", { class: "stack threads", onsubmit: e => { e.preventDefault(); save({}); } },
       h("h3", {}, "Threads"), h("p", { class: "note" }, "Name each one as you like. One is enough. A thread that is off is hidden, and its bulletins come back if you switch it on again before they expire."),
       d.threads.map((t, i) => h("div", { class: "row" }, h("input", { value: t.name, maxlength: 24, "aria-label": "Name of thread " + (i + 1), placeholder: "Thread " + (i + 1), "data-k": "bt" + i, oninput: e => { t.name = e.target.value; } }), check("On", t.on, v => { t.on = v; }, "bo" + i))),
@@ -528,7 +550,7 @@ const ways = ["north", "northeast", "east", "southeast", "south", "southwest", "
 const moving = p => p.speed >= 1.4 ? Math.round(p.speed * 2.237) + " mph " + ways[Math.round(p.course / 45) % 8] : "";
 const gpsText = g => (g.status || "") + (g.ok ? " " + g.lat.toFixed(5) + ", " + g.lon.toFixed(5) + (moving(g) ? ", moving " + moving(g) : "") + (g.sats ? ", from " + g.sats + " satellites" : "") + "." : "");
 // liveGPS keeps the line and the map current without redrawing the screen.
-function liveGPS() { if (page === "positions" && gpsLine && gpsLine.isConnected && S && S.aprs) { const t = gpsText(S.aprs.gps || {}); if (gpsLine.textContent !== t) gpsLine.textContent = t; if (posMap && posMap.el.isConnected) positionsMap(S.aprs.positions || []); } }
+function liveGPS() { if (!S || !S.aprs) return; if (page === "positions" && gpsLine && gpsLine.isConnected) { const t = gpsText(S.aprs.gps || {}); if (gpsLine.textContent !== t) gpsLine.textContent = t; } if (page === "stations" && S.me && posMap && posMap.el.isConnected) positionsMap(); }
 async function setGPS(id, more) { pblur(); try { await call("/api/settings", { aprs: { gps: id, ...more } }); if (more) Object.assign(pdraft, { lat: String(more.lat), lon: String(more.lon) }); problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
 const pbody = d => { const n = (t, what) => { const v = Number(t); if (!String(t).trim() || !isFinite(v)) throw new Error("Enter the " + what + " as a number, such as " + (what === "latitude" ? "44.05823" : "-121.31531") + ". West and south are negative."); return v; };
   return { ...(S.settings.aprs.gps ? { follow: d.follow } : { lat: n(d.lat, "latitude"), lon: n(d.lon, "longitude") }), symbol: d.symbol, comment: d.comment, meshOnly: d.meshOnly, minutes: +d.minutes, hops: +d.hops }; };
@@ -551,12 +573,11 @@ function fromUTM(t) {
 const pblur = () => { if (document.activeElement) document.activeElement.blur(); }; // a screen is not redrawn under someone's typing
 async function psave(o) { pblur(); try { await call("/api/settings", { aprs: typeof o === "function" ? o() : o }); pdraft = null; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
 show.positions = {
-  key: () => { const a = S.aprs || {}; return [S.settings.aprs, S.settings.mode, S.settings.txOff, a.haveCode, a.gate, !!(a.gps && a.gps.ok), (a.positions || []).map(p => [p.call, p.lat, p.lon, p.symbol, p.comment, p.private, p.via, p.speed, p.course, Math.floor(p.ago / 60)])]; },
+  key: () => { const a = S.aprs || {}; return [S.settings.aprs, S.settings.txOff, !!(a.gps && a.gps.ok)]; },
   draw(root) {
-    const c = S.settings, a = c.aprs, v = S.aprs || {}, ps = v.positions || [], real = c.mode === "radio", d = pdraft || (pdraft = pfresh());
+    const c = S.settings, a = c.aprs, v = S.aprs || {}, d = pdraft || (pdraft = pfresh());
     const txt = (k, o) => h("input", { value: d[k], spellcheck: "false", autocomplete: "off", "data-k": "p" + k, ...o, oninput: e => { d[k] = e.target.value; } });
     const pick = (k, l) => { if (!l.some(x => x[0] === d[k])) l = [...l, [d[k], d[k]]]; const e = h("select", { "data-k": "p" + k, onchange: () => { d[k] = e.value; } }, l.map(([x, t]) => h("option", { value: x }, t))); e.value = d[k]; return e; };
-    const me = ps.find(p => p.call === c.call);
     if (!gpsList) setTimeout(loadGPS);
     const g = v.gps || {}, list = [["", "Typed in by hand"], ["auto", "A GPS: whichever is found"], ...(gpsList || []).map(x => [x.id, x.label])];
     if (!list.some(x => x[0] === a.gps)) list.push([a.gps, a.gps.replace(/^port:/, "") + (g.ok || !gpsList ? "" : " (not plugged in)")]);
@@ -566,32 +587,37 @@ show.positions = {
       const q = fromUTM(utm.value); utmErr.textContent = q || !utm.value.trim() ? "" : "Give the zone with its letter, then easting and northing in metres, such as 10T 634960 4879840.";
       if (q) ["lat", "lon"].forEach(k => { d[k] = q[k].toFixed(5); root.querySelector(`[data-k=p${k}]`).value = d[k]; });
     } }), utmErr = h("p", { class: "note", role: "status" });
-    const code = h("input", { type: "password", autocomplete: "off", "aria-label": "APRS-IS passcode", inputmode: "numeric", maxlength: 5 });
-    const saveCode = async t => { pblur(); try { await call("/api/aprs/passcode", { passcode: t }); code.value = ""; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); };
-    root.replaceChildren(h("h1", {}, "Positions"),
-      h("p", {}, ps.length ? "Stations that share where they are, heard directly or passed on by a cloud." : "No station has shared its position yet."),
-      ps.length ? positionsMap(ps) : "",
-      ps.length ? table(["Station", "Place", "Distance", "Comment", "Heard from", "Last heard"], ps.map(p => [mono(p.call), [p.lat.toFixed(5) + ", " + p.lon.toFixed(5), moving(p)].filter(Boolean).join(", moving "), me && p !== me ? mi(miles(me, p)) : "", [p.comment, p.private ? "(not for the internet)" : ""].filter(Boolean).join(" "), p.call === c.call ? "this station" : p.via === p.call ? "itself" : p.via, ago(p.ago)]), "") : "",
-      h("div", { class: "cols" },
-        h("form", { class: "stack", onsubmit: e => { e.preventDefault(); psave(() => pbody(d)); } }, h("h2", {}, "This station's position"),
-          h("p", { class: "box" }, h("strong", {}, a.share ? "Your position is being shared. " : "Your position is not shared. "), "Sharing tells everyone who can hear the mesh exactly where you are. An internet cloud (iGate) may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request."),
+    const put = a.share ? "Your position is being shared. " : "Your position is not shared. ";
+    root.replaceChildren(...title("positions"), h("p", { class: "box" }, h("strong", {}, put), "Sharing tells everyone who can hear the mesh exactly where you are. An internet cloud (iGate) may put it on public maps such as aprs.fi, which keeps it for up to two years and does not remove it on request."),
+        h("form", { class: "stack", onsubmit: e => { e.preventDefault(); psave(() => pbody(d)); } }, h("div", { class: "cols" }, h("div", { class: "stack" }, h("h2", {}, "Where this station is"),
           h("label", { class: "f" }, "Where the place comes from", from),
           h("div", { class: "row" }, btn("Look for GPS units again", loadGPS)),
           (gpsList || []).some(x => x.id.startsWith("port:")) ? h("p", { class: "note" }, "“Whichever is found” uses only units that say they are a GPS. Pick a port yourself if yours does not. Never pick a radio's cable: opening its port can key the radio for a moment.") : null,
           a.gps ? [h("p", { class: "box" }, h("strong", {}, g.ok ? "The GPS has a place. " : "No place from the GPS yet. "), gpsLine),
             check("Report more often while moving: about every 3 minutes on the highway, and at turns and stops", d.follow, x => { d.follow = x; }, "pfollow"),
             g.ok ? h("div", { class: "row" }, btn("Keep this place and stop using the GPS", () => { const q = S.aprs.gps; if (q.ok) setGPS("", { lat: +q.lat.toFixed(5), lon: +q.lon.toFixed(5) }); })) : null] : [
-          h("label", { class: "f" }, "Latitude, in degrees (south is negative)", txt("lat", { placeholder: "44.05823", maxlength: 20 })),
-          h("label", { class: "f" }, "Longitude, in degrees (west is negative)", txt("lon", { placeholder: "-121.31531", maxlength: 20 })),
-          h("label", { class: "f" }, "Or UTM: zone, easting and northing, in WGS 84", utm), utmErr],
+          h("div", { class: "pair" }, h("label", { class: "f" }, "Latitude (south is negative)", txt("lat", { placeholder: "44.05823", maxlength: 20 })),
+            h("label", { class: "f" }, "Longitude (west is negative)", txt("lon", { placeholder: "-121.31531", maxlength: 20 }))),
+          h("label", { class: "f" }, "Or UTM: zone, easting and northing, in WGS 84", utm), utmErr]),
+          h("div", { class: "stack" }, h("h2", {}, "What is sent"),
           h("label", { class: "f" }, "Map symbol", pick("symbol", symbols)),
           h("label", { class: "f" }, "Comment, up to 43 characters", txt("comment", { maxlength: 43 })),
           h("label", { class: "f" }, a.gps && d.follow ? "While standing still, send it every" : "Send it every", pick("minutes", [["10", "10 minutes"], ["20", "20 minutes"], ["30", "30 minutes"], ["60", "hour"], ["120", "2 hours"]])),
           h("label", { class: "f" }, "Hop limit", pick("hops", [["1", "1: stations that hear you"], ["2", "2: one cloud passes it on"], ["3", "3: two clouds pass it on"], ["4", "4: three clouds pass it on"]])),
-          check("For the mesh only: ask internet clouds (iGates) not to put it on the internet", d.meshOnly, x => { d.meshOnly = x; }, "pmesh"),
+          check("For the mesh only: ask internet clouds (iGates) not to put it on the internet", d.meshOnly, x => { d.meshOnly = x; }, "pmesh"))),
           h("div", { class: "row" }, a.share ? [h("button", { type: "submit", class: "b main" }, "Save"), btn("Stop sharing", () => psave({ share: false }))] : [btn("Start sharing my position", () => psave(() => ({ ...pbody(d), share: true })), { main: true }), h("button", { type: "submit", class: "b" }, "Save without sharing")]),
-          a.share && c.txOff ? h("p", { class: "note" }, "Transmit is off, so nothing goes on the air. The position will go out within a minute or so of your switching transmit on.") : null),
-        h("div", { class: "stack" }, h("h2", {}, "Internet cloud (iGate)"),
+          a.share && c.txOff ? h("p", { class: "note" }, "Transmit is off, so nothing goes on the air. The position will go out within a minute or so of your switching transmit on.") : null));
+  }
+};
+show.igate = {
+  key: () => { const a = S.aprs || {}; return [S.settings.aprs, S.settings.mode, S.settings.call, a.haveCode, a.gate]; },
+  draw(root) {
+    const c = S.settings, a = c.aprs, v = S.aprs || {}, real = c.mode === "radio", d = pdraft || (pdraft = pfresh());
+    const txt = (k, o) => h("input", { value: d[k], spellcheck: "false", autocomplete: "off", "data-k": "p" + k, ...o, oninput: e => { d[k] = e.target.value; } });
+    const code = h("input", { type: "password", autocomplete: "off", "aria-label": "APRS-IS passcode", inputmode: "numeric", maxlength: 5 });
+    const saveCode = async t => { pblur(); try { await call("/api/aprs/passcode", { passcode: t }); code.value = ""; problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); };
+    root.replaceChildren(...title("igate"),
+        h("div", { class: "stack narrow" },
           h("p", {}, "With this on, a station that has internet passes the positions it hears to APRS-IS, the network aprs.fi reads. It goes one way: nothing comes back from the internet to the radio. You answer for what your iGate passes on."),
           h("p", { class: "box" }, h("strong", {}, a.gate ? "The iGate is on. " : "The iGate is off. "), v.gate && v.gate.status || "", v.gate && v.gate.on ? " Reports passed on: " + v.gate.sent + "." : "", v.gate && v.gate.late ? " Refused because the sender's clock, or this one, is more than 15 minutes off: " + v.gate.late + "." : ""),
           h("form", { class: "stack", onsubmit: e => { e.preventDefault(); if (code.value) saveCode(code.value); } },
@@ -601,7 +627,7 @@ show.positions = {
           h("label", { class: "f" }, "Log in as (empty for " + c.call + "). It must not be in use by another APRS program", txt("login", { maxlength: 9, placeholder: c.call })),
           h("label", { class: "f" }, "Server (empty for " + (v.server || "the usual one") + ")", txt("server", { placeholder: v.server })),
           h("div", { class: "row" }, a.gate ? [btn("Save", () => psave({ login: d.login, server: d.server })), btn("Switch the iGate off", () => psave({ gate: false }))] : btn("Switch the iGate on", () => psave({ gate: true, login: d.login, server: d.server }), { main: true, disabled: !v.haveCode })),
-          real ? null : h("p", { class: "note" }, "It connects only when SkyHop73 runs a real radio. Going on a real radio switches sharing and the iGate off, so choose them again there."))));
+          real ? null : h("p", { class: "note" }, "It connects only when SkyHop73 runs a real radio. Going on a real radio switches sharing and the iGate off, so choose them again there.")));
   }
 };
 
@@ -615,18 +641,20 @@ function setupForm(first) {
   const place = h("select", {}, S.places.map((p, i) => h("option", { value: i }, p.Name))); place.value = c.place;
   const joinRow = h("label", { class: "f" }, "Address shown on the other computer", join);
   const placeRow = h("label", { class: "f" }, "Where it stands on the practice map", place);
-  const realNote = h("p", { class: "box" }, "On a real radio, transmit starts switched off. Choose the sound card and how the radio is keyed on the “Radio and setup” screen, then switch transmit on yourself when you are ready.");
-  const sync = () => { joinRow.hidden = mode.value !== "join"; placeRow.hidden = realNote.hidden = false; placeRow.hidden = mode.value === "radio"; realNote.hidden = mode.value !== "radio"; }; sync();
+  const realNote = h("p", { class: "box" }, "On a real radio, transmit starts switched off. Choose the sound card and how the radio is keyed under Setup, Radio, then switch transmit on yourself when you are ready.");
+  const sync = () => { joinRow.hidden = mode.value !== "join"; placeRow.hidden = realNote.hidden = false; placeRow.hidden = mode.value === "radio"; realNote.hidden = mode.value !== "radio" || c.mode === "radio"; }; sync();
   const go = h("button", { type: "submit", class: "b main" }, first ? "Start" : "Save setup");
   return h("form", { id: "setup", class: "stack", onsubmit: async e => {
     e.preventDefault(); go.disabled = true; err.hidden = true;
     try { await call("/api/settings", { call: callI.value, mode: mode.value, join: join.value, role: +role.value, place: +place.value }); rdraft = {}; if (document.activeElement) document.activeElement.blur(); if (first) $("setup").remove(); page = first ? "mail" : page; draw.top = last = ""; await refresh(); }
     catch (x) { err.textContent = x.message; err.hidden = false; }
     go.disabled = false;
-  } }, first ? [h("h1", {}, "Set up your station"), h("p", {}, "Start on the practice channel: it is simulated and never transmits, so you can try anything. A real radio can be chosen here later.")] : h("h2", {}, "Station setup"),
+  } }, first ? [h("h1", {}, "Set up your station"), h("p", {}, "Start on the practice channel: it is simulated and never transmits, so you can try anything. A real radio can be chosen here later.")] : h("h2", {}, "This station"),
     h("label", { class: "f" }, "Your callsign", callI), h("label", { class: "f" }, "Connect to", mode), joinRow, h("label", { class: "f" }, "This station is", role), placeRow, realNote, err, h("div", { class: "row" }, go));
 }
-const check = (text, on, f, k) => h("label", { class: "c" }, h("input", { type: "checkbox", checked: on, "data-k": k, onchange: e => f(e.target.checked) }), h("span", {}, text));
+const check = (text, on, f, k, more) => h("label", { class: "c" }, h("input", { type: "checkbox", checked: on, "data-k": k, onchange: e => f(e.target.checked) }), h("span", {}, text, more ? h("span", { class: "more" }, more) : null));
+// field is a labelled box with an explanation under its name.
+const field = (name, more, box) => h("label", { class: "f" }, h("span", {}, name, h("span", { class: "more" }, more)), box);
 // The real-radio form keeps what is being chosen here, so a redraw while
 // the modem reports does not undo it.
 let rdev = null, rdevErr = "", rdraft = {}, rsaving = false;
@@ -680,6 +708,7 @@ function radioForm(i) {
   const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
   const builtin = d.kind === "builtin";
   if (builtin && !rdev) loadDevices();
+  const tuned = d.txDelay !== 300 || !hf && (d.fastAt !== 20 || d.center !== "2400" || d.sense || d.wide6);
   const changed = JSON.stringify(d) !== JSON.stringify(from(c));
   const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save" : "Restart the modem");
   return h("form", { class: "stack", onsubmit: async e => {
@@ -707,19 +736,19 @@ function radioForm(i) {
         d.cat === "icom" ? h("label", { class: "f" }, "CI-V address (94 is the IC-7300)", txt("catAddr", "94")) : null,
         h("details", { "data-k": "rig" + i }, h("summary", {}, "How to set up the radio: " + rigNotes[d.cat][0]), h("ul", {}, rigNotes[d.cat][1].map(x => h("li", {}, x))))] : null,
       h("label", { class: "f" }, "Transmit audio level, 5 to 100 percent", txt("txLevel", "60", true)),
-      h("label", { class: "f" }, "Wait after keying before data, 20 to 2500 ms", txt("txDelay", "300", true)),
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone before each frame, 50 to 2000 ms. Shorter is faster; too short and the start of each frame is lost", txt("voxLead", "550", true)) : null,
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone after each frame, 50 to 2000 ms", txt("voxTail", "500", true)) : null,
-      hf ? null : h("label", { class: "f" }, "Signal the other station must report before 64-QAM 2/3 (speed step 5 of 12) is used, 15 to 40 dB. The other steps are set from this one. Lower is faster, but frames are lost more often; a step that fails is left alone for a while", txt("fastAt", "20", true)),
-      hf ? null : h("label", { class: "f" }, "Where the signal sits in the audio. Every station must use the same, or they cannot hear each other", sel("center", [["1500", "Centre 1500 Hz (before 0.3.17)"], ["1800", "Centre 1800 Hz"], ["2100", "Centre 2100 Hz"], ["2400", "Centre 2400 Hz (usual)"], ["2700", "Centre 2700 Hz"], ["3000", "Centre 3000 Hz"], ["3300", "Centre 3300 Hz"]])),
-      hf ? null : check("Hold off while the receiver passes any sound. A station then knows within a quarter of a second that another has keyed up, not after a second, so far fewer transmissions meet. Only for a radio whose squelch is set so that an empty channel is silent" + (rv(i).live && rv(i).open ? ". Your squelch is open, and SkyHop73 already hears other stations key up by the hiss going quiet, so you do not need this" : rv(i).live && rv(i).stuck ? ". Right now the sound never stops, so the squelch looks open and this is not being used" : ""), d.sense, v => { d.sense = v; last = ""; draw(true); }, "r" + i + "sense"),
-      check("Send your callsign in Morse too, about every 10 minutes while the station is transmitting. Every frame already carries your callsign as data; this lets anyone listening by ear know who it is. It waits for a quiet channel and takes about 4 seconds", d.cwId, v => { d.cwId = v; last = ""; draw(true); }, "r" + i + "cwid"),
-      hf ? null : check("Wide mode, a trial: long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way", d.wide6, v => { d.wide6 = v; last = ""; draw(true); }, "r" + i + "wide6"),
+      check("Send your callsign in Morse too", d.cwId, v => { d.cwId = v; again(); }, "r" + i + "cwid", "About every 10 minutes while the station is transmitting. Every frame already carries your callsign as data; this lets anyone listening by ear know who it is. It waits for a quiet channel and takes about 4 seconds."),
+      h("details", { class: "fine", "data-k": "fine" + i }, h("summary", {}, "Fine tuning", tuned ? h("span", { class: "note" }, " Some of these are not as usual") : null), h("div", { class: "stack" },
+        field("Wait after keying", "Milliseconds before the data starts, 20 to 2500.", txt("txDelay", "300", true)),
+        hf ? null : field("Signal needed for speed step 5 of 12 (64-QAM 2/3)", "What the other station must report, 15 to 40 dB. The other steps are set from this one. Lower is faster, but frames are lost more often; a step that fails is left alone for a while.", txt("fastAt", "20", true)),
+        hf ? null : field("Where the signal sits in the audio", "Every station must use the same, or they cannot hear each other.", sel("center", [["1500", "Centre 1500 Hz (before 0.3.17)"], ["1800", "Centre 1800 Hz"], ["2100", "Centre 2100 Hz"], ["2400", "Centre 2400 Hz (usual)"], ["2700", "Centre 2700 Hz"], ["3000", "Centre 3000 Hz"], ["3300", "Centre 3300 Hz"]])),
+        hf ? null : check("Hold off while the receiver passes any sound", d.sense, v => { d.sense = v; again(); }, "r" + i + "sense", "A station then knows within a quarter of a second that another has keyed up, not after a second, so far fewer transmissions meet. Only for a radio whose squelch is set so that an empty channel is silent" + (rv(i).live && rv(i).open ? ". Your squelch is open, and SkyHop73 already hears other stations key up by the hiss going quiet, so you do not need this" : rv(i).live && rv(i).stuck ? ". Right now the sound never stops, so the squelch looks open and this is not being used" : "") + "."),
+        hf ? null : check("Wide mode, a trial", d.wide6, v => { d.wide6 = v; again(); }, "r" + i + "wide6", "Long messages to stations that also have it go in a signal about 6 kHz wide, in less time. Only for a radio connection that passes audio from 300 to 6300 Hz (the flat “9600” kind). Other stations are still worked the usual way."))),
     ] : [h("label", { class: "f" }, "Address of the modem's KISS port", txt("addr", "127.0.0.1:8001")),
       h("p", { class: "note" }, "For Dire Wolf and similar. Sound card, keying and speed are set in that modem. SkyHop73 cannot tell when its channel is busy, and sends everything at one speed.")],
     many ? check("Take turns with my other radios. For radios that share an antenna, or whose antennas are so close that one drowns the other. They never send at the same moment, and one waits while another is being answered. Switch this on for each radio it concerns", d.turns, v => { d.turns = v; again(); }, "r" + i + "turns") : null,
-    err, h("div", { class: "row" }, save),
-    builtin ? h("p", { class: "note" }, h("a", { href: "/api/radio/recording.wav?radio=" + i }, "Save the last 40 seconds of what the radio heard"), " as a sound file, for finding out why frames are lost. Nothing is sent.") : null);
+    err, h("div", { class: "row" }, save));
 }
 // The transmit level test: the stations work out the best level between them.
 let tuneWith = "", tuneWas = false;
@@ -736,7 +765,7 @@ function tuneBox(i) {
   return [h("h2", {}, "Transmit level test"),
     h("p", { class: "note" }, "Too loud is as bad as too quiet: a radio that is overdriven distorts, and the other station hears you badly however strong your signal. This test sends about twenty short frames to a station in reach at a row of levels, reads how well that station says it heard each one, and keeps the best. It takes about two minutes. Nobody needs to be at the other station, but it needs SkyHop73 0.3.4 or later."),
     lop && !t.running ? h("p", { class: "err" }, lop.call + " hears you at " + Math.round(lop.their) + " dB, but you hear it at " + Math.round(lop.snr) + " dB. Your transmit level may be wrong. Run this test.") : null,
-    ns.length ? h("div", { class: "row" }, h("label", { class: "f" }, "Test with", pick), btn(t.running ? "Testing…" : "Start the level test", async () => { err.hidden = true; try { await call("/api/radio/tune", { with: tuneWith, radio: i }); } catch (x) { err.textContent = x.message; err.hidden = false; return; } last = ""; await refresh(); }, { main: true, disabled: t.running || off }))
+    ns.length ? h("div", { class: "row ends" }, h("label", { class: "f" }, "Test with", pick), btn(t.running ? "Testing…" : "Start the level test", async () => { err.hidden = true; try { await call("/api/radio/tune", { with: tuneWith, radio: i }); } catch (x) { err.textContent = x.message; err.hidden = false; return; } last = ""; await refresh(); }, { main: true, disabled: t.running || off }))
       : h("p", { class: "note" }, "No station is in reach on the radio yet. The test needs one."),
     off && ns.length ? h("p", { class: "note" }, "Transmit is off, so the test cannot run.") : null,
     err,
@@ -758,27 +787,36 @@ function radioBox(i) {
       many ? btn("Remove", () => removeRadio(i)) : null),
     c.off ? null : h("p", { class: "note" }, "Switched off, a radio lets go of its port and sound, so that another program such as Winlink can use it." + (many ? " Your other radios carry on." : "")),
     arm === "radio" + i ? h("p", { class: "note" }, "This forgets the radio's settings. Press Remove again to go on.") : null,
-    open ? [radioForm(i), S.radio.builtin && c.kind === "builtin" && !c.off ? tuneBox(i) : null,
-      h("details", { "data-k": "said" + i }, h("summary", {}, "What the modem last said"), h("pre", { class: "note log" }, (r.lines || []).join("\n") || "Nothing yet."))] : null];
+    open ? h("div", { class: "cols" }, radioForm(i), h("div", { class: "stack" }, S.radio.builtin && c.kind === "builtin" && !c.off ? tuneBox(i) : null,
+      c.kind === "builtin" ? [h("h2", {}, "If frames are lost"), h("p", { class: "note" }, h("a", { href: "/api/radio/recording.wav?radio=" + i }, "Save the last 40 seconds of what the radio heard"), " as a sound file, for finding out why. Nothing is sent.")] : null,
+      h("details", { "data-k": "said" + i }, h("summary", {}, "What the modem last said"), h("pre", { class: "note log" }, (r.lines || []).join("\n") || "Nothing yet.")))) : null];
 }
-show.radio = {
-  key: () => { radios().forEach((_, i) => { const e = $("livelv" + i); if (e) e.textContent = liveText(i); }); return [ropen, arm, (S.radios || []).map(r => ({ ...r, now: 0, quiet: 0, level: 0 })), S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, { ...S.radio, now: 0, quiet: 0, level: 0 }, rdev, rdevErr, rsaving, S.me && S.me.neighbors.map(n => [n.call, n.band, n.down, n.said, Math.round(n.their), Math.round(n.snr)])]; },
+show.station = {
+  key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, soundOn()],
   draw(root) {
-    const c = S.settings, real = c.mode === "radio", r = S.radio;
-    root.replaceChildren(h("h1", {}, "Radio and setup"), h("div", { class: "cols" },
-      h("div", { class: "stack" }, h("h2", {}, "Radio"),
-        real ? h("div", { class: "box stack" }, h("p", {}, h("strong", {}, c.txOff ? "Transmit is off. " : "Transmit is on. "), c.txOff ? "SkyHop73 is listening only and will not key the radio." : "SkyHop73 keys the radio by itself: a hello every ten minutes, answers to other stations, and your mail."),
-          h("p", { class: "note" }, "Transmit goes back to off every time SkyHop73 starts. You are the control operator: stay with the station while it is on, and identify as your licence requires. Every frame carries your callsign.")) : null,
-        check(real ? "Allow transmit on the real radio" : "Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"),
-        check(real ? "Use faster modes for long messages to stations that report hearing this one strongly" : "Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide"),
+    const c = S.settings, real = c.mode === "radio", lim = c.hopLimit, set = n => change({ hopLimit: n });
+    root.replaceChildren(...title("station"), h("div", { class: "cols" }, setupForm(false), h("div", { class: "stack" }, h("h2", {}, "Mail"),
+        check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound", "This choice is for this browser."),
         check("Hold mail here for stations that are off the air", c.hold, v => change({ hold: v }), "hold"),
-        real ? [radios().length === 1 ? radioBox(0) : radios().map((_, i) => h("section", { class: "stack box", "aria-label": rv(i).name }, radioBox(i))),
-          h("h2", {}, "Another radio"), h("p", { class: "note" }, "A station can have several radios at once, such as VHF and HF. Mail then goes out on whichever reaches the next station soonest, and a cloud passes mail from one to the other. Each needs a sound card and keying of its own. A new radio starts switched off and listening only."),
-          h("div", { class: "row" }, btn("Add a radio", addRadio))]
-          : h("p", { class: "note" }, "The modem in use is a simulation. To use a real radio, choose “A real radio, through a modem” under Station setup."),
+        h("div", { class: "row" }, h("strong", {}, "Hop limit"), btn("−", () => set(lim - 1), { disabled: lim <= 1 }), h("span", { class: "mono big", "aria-live": "polite" }, String(lim)), btn("+", () => set(lim + 1), { disabled: lim >= 16 }), h("span", { class: "note" }, lim === 8 ? "8 is the recommended limit: you plus 7 relays." : lim < 8 ? "Distant stations may only be reached by way of a mailbox." : "More than 8 can take over 30 seconds and uses everyone's airtime.")),
         c.mode === "practice" ? [h("h2", {}, "Other computers"), check("Let other computers on this network join this practice channel", c.share, v => change({ share: v }), "share"),
-          c.share && S.linkOk ? h("div", { class: "box stack" }, h("p", {}, "On the other computer, choose “The practice channel on another computer” and enter ", (S.address || []).length ? S.address.map((a, i) => [i ? " or " : "", mono(a)]) : "this computer's network address", "."), h("p", {}, (S.peers || []).length ? ["Joined: ", mono(S.peers.join(", "))] : "Nobody has joined yet."), h("p", { class: "note" }, "Windows may ask to allow SkyHop73 on private networks. Turn this on only on a network you trust.")) : null] : real ? null : h("p", {}, S.link)),
-      setupForm(false)));
+          c.share && S.linkOk ? h("div", { class: "box stack" }, h("p", {}, "On the other computer, choose “The practice channel on another computer” and enter ", (S.address || []).length ? S.address.map((a, i) => [i ? " or " : "", mono(a)]) : "this computer's network address", "."), h("p", {}, (S.peers || []).length ? ["Joined: ", mono(S.peers.join(", "))] : "Nobody has joined yet."), h("p", { class: "note" }, "Windows may ask to allow SkyHop73 on private networks. Turn this on only on a network you trust.")) : null] : real ? null : h("p", {}, S.link))));
+  }
+};
+show.radio = {
+  key: () => { radios().forEach((_, i) => { const e = $("livelv" + i); if (e) e.textContent = liveText(i); }); return [ropen, arm, (S.radios || []).map(r => ({ ...r, now: 0, quiet: 0, level: 0 })), S.settings, S.link, S.linkOk, { ...S.radio, now: 0, quiet: 0, level: 0 }, rdev, rdevErr, rsaving, S.me && S.me.neighbors.map(n => [n.call, n.band, n.down, n.said, Math.round(n.their), Math.round(n.snr)])]; },
+  draw(root) {
+    const c = S.settings, real = c.mode === "radio";
+    const faster = check(real ? "Use faster modes for long messages to stations that report hearing this one strongly" : "Use wide data for long messages when the next station can take it", !c.narrow, v => change({ narrow: !v }), "wide");
+    if (!real) return root.replaceChildren(...title("radio"), h("div", { class: "stack" },
+      check("Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"), faster,
+      h("p", { class: "box" }, "The modem in use is a simulation. To use a real radio, choose “A real radio, through a modem” under ", h("button", { type: "button", class: "link", onclick: () => go("station") }, "Station"), ".")));
+    root.replaceChildren(...title("radio"),
+      h("div", { class: "box stack" }, check("Allow transmit on the real radio", !c.txOff, v => change({ txOff: !v }), "tx", c.txOff ? "Transmit is off. SkyHop73 is listening only and will not key the radio." : "Transmit is on. SkyHop73 keys the radio by itself: a hello every ten minutes, answers to other stations, and your mail."), faster,
+        h("p", { class: "note" }, "Transmit goes back to off every time SkyHop73 starts. You are the control operator: stay with the station while it is on, and identify as your licence requires. Every frame carries your callsign.")),
+      ...[radios().length === 1 ? h("section", { class: "stack" }, radioBox(0)) : radios().map((_, i) => h("section", { class: "stack radio", "aria-label": rv(i).name }, radioBox(i)))].flat(),
+      h("section", { class: "stack radio" }, h("h2", {}, "Another radio"), h("p", { class: "note" }, "A station can have several radios at once, such as VHF and HF. Mail then goes out on whichever reaches the next station soonest, and a cloud passes mail from one to the other. Each needs a sound card and keying of its own. A new radio starts switched off and listening only."),
+        h("div", { class: "row" }, btn("Add a radio", addRadio))));
   }
 };
 
@@ -817,7 +855,7 @@ show.updates = {
       const r = await fetch("/api/update/file", { method: "POST", headers: { "X-Meshmail": "1" }, body: f });
       if (!r.ok) throw new Error((await r.json()).error);
     }); } });
-    root.replaceChildren(...[h("h1", {}, "Updates"), h("p", {}, "Version ", mono(S.version), " is running."), u.note ? h("p", { class: "box" }, u.note) : null,
+    root.replaceChildren(...[...title("updates"), h("p", {}, "Version ", mono(S.version), " is running."), u.note ? h("p", { class: "box" }, u.note) : null,
       !u.ready ? h("p", {}, "Updating is not set up in this version yet. It will be switched on once the release keys are chosen.") : null,
       u.online ? h("div", { class: "stack" }, h("h2", {}, "From the internet"),
         u.found ? h("p", {}, "Version ", mono(u.found), " is ready to install. ", u.notes) : u.back ? h("p", {}, "The newest stable version is ", mono(u.back), ", which is older than the one running. ", u.byHand ? "Version " + S.version + " or a later one was installed here by hand, so to go back, install " + u.back + " by hand as well. Otherwise this" : "You can go back to it now. Your mail and settings stay. Otherwise this", " station stays on ", mono(S.version), " until a newer stable version comes out.") : h("p", { class: "note" }, u.checked ? "No newer version at the last check, " + when(u.checked) + "." : "Checked once a day."),

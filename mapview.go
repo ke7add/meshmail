@@ -10,7 +10,7 @@ import (
 	"meshmail/maps"
 )
 
-// mapView is the local map as the Dashboard and Positions screens need it.
+// mapView is the local map as the Dashboard and Stations screens need it.
 type mapView struct {
 	maps.View
 	Here bool    `json:"here"` // this station's place is known
@@ -50,7 +50,7 @@ func (a *App) mapRoutes(m *http.ServeMux, post func(string, func([]byte) (any, e
 			}
 			v := a.State("").Map
 			if !v.Here {
-				return nil, errors.New("Enter this station's latitude and longitude on the Positions screen first. You do not have to share them.")
+				return nil, errors.New("Enter this station's latitude and longitude under Setup, My position first. You do not have to share them.")
 			}
 			return nil, a.maps.Fetch(v.Lat, v.Lon)
 		case "clear":

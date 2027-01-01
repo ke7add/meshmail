@@ -115,8 +115,9 @@ type Link struct {
 	based      bool
 	sentStep   int // the speed step of the last full-size piece sent
 	sentAt     time.Time
-	missed     int // lists of missing pieces since the last whole message
-	sent6      int // the wide step of the last piece sent without its own acknowledgement
+	met        time.Time // a piece lost before this met their mail, and is not counted again
+	missed     int       // lists of missing pieces since the last whole message
+	sent6      int       // the wide step of the last piece sent without its own acknowledgement
 	sent6At    time.Time
 	cap6Until  time.Time
 	quickFails int
@@ -159,6 +160,10 @@ type Node struct {
 	// OnPosition is called, on the Loop, with each new position report whose
 	// signature is good, and with this station's own.
 	OnPosition func(Addr, Position)
+
+	// OnChat is called, on the Loop, with each new line of chat from another
+	// station. Having it counts as someone reading.
+	OnChat func(from Addr, text string)
 
 	rng      *rand.Rand
 	ports    []*port
@@ -220,6 +225,7 @@ type Node struct {
 	pos      map[Addr]*heardPos
 
 	bd board // the bulletin board, see board.go
+	ct chat  // live chat, see chat.go
 
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
@@ -870,6 +876,7 @@ func (n *Node) housekeep() {
 	n.expireMail()
 	n.expirePositions()
 	n.expireBoard()
+	n.expireChat()
 }
 
 // ---- receiving and forwarding ----
@@ -957,6 +964,9 @@ func (n *Node) receive(p *port, rx Rx) {
 	if f.Next != Everyone && f.Next != n.Cfg.Call {
 		return
 	}
+	if f.Type == TChat {
+		n.chatEcho(f)
+	}
 	k := seenKey(f.Src, f.ID)
 	_, dup := n.seen[k]
 	n.seen[k] = now
@@ -1019,6 +1029,10 @@ func (n *Node) receive(p *port, rx Rx) {
 func (n *Node) handle(p *port, f *Frame, snr float64) {
 	if f.Type == TPos {
 		n.onPosition(f) // checks the signature itself, on a copy
+		return
+	}
+	if f.Type == TChat {
+		n.onChat(p, f) // so does this, since a line from a stranger is shown too
 		return
 	}
 	if !n.proven(f) {

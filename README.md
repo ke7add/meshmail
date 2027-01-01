@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.25
+# SkyHop73 0.3.26
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.25_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.25_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.26_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.26_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -54,6 +54,9 @@ crosses your network unencrypted, so use this only on a network you trust.
 3. Switch off QB2MID, the middle mountain top, and write to QK7PAL again.
    After a delay the backbone finds the way round through QB4STH.
 
+4. Open Chat, join, and say hello. QK7ANN, a made-up station near the west
+   valley, answers, and you see under your line who got it.
+
 Under Practice region you can run time up to 20 times faster.
 
 ## A real radio
@@ -66,11 +69,11 @@ a way to key the radio (most interfaces, such as the Masters Communications
 DRA, key through the sound chip).
 
 1. Close any other program that uses the interface, such as VARA FM.
-2. In Radio and setup, under Station setup, set "Connect to" to "A real
-   radio, through a modem" and save. SkyHop73 starts its built-in modem,
+2. In Setup, Station, set "Connect to" to "A real radio, through a modem"
+   and save. SkyHop73 starts its built-in modem,
    modem73, with transmit off and keying set to "listen only".
-3. Under Modem, choose the interface's sound card for both directions and
-   how the radio is keyed, then "Save and restart the modem".
+3. In Setup, Radio, choose the interface's sound card for both directions and
+   how the radio is keyed, then save.
 4. Watch the Stations screen. Other SkyHop73 stations appear as they are heard.
 5. When you are ready to transmit, tick "Allow transmit on the real radio".
    From then on SkyHop73 keys the radio by itself: a hello every ten
@@ -177,6 +180,14 @@ From 0.3.25:
 - A radio can be keyed by command over its USB cable, so an FTDX3000 or an
   IC-7300 needs no interface beside it.
 
+From 0.3.26:
+
+- Live keyboard chat with everyone in reach: see "Chat" below.
+- When both stations send at the same moment, the one that goes second keeps its
+  speed too. In 0.3.25 only the first one did.
+- Fewer screens in the menu, and every setting in one place, under Setup.
+- The transmit level test shows again. 0.3.25 put stray text in its place.
+
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
 
@@ -212,10 +223,10 @@ Every station says in its call how long its transmitter hangs on after a
 frame: about 0.7 s for an interface that keys from the audio (VOX), hardly
 anything for one keyed directly. Other stations wait that long before
 answering it, and no longer. Untick "Use faster
-modes" on the "Radio and setup" screen to stay in the sturdy mode.
+modes" in Setup, Radio to stay in the sturdy mode.
 
-Set the transmit audio level with the level test on the "Radio and setup"
-screen, not by ear. Too loud is as bad as too quiet: on the first night on
+Set the transmit audio level with the level test in Setup, Radio,
+not by ear. Too loud is as bad as too quiet: on the first night on
 the air a station at the default level was heard at 6 dB, and at a seventh
 of that level at 20 dB, because the radio was being overdriven. The test
 sends short frames to a station in reach at a row of levels, reads how well
@@ -225,8 +236,8 @@ hears you as well as how well you hear it. On Windows 11, turn off "Audio
 enhancements" for the interface's input, or modem73 hears nothing.
 
 Every frame carries your callsign as data. If you would like people listening
-by ear to know who you are too, tick "Send your callsign in Morse too" on the
-Radio page. It is off unless you do. The station then sends the callsign,
+by ear to know who you are too, tick "Send your callsign in Morse too" in
+Setup, Radio. It is off unless you do. The station then sends the callsign,
 without its station number, at 19 words a minute, within about ten minutes of
 anything it has sent and never twice within nine. It waits until no mail is
 moving and the channel has been quiet for some seconds, takes about 4 seconds,
@@ -241,7 +252,7 @@ set in that modem. Every station on a channel must use the same modem.
 
 ### Several radios
 
-"Add a radio" on the "Radio and setup" screen gives the station another one,
+"Add a radio" in Setup, Radio gives the station another one,
 on another band or another frequency. Each has its own sound card, its own
 keying, and its own name. Mail goes out on the radio that gets it to the next
 station soonest, and moves over to another if that one stops working. A cloud
@@ -322,7 +333,8 @@ says how the map is made.
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, on the Positions screen. Both have worked with two stations on the air
+them on, in Setup under "My position" and "iGate to aprs.fi". The Stations
+screen shows everyone whose place is known. Both have worked with two stations on the air
 and the real APRS-IS.
 
 **Sharing your position** publishes where you are. Anyone listening can read
@@ -345,7 +357,7 @@ in the data folder, readable by you alone; no screen or log shows it. APRS-IS
 does not encrypt it on the way to the server.
 
 **From a GPS.** The place can come from a GPS instead of being typed in. Pick
-it under "Where the place comes from" on the Positions screen. "Whichever is
+it under "Where the place comes from" in Setup, My position. "Whichever is
 found" takes, in this order, the GPS that `gpsd` looks after on Linux, a Garmin
 USB one, another USB one that says it is a GPS (most u-blox ones do), and the one built into a Windows
 computer. Many GPS units have a plain USB serial chip and look just like a
@@ -387,8 +399,8 @@ pass them on, so the cloud between two stations has to be updated too.
 ## Bulletins
 
 A cloud (a repeater) can keep a bulletin board that any station may read, like
-the packet BBSs of old. It is off until the cloud's owner switches it on, on
-the Bulletins screen. It has worked between two stations on the air.
+the packet BBSs of old. It is off until the cloud's owner switches it on in
+Setup, Bulletin board. It has worked between two stations on the air.
 
 **Reading.** Pick a cloud and press "Get titles". Only titles you do not have
 yet are sent, and the text of a bulletin only when you fetch it. What you have
@@ -413,9 +425,45 @@ another station read bulletins one after another took about 4 seconds longer on
 average. Clouds up to 0.3.23 pass questions and bulletins on but cannot keep a
 board.
 
+## Chat
+
+On the Chat screen everyone in reach types to everyone at once, like a net or
+a round table. A Technician with one VHF radio can take part. It is live: a
+line is up to 200 characters, and nobody keeps it for a station that is off.
+For that, write a message. **It has been tried only in software so far, not
+yet on the air.**
+
+**How far.** Your own transmission and one cloud, unless you choose otherwise
+(1 to 4 hops). Every cloud sends the line again, at most 12 frames a minute for
+one station. Clouds up to 0.3.25 do not pass chat on, and stations up to 0.3.25
+do not show it.
+
+**Who got it.** Under your own line you see which cloud passed it on and which
+stations say they got it. With up to three others in the chat each says so by
+itself, and a line that somebody missed is sent once more (twice more
+if nobody at all was heard to get it). In a larger company
+that would fill the channel, so a station says it only along with its own next
+line. A station says it only while it is in the chat and a screen has been open
+in the last ten minutes. You can read along without joining, and then yours
+sends nothing.
+
+**Mail goes first.** A line waits up to 8 seconds for mail to stop moving, then
+goes in between the pieces as a short message does. One still waiting after two
+minutes is not sent, and the screen says so. Transmit has to be on: a line
+typed with it off is refused, not kept.
+
+**HF.** A line takes about 4 to 7 seconds on HF. A station that also has another
+radio keeps chat off HF until "Chat on HF too" is ticked, and so does a cloud
+with what it passes on. What a cloud hears on HF it does pass on to VHF. A
+station with HF alone uses it.
+
+Lines are signed, never encrypted, and anyone can read them. One from a station
+whose key is not known yet is shown and marked. The last 200 lines are in
+`chat.json` in the station's folder until you clear them.
+
 ## Two computers
 
-On the first, open Radio and setup and tick "Let other computers join". On
+On the first, open Setup, Station and tick "Let other computers join". On
 the second, set "Connect to" to the practice channel on another computer and
 enter the address the first one shows. Use a different callsign, or add a
 number such as -1. This uses TCP port 7373, with no password.
@@ -448,10 +496,10 @@ keys go in `release-keys.json`:
     {"url": "https://...", "threshold": 1, "keys": ["PUBLIC KEY", ...]}
 
 The address is a GitHub project, or any website folder that serves plain files.
-It can be changed on the Updates screen, where the owner also chooses between
+It can be changed in Setup, Updates, where the owner also chooses between
 stable versions, the default, and testing versions. `threshold` is how
 many different keys must sign. The first version with a key in it has to be
-installed by hand; later ones install from the Updates screen.
+installed by hand; later ones install from Setup, Updates.
 
 SkyHop73 starts a small launcher, which runs the newest good version. An
 update goes into a spare slot, must be signed, unexpired and newer, and has to
@@ -488,6 +536,7 @@ lost, everyone has to install the next version by hand.
 - `core/` mesh frames, links, routing, mail. The `Modem` interface in
   `frame.go` is the slot for a real modem.
 - `core/board.go`, `board.go` the bulletin board.
+- `core/chat.go`, `chat.go`, `web/chat.js` live chat.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
 - `aprs/`, `aprs.go` the one-way gateway to APRS-IS.

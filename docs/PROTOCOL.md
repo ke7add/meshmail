@@ -15,7 +15,8 @@ follows", so a type must be below 64.
 | 1-11 | THello to TProbe | see `core/frame.go` | released |
 | 12 | TPos | position report, always signed | positions and iGate, from 0.3.23 |
 | 13 | TBoard | questions to a bulletin board, and its short answers | bulletin board, from 0.3.24 |
-| 14-63 | - | | free |
+| 14 | TChat | live chat to everyone, always signed, passed on by clouds | keyboard chat, from 0.3.26 |
+| 15-63 | - | | free |
 
 A new type that is not urgent must wait while mail is moving (`mailMoving`
 in `core/link.go`), both before it is queued and in the queue.
@@ -55,6 +56,8 @@ Attached files are text blocks in an ordinary message and use no number.
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
+| TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left" | 5-255 |
+| TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
 

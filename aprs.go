@@ -228,7 +228,7 @@ func (a *App) startGate() {
 	})
 }
 
-// aprsView is what the Positions screen shows besides the settings.
+// aprsView is what the Stations and My position screens show besides the settings.
 type aprsView struct {
 	Positions []core.PositionView `json:"positions"`
 	HaveCode  bool                `json:"haveCode"` // a passcode is saved; never the passcode

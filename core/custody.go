@@ -239,12 +239,15 @@ type xfer struct {
 	yield    bool          // the run was ended to let others in
 	has      spans         // what has arrived, by the receiver's lists
 	hasAt    Addr          // and which station has it
-	gave     time.Time     // when others last had a moment to send
-	ask      bool          // the next piece goes alone, to hear what has arrived
-	cuts     map[int]int   // the piece sizes used so far, by the number of pieces
-	hi       int           // one more than the highest piece sent so far
-	board    func(bool)    // set for what a bulletin board sends: called once, at the end, and nothing is kept or tried again
-	took     bool          // the far station has it all
+	// when each piece of this cut last went out in a run
+	sent map[int]time.Time
+
+	gave  time.Time   // when others last had a moment to send
+	ask   bool        // the next piece goes alone, to hear what has arrived
+	cuts  map[int]int // the piece sizes used so far, by the number of pieces
+	hi    int         // one more than the highest piece sent so far
+	board func(bool)  // set for what a bulletin board sends: called once, at the end, and nothing is kept or tried again
+	took  bool        // the far station has it all
 }
 
 // stumbles counts the pieces lost so far on the links to a neighbour.
@@ -357,6 +360,7 @@ func (x *xfer) begin() {
 		size = len(b)
 	}
 	x.round++
+	x.sent = map[int]time.Time{}
 	again := x.hi > 0 // pieces of another cut have gone out
 	if nb := n.nb[x.target]; nb == nil || nb.Caps&capResend == 0 {
 		// A version before 0.3.23 tells one cut from another only by the
@@ -449,6 +453,7 @@ func (x *xfer) next() {
 			// ended the message for two minutes, with the new cut under way.
 			return
 		}
+		x.sent[i] = x.n.L.Now()
 		if !ok {
 			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.frameFor(p, nh) != x.cut {
 				// The fast pieces did not get through, and the link has
@@ -487,6 +492,19 @@ func (x *xfer) next() {
 	if !ok {
 		x.failed(x.n.whyNot(target), x.n.homeOf(target))
 	}
+}
+
+// lostSince says whether any of the pieces a list has just named as missing
+// went out after a moment. Those before it met the far station's own mail
+// and have been forgiven (see metTheirs): the list that names them often comes
+// long after, and on the air it took the link down a step all the same.
+func (x *xfer) lostSince(met time.Time) bool {
+	for _, i := range x.todo {
+		if at, ok := x.sent[i]; i < x.hi-1 && (!ok || at.After(met)) {
+			return true
+		}
+	}
+	return false
 }
 
 // faster says whether a message that is going out in sturdy pieces had better
@@ -745,7 +763,7 @@ func (n *Node) onStatus(f *Frame) {
 				if lk.sent6 > 0 && n.L.Now().Sub(lk.sent6At) < time.Minute {
 					n.wide6Failed(lk, x.target, lk.sent6)
 					lk.sent6 = 0
-				} else if lk.sentStep > 0 && n.L.Now().Sub(lk.sentAt) < time.Minute {
+				} else if lk.sentStep > 0 && n.L.Now().Sub(lk.sentAt) < time.Minute && x.lostSince(lk.met) {
 					// The same for the standard layout, but one lost piece is
 					// only bad luck: the second list in a message steps down.
 					down := n.lostPiece(n.ports[pi], lk, x.target, lk.sentStep)

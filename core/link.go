@@ -38,6 +38,7 @@ type txItem struct {
 	f         *Frame
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
+	timed     bool // it starts at a time that was picked to follow the others
 	tries     int
 	probe     bool // a link test: sent once, and no blame if it is not answered
 	trial     bool // a link test whose reading is not how the link is
@@ -453,7 +454,7 @@ func (p *port) kick() {
 		} else {
 			gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
 		}
-	case t.quick && t.tries == 0:
+	case (t.quick || t.timed) && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
 		// Leave room for someone else's acknowledgement, then take a random
@@ -859,6 +860,11 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		// goes one step down for a while. The piece goes again if it
 		// fits the lower step; if not, the sender cuts the message again.
 		lk := p.n.link(p, t.f.Next)
+		if lk != nil && lk.sentAt.Before(lk.met) {
+			// Mail of theirs came while its answer was awaited: they met.
+			p.enqueue(t)
+			return
+		}
 		down := lk != nil && p.n.lostPiece(p, lk, t.f.Next, t.step)
 		if t.stepTries++; t.stepTries >= 2 {
 			t.stepTries = 0
@@ -1168,7 +1174,7 @@ type speeds struct {
 
 const (
 	metWithin = 90 * time.Second // a loss older than this is not looked at again
-	metGap    = 12 * time.Second // their mail follows ours this closely if it was waiting: a turn, a link test or a full piece
+	metGap    = 16 * time.Second // their mail follows ours this closely if it was waiting: the end of a longer run, a turn and a full piece
 	metMost   = 2                // more losses than this in a row are not one collision
 )
 
@@ -1192,7 +1198,18 @@ func (lk *Link) remember(now time.Time, loss bool) {
 // round on the air went from step 11 to step 8 with a signal as good as ever.
 func (n *Node) metTheirs(p *port, a Addr) {
 	lk, now := n.link(p, a), n.L.Now()
-	if lk == nil || lk.before == nil {
+	if lk == nil {
+		return
+	}
+	// The run that met it may have ended with a short piece, whose loss does
+	// not count against the speed, or the answer to it is still awaited. Then
+	// there is nothing to put back yet, but the list to come will name its
+	// full pieces.
+	if t := p.waiting; t != nil && t.f.Next == a && t.f.Type == TData ||
+		p.lost > 0 && p.lost <= metMost && now.Sub(p.lostAt) <= metGap {
+		lk.met = now
+	}
+	if lk.before == nil {
 		return
 	}
 	b := lk.before
@@ -1200,6 +1217,7 @@ func (n *Node) metTheirs(p *port, a Addr) {
 		was := n.rung(p, a)
 		lk.bans, lk.holds, lk.loss, lk.boost = b.bans, b.holds, b.loss, b.boost
 		lk.cleanRun, lk.cleanStep = b.clean[0], b.clean[1]
+		lk.met = now
 		if k := n.rung(p, a); k > was {
 			n.logf("The lost piece met mail from %s, so back to speed step %d", a, k)
 		}
