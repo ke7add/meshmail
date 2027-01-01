@@ -19,8 +19,8 @@ func (r *Receiver) location() error {
 // Places that tests move.
 var sysTTY, byID = "/sys/class/tty", "/dev/serial/by-id"
 
-// ports lists serial ports from what the kernel says of them.
-func ports() []Port {
+// allPorts lists serial ports from what the kernel says of them.
+func allPorts() []Port {
 	links := map[string]string{} // ttyACM0 to a name that stays the same when it is plugged in again
 	ids, _ := filepath.Glob(filepath.Join(byID, "*"))
 	for _, l := range ids {
@@ -46,6 +46,7 @@ func ports() []Port {
 			if v := read(up, "idVendor"); v != "" {
 				what := strings.TrimSpace(read(up, "manufacturer") + " " + read(up, "product"))
 				p.GPS = isGPS(v, read(up, "idProduct"), what)
+				p.garmin = v == garminVendor && read(up, "idProduct") == garminProduct
 				if what != "" {
 					p.Label = what + " (" + name + ")"
 				}
@@ -86,9 +87,11 @@ func SamePort(a, b string) bool {
 
 type tty struct{ fd int }
 
-func openPort(path string) (serialPort, error) {
+func openPort(path string) (serialPort, error) { return openTTY(path, syscall.O_RDONLY) }
+
+func openTTY(path string, how int) (*tty, error) {
 	// NONBLOCK, or a port without carrier keeps open from returning.
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	fd, err := syscall.Open(path, how|syscall.O_NOCTTY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	switch {
 	case err == syscall.EACCES || err == syscall.EPERM:
 		return nil, errors.New("SkyHop73 may not use the port " + path + ". Add your user to the group “dialout”, then log in again.")

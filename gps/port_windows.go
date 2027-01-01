@@ -53,9 +53,9 @@ func subkeys(k syscall.Handle) (out []string) {
 
 var usbIDs = regexp.MustCompile(`(?i)VID_([0-9A-F]{4})[&+]PID_([0-9A-F]{4})`)
 
-// ports lists the ports there are now, and looks up what each one is among
+// allPorts lists the ports there are now, and looks up what each one is among
 // the devices Windows remembers.
-func ports() []Port {
+func allPorts() []Port {
 	k, ok := openKey(syscall.HKEY_LOCAL_MACHINE, `HARDWARE\DEVICEMAP\SERIALCOMM`)
 	if !ok {
 		return nil

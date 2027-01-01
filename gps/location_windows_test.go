@@ -84,3 +84,24 @@ func TestPortNames(t *testing.T) {
 		t.Logf("%+v", p)
 	}
 }
+
+// Without a receiver there is nothing to talk to, but the calls themselves
+// must be right: a wrong one would crash.
+func TestGarminSearch(t *testing.T) {
+	t.Log(garmins(), devicePaths(garminGUID, `USB\VID_091E&PID_0003\1`), interfaceGUIDs(`USB\VID_091E&PID_0003\1`))
+	if got := several([]uint16{'a', 'b', 0, 'c', 0, 0, 'd'}); len(got) != 2 || got[0] != "ab" || got[1] != "c" {
+		t.Error(got)
+	}
+	r := &Receiver{choice: Garmin, quit: make(chan struct{})}
+	if len(garmins()) == 0 {
+		if err := r.garminUSB(); err == nil {
+			t.Error("found a receiver where there is none")
+		}
+	}
+	if _, err := openGarmin(`\\?\usb#nothing`, r.quit); err != errGarminDriver {
+		t.Error(err)
+	}
+	if _, err := openWinUSB(`\\?\usb#nothing`); err != errGarminDriver {
+		t.Error(err)
+	}
+}

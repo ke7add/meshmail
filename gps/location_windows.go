@@ -139,6 +139,9 @@ func (r *Receiver) location() error {
 	until := time.Now().Add(2 * time.Minute)
 	for !r.stopped() && (r.choice == Windows || time.Now().Before(until)) {
 		if r.choice != Windows {
+			if hasGarmin() {
+				return errNone
+			}
 			for _, p := range ports() {
 				if p.GPS && !SamePort(p.Path, r.avoid) {
 					return errNone // one has been plugged in: go and read it

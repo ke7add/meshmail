@@ -1,6 +1,7 @@
 // Package gps gets this station's place from a GPS receiver: one on a USB or
 // serial port, one that gpsd looks after, or one built into a Windows
-// computer. It only listens, and sends nothing to a receiver.
+// computer. It only listens: the one thing it sends is Garmin's request to start,
+// without which a Garmin USB receiver says nothing.
 package gps
 
 import (
@@ -20,6 +21,7 @@ import (
 const (
 	Auto    = "auto"    // whatever is found
 	GPSD    = "gpsd"    // the gpsd program on this computer
+	Garmin  = "garmin"  // a Garmin USB receiver, which has no port
 	Windows = "windows" // the location service of Windows
 )
 
@@ -28,6 +30,8 @@ type Port struct {
 	Path  string // COM5 or /dev/serial/by-id/...
 	Label string
 	GPS   bool // known to be a GPS receiver
+
+	garmin bool // one that speaks Garmin's own protocol
 }
 
 // gpsName finds receivers that say what they are.
@@ -54,6 +58,9 @@ func Choices(avoid string) []Choice {
 		c.Close()
 		out = append(out, Choice{GPSD, "The GPS that gpsd looks after"})
 	}
+	if hasGarmin() {
+		out = append(out, Choice{Garmin, "Garmin USB GPS"})
+	}
 	var rest []Choice
 	for _, p := range ports() {
 		if SamePort(p.Path, avoid) {
@@ -76,7 +83,7 @@ func Choices(avoid string) []Choice {
 func CheckChoice(s, avoid string) error {
 	p, isPort := strings.CutPrefix(s, "port:")
 	switch {
-	case s == "" || s == Auto || s == GPSD || s == Windows:
+	case s == "" || s == Auto || s == GPSD || s == Garmin || s == Windows:
 		return nil
 	case !isPort || !goodPort(p):
 		return errors.New("Choose the GPS from the list.")
@@ -239,10 +246,13 @@ func (r *Receiver) candidates() []Choice {
 		return []Choice{c}
 	}
 	switch r.choice {
-	case GPSD, Windows:
+	case GPSD, Garmin, Windows:
 		return []Choice{{ID: r.choice}}
 	}
 	out := []Choice{{ID: GPSD}}
+	if hasGarmin() {
+		out = append(out, Choice{ID: Garmin})
+	}
 	for _, p := range ports() {
 		if p.GPS {
 			out = append(out, Choice{"port:" + p.Path, p.Label})
@@ -258,6 +268,8 @@ func (r *Receiver) read(c Choice) error {
 	switch c.ID {
 	case GPSD:
 		return r.gpsd()
+	case Garmin:
+		return r.garminUSB()
 	case Windows:
 		return r.location()
 	}
@@ -266,6 +278,16 @@ func (r *Receiver) read(c Choice) error {
 		return errors.New("That port keys the radio, so the GPS is not looked for there.")
 	}
 	return r.serial(path, c.Label)
+}
+
+// ports lists what may be read as NMEA.
+func ports() (out []Port) {
+	for _, p := range allPorts() {
+		if !p.garmin {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // serialPort is an open port. Read waits a fifth of a second at most and may

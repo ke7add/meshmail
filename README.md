@@ -275,8 +275,8 @@ does not encrypt it on the way to the server.
 
 **From a GPS.** The place can come from a GPS instead of being typed in. Pick
 it under "Where the place comes from" on the Positions screen. "Whichever is
-found" takes, in this order, the GPS that `gpsd` looks after on Linux, a USB one
-that says it is a GPS (most u-blox ones do), and the one built into a Windows
+found" takes, in this order, the GPS that `gpsd` looks after on Linux, a Garmin
+USB one, another USB one that says it is a GPS (most u-blox ones do), and the one built into a Windows
 computer. Many GPS units have a plain USB serial chip and look just like a
 radio's cable. Opening a cable's port can key the radio for a moment, so those
 are only listed, for you to pick. The port that keys your radio is never
@@ -284,6 +284,20 @@ opened. Any unit that sends NMEA works, at any usual speed, and it is found agai
 after being unplugged. For a built-in GPS, switch on "Let desktop apps access
 your location" in Windows. Only places from satellites are used, never Windows'
 guesses from Wi-Fi.
+
+**A Garmin GPS 18x USB**, and older Garmin units like it, has no serial port and
+sends no NMEA. SkyHop73 talks to it in Garmin's own language, so Spanner or
+GpsGate is not needed. Close them, as only one program can use it at a time.
+
+- *Windows* needs a driver. Install "USB Drivers" (2.3.1.2, from 2015) from
+  Garmin's support page for the GPS 18x, then plug the unit in again.
+- *If Windows refuses that driver*, try the one Windows comes with. In Device
+  Manager, right-click the GPS and choose Update driver, Browse my computer, Let
+  me pick from a list, Universal Serial Bus devices, WinUsb Device. Other Garmin
+  programs cannot use it then, until you put Garmin's driver back. This way is
+  not yet tried at all.
+- *Linux and Raspberry Pi* have the driver, `garmin_gps`, and normally load it by
+  themselves. It works with or without `gpsd`.
 
 Using a GPS shares nothing by itself. The screen shows the place first, and the
 local map follows it. Once shared, a report also carries speed, heading and
@@ -406,8 +420,8 @@ lost, everyone has to install the next version by hand.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
 - `aprs/`, `aprs.go` the one-way gateway to APRS-IS.
-- `gps/` finds and reads a GPS: NMEA on a port, `gpsd`, or Windows' location
-  service. It reaches a station as a `PositionSource` (`core/position.go`).
+- `gps/` finds and reads a GPS: NMEA on a port, Garmin's USB protocol, `gpsd`, or
+  Windows' location service. It reaches a station as a `PositionSource` (`core/position.go`).
 - `modem/build.sh` fetches and builds modem73 for the three kinds of computer.
 - `launcher.go`, `update.go`, `release/` updates and rollback.
 - `web/`, `app.go`, `main.go` the screens and the program around them.
