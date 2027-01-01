@@ -245,6 +245,7 @@ type xfer struct {
 	round    int           // counts the cuts
 	wasBig   bool          // and has been at some time: fast pieces were tried
 	probes   int           // times the link was measured before cutting
+	by       *port         // the radio it goes by
 	cut      int           // the frame size it was cut for, when big
 	ran      bool          // the piece before this one went unacknowledged, in a run
 	stumbled int           // lost pieces on the links to the target when it was cut
@@ -347,6 +348,9 @@ func (x *xfer) begin() {
 	}
 	size := n.long() - HeaderSize - dataHeader
 	x.big = false
+	if _, p, ok := n.nextHop(x.target, None); ok {
+		x.goesBy(p)
+	}
 	if nh, p, ok := n.nextHop(x.target, None); ok && nh == x.target && len(b) > size {
 		// Straight to a neighbour, and more than one sturdy piece. If that
 		// station has not said lately how well it hears us, ask first: one
@@ -458,6 +462,9 @@ func (x *xfer) next() {
 		return
 	}
 	nh0, p0, hop0 := x.n.nextHop(x.target, None)
+	if hop0 {
+		x.goesBy(p0)
+	}
 	if x.faster() || x.big && hop0 && nh0 != x.target {
 		x.begin() // also when it now goes through a cloud, in pieces any link takes
 		return
@@ -547,6 +554,16 @@ func (x *xfer) next() {
 	if !ok {
 		x.failed(x.n.whyNot(target), x.n.homeOf(target))
 	}
+}
+
+// goesBy notes the radio a message goes by. On another than before nothing is
+// known yet of how fast it can go: that fast pieces failed on the old one,
+// perhaps because its band died, must not keep it slow here.
+func (x *xfer) goesBy(p *port) {
+	if x.by != nil && x.by != p {
+		x.wasBig, x.probes = false, 0
+	}
+	x.by = p
 }
 
 // lostSince says whether any of the pieces a list has just named as missing
@@ -792,6 +809,11 @@ func (n *Node) onStatus(f *Frame) {
 	if r.bad || x == nil || f.Src != x.target {
 		if code == stAccepted && !r.bad {
 			n.lateReceipt(f.Src, id, r)
+		}
+		if it := n.Store.Items[id]; x == nil && code == stPartial && !r.bad && it != nil && it.pending() && f.Src == it.Mail.To && n.L.Now().Sub(it.lastTry) > 20*time.Second {
+			// It has part of a message that was put off, and asks for the
+			// rest: it can be reached after all.
+			n.startIn(it, n.jitter(1000, 3000))
 		}
 		return
 	}

@@ -963,6 +963,9 @@ func (n *Node) receive(p *port, rx Rx) {
 	if nb := n.nb[f.Prev]; nb != nil {
 		if lk := nb.Links[p.i]; lk != nil {
 			lk.Heard, lk.silent = now, 0
+			if f.Type == TStatus && f.Next == n.Cfg.Call {
+				n.answersElsewhere(p, nb)
+			}
 			if rx.Six {
 				// A wide frame reads several dB lower than a standard one on the
 				// same path. Kept apart, so it does not pull the speed steps down.

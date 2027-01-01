@@ -67,6 +67,17 @@ func (n *Node) elsewhere(p *port, a Addr) bool {
 	return false
 }
 
+// answersElsewhere is called when a station speaks of our mail on one radio.
+// If it has just left our frames on another unanswered, it cannot hear them
+// there or cannot get through, and one more try is enough to move the mail.
+func (n *Node) answersElsewhere(p *port, nb *Neighbor) {
+	for i, lk := range nb.Links {
+		if lk != nil && i != p.i && lk.silent > 0 {
+			lk.silent = max(lk.silent, goneQuiet-1)
+		}
+	}
+}
+
 // setAway leaves a link for the others until the station has answered on it
 // so many times in a row. Once would not do: a link that loses most frames
 // gets one across now and then.

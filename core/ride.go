@@ -57,6 +57,9 @@ func (p *port) carries(t *txItem) bool {
 	}
 	switch t.f.Type {
 	case TData:
+		if p.lost > 0 && n.elsewhere(p, t.f.Next) {
+			return false // this band may be gone, and chat would only make that take longer to see
+		}
 		return t.f.Src == n.Cfg.Call && t.f.Next == t.f.Dst && n.burstTo(t.f.Next)
 	case TAck, TStatus:
 		nb := n.nb[t.f.Next]
@@ -105,8 +108,8 @@ func (p *port) mailWith(a Addr) bool {
 		}
 	}
 	nb := n.nb[a]
-	if nb == nil || !nb.rides || nb.Links[p.i] == nil {
-		return false
+	if nb == nil || !nb.rides || nb.Links[p.i] == nil || nb.Links[p.i].away {
+		return false // on a radio that has been given up no answer will go out
 	}
 	return n.mailFrom(a)
 }
