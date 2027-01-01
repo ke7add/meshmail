@@ -543,3 +543,66 @@ func TestNoLateList(t *testing.T) {
 		t.Errorf("%d of %d lists came after the receipt", late, lists)
 	}
 }
+
+// TestBothAtOnce: both stations begin to send at the same moment, so that
+// neither hears the other. On the air on 31 December 2026 their second tries
+// met again in three rounds of six. They must meet once at most, and lengths
+// that differ must not keep them meeting for long.
+func TestBothAtOnce(t *testing.T) {
+	for _, c := range []struct {
+		chars, again int           // in how many rounds of 60 they may meet again
+		limit        time.Duration // for nine in ten of the messages
+	}{{60, 1, 30 * time.Second}, {7500, 1, 50 * time.Second}, {30000, 6, 120 * time.Second}} {
+		var ds []time.Duration
+		again := 0
+		for seed := int64(1); seed <= 60; seed++ {
+			p := settled(t, seed, 240, 60)
+			first, start := len(p.log), p.l.Now()
+			var it [2]*core.Item
+			for i := range it {
+				it[i], _ = p.node[i].Compose(p.node[1-i].Cfg.Call, "x", strings.Repeat("The quick brown fox. ", c.chars/21+1)[:c.chars])
+			}
+			for i := range it {
+				p.until(10*time.Minute, func() bool { return it[i].Status == core.Delivered })
+				ds = append(ds, p.l.Now().Sub(start))
+			}
+			met, last := 0, -time.Hour
+			for i, x := range p.log[first:] {
+				for _, y := range p.log[first+i+1:] {
+					if x.from != y.from && y.at < x.until && x.at < y.until {
+						if x.at > last+4*time.Second {
+							met++
+						}
+						last = x.until
+						break
+					}
+				}
+			}
+			if met > 1 {
+				again++
+			}
+		}
+		t.Logf("%d characters each way: %s; they met again in %d of 60", c.chars, spread(ds), again)
+		if again > c.again || ds[len(ds)*9/10] > c.limit {
+			t.Errorf("%d characters: met again in %d of 60, nine in ten within %v", c.chars, again, ds[len(ds)*9/10])
+		}
+	}
+}
+
+// TestSpeedFoundLate: the link tests before a long message are lost, so it
+// starts in the sturdiest pieces. It must not stay so once the far station
+// has answered and said how well it hears.
+func TestSpeedFoundLate(t *testing.T) {
+	for from := 0; from < 2; from++ {
+		var ds []time.Duration
+		for seed := int64(1); seed <= 40; seed++ {
+			p := settled(t, seed, 960, 1)
+			p.lose = func(by int, f *core.Frame, size int) bool { return f.Type == core.TProbe }
+			ds = append(ds, p.mail(from, 30000))
+		}
+		t.Logf("sender %d: %s", from, spread(ds))
+		if ds[len(ds)*9/10] > 90*time.Second {
+			t.Errorf("sender %d stayed slow", from)
+		}
+	}
+}

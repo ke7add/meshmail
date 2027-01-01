@@ -197,6 +197,8 @@ type xfer struct {
 	started  bool
 	over     bool
 	big      bool          // cut into full-size pieces for a fast link
+	round    int           // counts the cuts
+	wasBig   bool          // and has been at some time: fast pieces were tried
 	probes   int           // times the link was measured before cutting
 	cut      int           // the frame size it was cut for, when big
 	ran      bool          // the piece before this one went unacknowledged, in a run
@@ -308,7 +310,7 @@ func (x *xfer) begin() {
 				return
 			}
 			if f := n.frameFor(p, nh); f > n.long() {
-				x.big, x.cut = true, f
+				x.big, x.wasBig, x.cut = true, true, f
 				size = f - HeaderSize - dataHeader
 			}
 		}
@@ -316,6 +318,7 @@ func (x *xfer) begin() {
 	if len(b) <= ShortFrame-HeaderSize-dataHeader {
 		size = len(b)
 	}
+	x.round++
 	again := x.hi > 0 // pieces of another cut have gone out
 	x.frags, x.todo, x.polls, x.started = nil, nil, 0, false
 	x.hi = 0
@@ -350,6 +353,10 @@ func (x *xfer) next() {
 		x.wait()
 		return
 	}
+	if x.faster() {
+		x.begin()
+		return
+	}
 	i := x.todo[0]
 	x.hi = max(x.hi, i+1)
 	target := x.target
@@ -378,8 +385,12 @@ func (x *xfer) next() {
 	}
 	follows := x.ran
 	x.ran = more
+	round := x.round
 	ok := x.n.routeRun(TData, target, b, more, follows, func(ok bool) {
-		if x.over || x.target != target {
+		if x.over || x.target != target || x.round != round {
+			// Of an earlier cut: a list may have set a second piece going
+			// while the first still waited to go again. Its failure once
+			// ended the message for two minutes, with the new cut under way.
 			return
 		}
 		if !ok {
@@ -419,6 +430,27 @@ func (x *xfer) next() {
 	if !ok {
 		x.failed(x.n.whyNot(target), x.n.homeOf(target))
 	}
+}
+
+// faster says whether a message that is going out in sturdy pieces had better
+// be cut again into fast ones. It was cut without word of how well the far
+// station hears this one, because the link tests met other frames, and its
+// answers to the first pieces have brought that word since. What has arrived
+// is kept (see recut.go).
+func (x *xfer) faster() bool {
+	n, nb := x.n, x.n.nb[x.target]
+	if x.wasBig || x.ran || x.hi == 0 || nb == nil || nb.Caps&capResend == 0 {
+		return false
+	}
+	nh, p, ok := n.nextHop(x.target, None)
+	if !ok || nh != x.target || n.frameFor(p, nh) <= n.long() {
+		return false
+	}
+	left := 0
+	for _, i := range x.todo {
+		left += len(x.frags[i])
+	}
+	return left > 4*n.long()
 }
 
 // wait gives the far end time to answer, then asks again.

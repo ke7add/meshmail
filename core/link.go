@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"time"
@@ -345,12 +346,27 @@ func (p *port) kick() {
 	switch {
 	case t.prio == prioAck:
 		gap = 50 * time.Millisecond
+	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next):
+		// Only the two of us are about, so an unanswered frame met either
+		// noise or a frame that the other station sent at the same moment.
+		// Then its frame went unanswered too, at about the same time as
+		// ours. So that the two do not meet again, one goes on at once and
+		// the other, by the order of their callsigns, leaves it long enough
+		// to be heard. Two frames of very different lengths can still meet that
+		// way, so every second wait is drawn instead.
+		gap = p.n.jitter(50, 300)
+		if bytes.Compare(p.n.Cfg.Call[:], t.f.Next[:]) > 0 {
+			if p.lost%2 == 1 {
+				gap += 1800 * time.Millisecond
+			} else {
+				gap += p.n.jitter(0, 2400)
+			}
+		}
 	case t.tries == 0 && p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && p.n.othersNear(t.f.Next):
 		// The last frame from here went unanswered, most likely because
 		// another station sent at the same moment. A new frame, such as the
 		// next try at a run of pieces, would otherwise go out at once, and
-		// so would the other station's: again and again. (With no third
-		// station about it was noise, and waiting would gain nothing.)
+		// so would the other station's: again and again.
 		gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
 	case t.quick && t.tries == 0:
 		gap = p.n.jitter(50, 250)
