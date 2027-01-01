@@ -763,6 +763,11 @@ func (n *Node) onStatus(f *Frame) {
 		if code == stAccepted && !r.bad {
 			n.lateReceipt(f.Src, id, r)
 		}
+		if it := n.Store.Items[id]; x == nil && code == stPartial && !r.bad && it != nil && it.pending() && f.Src == it.Mail.To && n.L.Now().Sub(it.lastTry) > 20*time.Second {
+			// It has part of a message that was put off, and asks for the
+			// rest: it can be reached after all.
+			n.startIn(it, n.jitter(1000, 3000))
+		}
 		return
 	}
 	it := x.it
