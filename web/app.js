@@ -57,7 +57,7 @@ function ahead() { const m = S && S.ready ? Math.round((S.now - Date.now() / 100
 const pages = [["dashboard", "Dashboard"], ["mail", "Mailbox"], ["chat", "Chat"], ["board", "Bulletins"], ["stations", "Stations"], ["setup", "Setup"], ["region", "Practice region"]];
 // Some of them have tabs. Each tab is a screen of its own in show, and the
 // menu opens the tab used last.
-const tabs = { stations: [["stations", "In reach"], ["routes", "Routes"]], setup: [["station", "Station"], ["radio", "Radio"], ["positions", "My position"], ["igate", "iGate to aprs.fi"], ["boardset", "Bulletin board"], ["updates", "Updates"]] };
+const tabs = { stations: [["stations", "In reach"], ["routes", "Routes"]], setup: [["guide", "Guide"], ["station", "Station"], ["radio", "Radio"], ["positions", "My position"], ["igate", "iGate to aprs.fi"], ["boardset", "Bulletin board"], ["updates", "Updates"]] };
 const tabNow = { stations: "stations", setup: "station" };
 const parent = id => Object.keys(tabs).find(k => tabs[k].some(t => t[0] === id)) || id;
 const title = id => { const k = parent(id); return [h("h1", {}, pages.find(p => p[0] === k)[1]),
@@ -93,7 +93,7 @@ function draw(force) {
   const f = document.activeElement;
   if (!force && body && !show[body].live && f && $("page").contains(f) && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName) && f.type !== "checkbox" && last && JSON.parse(last)[0] === body && !draft) return;
   last = key;
-  if (need) { if (!$("setup")) $("page").replaceChildren(setupForm(true)); return; }
+  if (need) { if (!$("setup")) $("page").replaceChildren(firstForm()); return; }
   const focus = f && f.dataset ? f.dataset.k : null;
   const folds = [...document.querySelectorAll("details[open][data-k]")].map(e => e.dataset.k); // a redraw does not fold up what was being read
   show[body].draw($("page"));
@@ -632,7 +632,7 @@ show.igate = {
 };
 
 // ---- radio and setup ----
-function setupForm(first) {
+function setupForm() {
   const c = S.settings, err = h("p", { class: "err", role: "alert", hidden: true });
   const callI = h("input", { value: c.call, maxlength: 12, required: true, spellcheck: "false", autocomplete: "off" });
   const mode = h("select", { onchange: () => sync() }, h("option", { value: "practice" }, "A made-up region on this computer"), h("option", { value: "join" }, "The practice channel on another computer"), h("option", { value: "radio" }, "A real radio, through a modem")); mode.value = c.mode;
@@ -643,13 +643,13 @@ function setupForm(first) {
   const placeRow = h("label", { class: "f" }, "Where it stands on the practice map", place);
   const realNote = h("p", { class: "box" }, "On a real radio, transmit starts switched off. Choose the sound card and how the radio is keyed under Setup, Radio, then switch transmit on yourself when you are ready.");
   const sync = () => { joinRow.hidden = mode.value !== "join"; placeRow.hidden = realNote.hidden = false; placeRow.hidden = mode.value === "radio"; realNote.hidden = mode.value !== "radio" || c.mode === "radio"; }; sync();
-  const go = h("button", { type: "submit", class: "b main" }, first ? "Start" : "Save setup");
+  const go = h("button", { type: "submit", class: "b main" }, "Save setup");
   return h("form", { id: "setup", class: "stack", onsubmit: async e => {
     e.preventDefault(); go.disabled = true; err.hidden = true;
-    try { await call("/api/settings", { call: callI.value, mode: mode.value, join: join.value, role: +role.value, place: +place.value }); rdraft = {}; if (document.activeElement) document.activeElement.blur(); if (first) $("setup").remove(); page = first ? "mail" : page; draw.top = last = ""; await refresh(); }
+    try { await call("/api/settings", { call: callI.value, mode: mode.value, join: join.value, role: +role.value, place: +place.value }); rdraft = {}; if (document.activeElement) document.activeElement.blur(); const was = S.settings.mode; draw.top = last = ""; await refresh(); if (was !== "radio" && S.settings.mode === "radio" && S.settings.guide) { gopen = null; return go("guide"); } }
     catch (x) { err.textContent = x.message; err.hidden = false; }
     go.disabled = false;
-  } }, first ? [h("h1", {}, "Set up your station"), h("p", {}, "Start on the practice channel: it is simulated and never transmits, so you can try anything. A real radio can be chosen here later.")] : h("h2", {}, "This station"),
+  } }, h("h2", {}, "This station"),
     h("label", { class: "f" }, "Your callsign", callI), h("label", { class: "f" }, "Connect to", mode), joinRow, h("label", { class: "f" }, "This station is", role), placeRow, realNote, err, h("div", { class: "row" }, go));
 }
 const check = (text, on, f, k, more) => h("label", { class: "c" }, h("input", { type: "checkbox", checked: on, "data-k": k, onchange: e => f(e.target.checked) }), h("span", {}, text, more ? h("span", { class: "more" }, more) : null));
@@ -697,23 +697,44 @@ const rigNotes = {
   kenwood: ["Kenwood", ["The radio's menus must take the transmit sound from USB, or from the data socket, when it is keyed by command. The speed here must match the radio's menu."]],
   rigctld: ["Hamlib's rigctld", ["For radios not listed here. Start rigctld yourself for your model and enter its address."]],
 };
-function radioForm(i) {
+// radioKit is what the radio form and the guide both build their boxes from.
+function radioKit(i) {
   const c = radios()[i] || {}, many = radios().length > 1;
   const from = c => ({ name: c.name || "", band: c.band || "", turns: !!c.turns, kind: c.kind || (S.radio.builtin ? "builtin" : "kiss"), addr: c.addr || "", in: c.in || "default", out: c.out || "default", ptt: c.ptt || "none", comPort: c.comPort || "", comLine: c.comLine || "rts", gpio: c.gpio || 3, chip: c.chip || "", cat: c.cat || "yaesu", catBaud: String(c.catBaud || catBauds[c.cat || "yaesu"] || 0), catAddr: c.catAddr || "94", txLevel: c.txLevel || 60, txDelay: c.txDelay || 300, voxLead: c.voxLead || 550, voxTail: c.voxTail || 500, fastAt: c.fastAt || 20, center: String(c.center || 2400), wide6: !!c.wide6, sense: !!c.sense, cwId: !!c.cwId });
   if (!rdraft[i]) rdraft[i] = from(c);
-  const d = rdraft[i], err = h("p", { class: "err", role: "alert", hidden: true }), hf = d.band === "hf";
+  const d = rdraft[i], hf = d.band === "hf";
   const again = () => { last = ""; draw(true); };
   const sel = (k, opts) => { const e = h("select", { "data-k": "r" + i + k, onchange: () => { d[k] = e.value; if (k === "cat") d.catBaud = String(catBauds[d.cat] || 0); last = ""; draw(true); } }, opts.map(([v, t]) => h("option", { value: v }, t))); e.value = d[k]; return e; };
   const txt = (k, ph, num) => h("input", { value: d[k], placeholder: ph, spellcheck: "false", "data-k": "r" + i + k, inputmode: num ? "numeric" : null, oninput: e => { d[k] = num ? +e.target.value || 0 : e.target.value; } });
   const cards = (k, list) => { const l = (list || []).map(x => [x.id, x.name]); if (!l.some(x => x[0] === d[k])) l.push([d[k], d[k] + " (not connected now)"]); return sel(k, l); };
+  const changed = JSON.stringify(d) !== JSON.stringify(from(c)), patch = () => ({ ...d, center: +d.center, catBaud: d.ptt === "cat" ? +d.catBaud : 0 });
+  if (d.kind === "builtin" && !rdev) loadDevices();
+  return { c, d, hf, again, sel, txt, cards, changed, patch };
+}
+function soundPart({ sel, cards }) {
+  return [rdevErr ? h("p", { class: "err" }, rdevErr) : null,
+    h("label", { class: "f" }, "Sound card the radio's receive audio comes in on", cards("in", rdev && rdev.in)),
+    h("label", { class: "f" }, "Sound card the transmit audio goes out on", cards("out", rdev && rdev.out)),
+    h("div", { class: "row" }, btn("Look for sound cards again", () => { rdev = null; loadDevices(); }))];
+}
+function keyPart(i, { d, sel, txt }, many) {
+  return [h("label", { class: "f" }, "How the radio is keyed", sel("ptt", [["none", "Not at all: listen only"], ["cm108", "Through the sound card's chip (CM108 or CM119, as on a DRA)"], ["cat", "By command over the radio's USB or CAT cable (most HF radios)"], ["com", "A serial port line (RTS or DTR)"], ["vox", "The interface keys itself from the audio (VOX)"]])),
+    d.ptt === "cm108" ? [h("p", { class: "note" }, rdev && (rdev.cm108 || []).length ? "Found: " + rdev.cm108.map(x => x.name).join(", ") + "." : "No CM108 keying interface is connected right now."),
+      many || d.chip ? h("label", { class: "f" }, "Which chip", sel("chip", [["", "The one on the transmit sound card, or the first one found"], ...((rdev && rdev.cm108) || []).map(x => [x.id, x.name + ", " + x.id]), ...(d.chip && !((rdev && rdev.cm108) || []).some(x => x.id === d.chip) ? [[d.chip, d.chip + " (not connected now)"]] : [])])) : null, h("label", { class: "f" }, "Pin on the chip (3 on nearly every interface)", txt("gpio", "3", true))] : null,
+    d.ptt === "com" ? [h("label", { class: "f" }, "Serial port", txt("comPort", "COM4 or /dev/ttyUSB0")), h("label", { class: "f" }, "Line", sel("comLine", [["rts", "RTS"], ["dtr", "DTR"], ["both", "Both"], ["-rts", "RTS, inverted"], ["-dtr", "DTR, inverted"]]))] : null,
+    d.ptt === "cat" ? [h("label", { class: "f" }, "Commands", sel("cat", [["yaesu", "Yaesu, such as the FTDX3000, FTDX10, FT-991A and FT-710"], ["icom", "Icom, such as the IC-7300"], ["kenwood", "Kenwood, such as the TS-590 and TS-890"], ["rigctld", "Hamlib's rigctld, for any other radio"]])),
+      d.cat === "rigctld" ? h("label", { class: "f" }, "Address of rigctld", txt("addr", "127.0.0.1:4532")) : [h("label", { class: "f" }, "Serial port for commands", txt("comPort", "COM5 or /dev/ttyUSB0")), h("label", { class: "f" }, "Speed, the same as in the radio's menu", sel("catBaud", [4800, 9600, 19200, 38400, 57600, 115200].map(x => [String(x), x + " baud"])))],
+      d.cat === "icom" ? h("label", { class: "f" }, "CI-V address (94 is the IC-7300)", txt("catAddr", "94")) : null,
+      h("details", { "data-k": "rig" + i }, h("summary", {}, "How to set up the radio: " + rigNotes[d.cat][0]), h("ul", {}, rigNotes[d.cat][1].map(x => h("li", {}, x))))] : null];
+}
+function radioForm(i) {
+  const many = radios().length > 1, k = radioKit(i), { d, hf, again, sel, txt, changed } = k, err = h("p", { class: "err", role: "alert", hidden: true });
   const builtin = d.kind === "builtin";
-  if (builtin && !rdev) loadDevices();
   const tuned = d.txDelay !== 300 || !hf && (d.fastAt !== 20 || d.center !== "2400" || d.sense || d.wide6);
-  const changed = JSON.stringify(d) !== JSON.stringify(from(c));
   const save = h("button", { type: "submit", class: "b main", disabled: rsaving }, changed ? "Save" : "Restart the modem");
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault(); rsaving = true; err.hidden = true;
-    try { await saveRadio(i, { ...d, center: +d.center, catBaud: d.ptt === "cat" ? +d.catBaud : 0 }); rdraft = {}; problem = ""; } catch (x) { err.textContent = x.message; err.hidden = false; rsaving = false; return; }
+    try { await saveRadio(i, k.patch()); rdraft = {}; problem = ""; } catch (x) { err.textContent = x.message; err.hidden = false; rsaving = false; return; }
     rsaving = false; last = ""; await refresh();
   } },
     many ? h("label", { class: "f" }, "Name", txt("name", "HF")) : null,
@@ -723,18 +744,7 @@ function radioForm(i) {
       h("p", { class: "note" }, "Positions are not sent on HF, and mail goes by VHF or UHF where that is quicker.")) : null,
     h("label", { class: "f" }, "Modem", sel("kind", [...(S.radio.builtin ? [["builtin", "Built in: modem73 " + S.radio.modem73 + ", run by SkyHop73"]] : []), ["kiss", "Another modem you start yourself (KISS over TCP)"]])),
     builtin ? [
-      rdevErr ? h("p", { class: "err" }, rdevErr) : null,
-      h("label", { class: "f" }, "Sound card the radio's receive audio comes in on", cards("in", rdev && rdev.in)),
-      h("label", { class: "f" }, "Sound card the transmit audio goes out on", cards("out", rdev && rdev.out)),
-      h("div", { class: "row" }, btn("Look for sound cards again", () => { rdev = null; loadDevices(); })),
-      h("label", { class: "f" }, "How the radio is keyed", sel("ptt", [["none", "Not at all: listen only"], ["cm108", "Through the sound card's chip (CM108 or CM119, as on a DRA)"], ["cat", "By command over the radio's USB or CAT cable (most HF radios)"], ["com", "A serial port line (RTS or DTR)"], ["vox", "The interface keys itself from the audio (VOX)"]])),
-      d.ptt === "cm108" ? [h("p", { class: "note" }, rdev && (rdev.cm108 || []).length ? "Found: " + rdev.cm108.map(x => x.name).join(", ") + "." : "No CM108 keying interface is connected right now."),
-        many || d.chip ? h("label", { class: "f" }, "Which chip", sel("chip", [["", "The one on the transmit sound card, or the first one found"], ...((rdev && rdev.cm108) || []).map(x => [x.id, x.name + ", " + x.id]), ...(d.chip && !((rdev && rdev.cm108) || []).some(x => x.id === d.chip) ? [[d.chip, d.chip + " (not connected now)"]] : [])])) : null, h("label", { class: "f" }, "Pin on the chip (3 on nearly every interface)", txt("gpio", "3", true))] : null,
-      d.ptt === "com" ? [h("label", { class: "f" }, "Serial port", txt("comPort", "COM4 or /dev/ttyUSB0")), h("label", { class: "f" }, "Line", sel("comLine", [["rts", "RTS"], ["dtr", "DTR"], ["both", "Both"], ["-rts", "RTS, inverted"], ["-dtr", "DTR, inverted"]]))] : null,
-      d.ptt === "cat" ? [h("label", { class: "f" }, "Commands", sel("cat", [["yaesu", "Yaesu, such as the FTDX3000, FTDX10, FT-991A and FT-710"], ["icom", "Icom, such as the IC-7300"], ["kenwood", "Kenwood, such as the TS-590 and TS-890"], ["rigctld", "Hamlib's rigctld, for any other radio"]])),
-        d.cat === "rigctld" ? h("label", { class: "f" }, "Address of rigctld", txt("addr", "127.0.0.1:4532")) : [h("label", { class: "f" }, "Serial port for commands", txt("comPort", "COM5 or /dev/ttyUSB0")), h("label", { class: "f" }, "Speed, the same as in the radio's menu", sel("catBaud", [4800, 9600, 19200, 38400, 57600, 115200].map(x => [String(x), x + " baud"])))],
-        d.cat === "icom" ? h("label", { class: "f" }, "CI-V address (94 is the IC-7300)", txt("catAddr", "94")) : null,
-        h("details", { "data-k": "rig" + i }, h("summary", {}, "How to set up the radio: " + rigNotes[d.cat][0]), h("ul", {}, rigNotes[d.cat][1].map(x => h("li", {}, x))))] : null,
+      soundPart(k), keyPart(i, k, many),
       h("label", { class: "f" }, "Transmit audio level, 5 to 100 percent", txt("txLevel", "60", true)),
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone before each frame, 50 to 2000 ms. Shorter is faster; too short and the start of each frame is lost", txt("voxLead", "550", true)) : null,
       d.ptt === "vox" ? h("label", { class: "f" }, "VOX tone after each frame, 50 to 2000 ms", txt("voxTail", "500", true)) : null,
@@ -750,6 +760,9 @@ function radioForm(i) {
     many ? check("Take turns with my other radios. For radios that share an antenna, or whose antennas are so close that one drowns the other. They never send at the same moment, and one waits while another is being answered. Switch this on for each radio it concerns", d.turns, v => { d.turns = v; again(); }, "r" + i + "turns") : null,
     err, h("div", { class: "row" }, save));
 }
+// The transmit switch for real radios. Only the operator ever turns it on.
+const txCheck = () => check("Allow transmit on the real radio", !S.settings.txOff, v => change({ txOff: !v }), "tx", S.settings.txOff ? "Transmit is off. SkyHop73 is listening only and will not key the radio." : "Transmit is on. SkyHop73 keys the radio by itself: a hello every ten minutes, answers to other stations, and your mail.");
+const txNote = "Transmit goes back to off every time SkyHop73 starts. You are the control operator: stay with the station while it is on, and identify as your licence requires. Every frame carries your callsign.";
 // The transmit level test: the stations work out the best level between them.
 let tuneWith = "", tuneWas = false;
 const rv = i => (S.radios || [])[i] || S.radio || {};
@@ -795,7 +808,7 @@ show.station = {
   key: () => [S.settings, S.link, S.linkOk, S.address, S.peers, S.places.length, soundOn()],
   draw(root) {
     const c = S.settings, real = c.mode === "radio", lim = c.hopLimit, set = n => change({ hopLimit: n });
-    root.replaceChildren(...title("station"), h("div", { class: "cols" }, setupForm(false), h("div", { class: "stack" }, h("h2", {}, "Mail"),
+    root.replaceChildren(...title("station"), h("div", { class: "cols" }, setupForm(), h("div", { class: "stack" }, h("h2", {}, "Mail"),
         check("Play a sound when mail arrives", soundOn(), v => { pref.set("meshmail.sound", v ? "on" : "off"); if (v) chime(); last = ""; draw(true); }, "sound", "This choice is for this browser."),
         check("Hold mail here for stations that are off the air", c.hold, v => change({ hold: v }), "hold"),
         h("div", { class: "row" }, h("strong", {}, "Hop limit"), btn("−", () => set(lim - 1), { disabled: lim <= 1 }), h("span", { class: "mono big", "aria-live": "polite" }, String(lim)), btn("+", () => set(lim + 1), { disabled: lim >= 16 }), h("span", { class: "note" }, lim === 8 ? "8 is the recommended limit: you plus 7 relays." : lim < 8 ? "Distant stations may only be reached by way of a mailbox." : "More than 8 can take over 30 seconds and uses everyone's airtime.")),
@@ -812,8 +825,7 @@ show.radio = {
       check("Allow transmit. When off, mail waits on this computer.", !c.txOff, v => change({ txOff: !v }), "tx"), faster,
       h("p", { class: "box" }, "The modem in use is a simulation. To use a real radio, choose “A real radio, through a modem” under ", h("button", { type: "button", class: "link", onclick: () => go("station") }, "Station"), ".")));
     root.replaceChildren(...title("radio"),
-      h("div", { class: "box stack" }, check("Allow transmit on the real radio", !c.txOff, v => change({ txOff: !v }), "tx", c.txOff ? "Transmit is off. SkyHop73 is listening only and will not key the radio." : "Transmit is on. SkyHop73 keys the radio by itself: a hello every ten minutes, answers to other stations, and your mail."), faster,
-        h("p", { class: "note" }, "Transmit goes back to off every time SkyHop73 starts. You are the control operator: stay with the station while it is on, and identify as your licence requires. Every frame carries your callsign.")),
+      h("div", { class: "box stack" }, txCheck(), faster, h("p", { class: "note" }, txNote)),
       ...[radios().length === 1 ? h("section", { class: "stack" }, radioBox(0)) : radios().map((_, i) => h("section", { class: "stack radio", "aria-label": rv(i).name }, radioBox(i)))].flat(),
       h("section", { class: "stack radio" }, h("h2", {}, "Another radio"), h("p", { class: "note" }, "A station can have several radios at once, such as VHF and HF. Mail then goes out on whichever reaches the next station soonest, and a cloud passes mail from one to the other. Each needs a sound card and keying of its own. A new radio starts switched off and listening only."),
         h("div", { class: "row" }, btn("Add a radio", addRadio))));
