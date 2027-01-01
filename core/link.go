@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/binary"
+	"maps"
 	"math"
 	"time"
 )
@@ -955,6 +956,7 @@ func table(r Rated, lk *Link) int {
 // luck, and it drops when the share lost passes 15 in 100, which two losses
 // within seven pieces do.
 func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
+	lk.remember(n.L.Now(), true)
 	lk.stumbles++
 	lk.cleanRun = 0
 	if n.L.Now().Sub(p.otherAt) < 30*time.Second {
@@ -986,6 +988,7 @@ func (n *Node) lostPiece(p *port, lk *Link, to Addr, step int) bool {
 // step now in use. The fastest step is left alone far longer: see topHold.
 func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	now := n.L.Now()
+	lk.remember(now, false)
 	if now.Sub(p.otherAt) < 30*time.Second {
 		return n.rung(p, to)
 	}
@@ -1020,6 +1023,58 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 	}
 	n.logf("Speed step %d to %s is losing pieces, one step down for %d seconds", step, to, int(hold.Seconds()))
 	return step - 1
+}
+
+// speeds is what a link knows of its speed steps, kept from before a loss.
+type speeds struct {
+	at     time.Time // of the first loss since
+	losses int
+	bans   map[int]time.Time
+	holds  map[int]time.Duration
+	loss   map[int]float64
+	boost  int
+	clean  [2]int
+}
+
+const (
+	metWithin = 90 * time.Second // a loss older than this is not looked at again
+	metGap    = 12 * time.Second // their mail follows ours this closely if it was waiting: a turn, a link test or a full piece
+	metMost   = 2                // more losses than this in a row are not one collision
+)
+
+// remember keeps what is known of the steps before a loss changes it, in case
+// the loss turns out to have been a collision.
+func (lk *Link) remember(now time.Time, loss bool) {
+	if b := lk.before; b == nil || now.Sub(b.at) > metWithin {
+		lk.before = &speeds{at: now, bans: maps.Clone(lk.bans), holds: maps.Clone(lk.holds), loss: maps.Clone(lk.loss),
+			boost: lk.boost, clean: [2]int{lk.cleanRun, lk.cleanStep}}
+	}
+	if loss {
+		lk.before.losses++
+	}
+}
+
+// metTheirs is called when mail, or the link test before it, comes from a
+// station. If a piece to that station was lost a moment ago and its mail
+// follows on the same exchange, it had mail to send too: the two most likely
+// met, which says nothing about the speed. What was known of the steps before
+// is put back. Without this, two stations that began together round after
+// round on the air went from step 11 to step 8 with a signal as good as ever.
+func (n *Node) metTheirs(p *port, a Addr) {
+	lk, now := n.link(p, a), n.L.Now()
+	if lk == nil || lk.before == nil {
+		return
+	}
+	b := lk.before
+	if now.Sub(b.at) <= metWithin && b.losses <= metMost && now.Sub(p.lastMail) <= metGap {
+		was := n.rung(p, a)
+		lk.bans, lk.holds, lk.loss, lk.boost = b.bans, b.holds, b.loss, b.boost
+		lk.cleanRun, lk.cleanStep = b.clean[0], b.clean[1]
+		if k := n.rung(p, a); k > was {
+			n.logf("The lost piece met mail from %s, so back to speed step %d", a, k)
+		}
+	}
+	lk.before = nil
 }
 
 // topHold is how long the fastest step is left alone once it has failed, twice

@@ -607,3 +607,43 @@ func TestSpeedFoundLate(t *testing.T) {
 		}
 	}
 }
+
+// TestCollisionKeepsSpeed: both stations begin at the same moment, round
+// after round. Nothing but their own frames is in the way, so the speed must
+// stay. Noise that loses pieces must still bring it down.
+func TestCollisionKeepsSpeed(t *testing.T) {
+	downs, fast, all := 0, 0, 0
+	for seed := int64(1); seed <= 20; seed++ {
+		p := settled(t, seed, 240, 60)
+		for round := 0; round < 6; round++ {
+			first := len(p.log)
+			var it [2]*core.Item
+			for i := range it {
+				it[i], _ = p.node[i].Compose(p.node[1-i].Cfg.Call, "x", strings.Repeat("The quick brown fox. ", 360)[:7500])
+			}
+			p.until(10*time.Minute, func() bool { return it[0].Status == core.Delivered && it[1].Status == core.Delivered })
+			if round == 5 {
+				for _, x := range p.log[first:] {
+					if x.f.Type == core.TData && x.f.Payload[8] == 0 {
+						all++
+						if x.size >= 5464 {
+							fast++
+						}
+					}
+				}
+			}
+			p.run(20 * time.Second)
+		}
+		for _, n := range p.node {
+			for _, l := range n.Snapshot().Log {
+				if strings.Contains(l.Text, "losing pieces") {
+					downs++
+				}
+			}
+		}
+	}
+	t.Logf("20 pairs, 6 rounds: %d steps down in the logs; in the last round %d of %d first pieces at step 10 or above", downs, fast, all)
+	if fast*10 < all*9 {
+		t.Errorf("the speed fell: %d of %d", fast, all)
+	}
+}

@@ -101,6 +101,7 @@ type Link struct {
 	loss       map[int]float64       // each speed step's running share of full-size pieces lost
 	cleanRun   int                   // long messages in a row with no piece lost, at cleanStep
 	cleanStep  int
+	before     *speeds // what was known of the steps before the last losses
 	grace      int     // pieces cut for a step just left that may still go at it
 	basis      float64 // the far station's report that the table's step was last read from
 	based      bool
@@ -818,6 +819,9 @@ func (n *Node) receive(p *port, rx Rx) {
 		}
 	}
 	p.used(p.air(len(rx.Data), rx.Wide))
+	if f.Prev == f.Src && f.Next == n.Cfg.Call && (f.Type == TData || f.Type == TProbe) {
+		n.metTheirs(p, f.Src)
+	}
 	p.sawMail(f)
 	if nb := n.nb[f.Prev]; nb != nil {
 		if lk := nb.Links[p.i]; lk != nil {
