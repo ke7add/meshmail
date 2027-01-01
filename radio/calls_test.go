@@ -500,3 +500,46 @@ func TestFastestStep(t *testing.T) {
 		}
 	}
 }
+
+// TestNoLateList: a station that has the whole message does not ask for
+// pieces of it. On the air on 31 December 2026 its list of missing pieces had
+// waited for the channel while they came, and went out after the receipt.
+func TestNoLateList(t *testing.T) {
+	late, lists := 0, 0
+	for seed := int64(1); seed <= 120; seed++ {
+		from := int(seed % 2)
+		p := newPair(t, seed, 31)
+		p.on(0)
+		p.on(1)
+		p.until(5*time.Minute, func() bool { return p.knows(0) && p.knows(1) })
+		p.run(4 * time.Minute)
+		big := 0
+		p.lose = func(by int, f *core.Frame, size int) bool {
+			if f.Type != core.TData || size < 6000 {
+				return false
+			}
+			big++
+			return big <= 1+int(seed)%4
+		}
+		first := len(p.log)
+		p.mail(from, 7500)
+		p.run(time.Minute)
+		done := false
+		for _, x := range p.log[first:] {
+			if x.f.Type == core.TStatus && x.from != from {
+				list := x.f.Payload[8] == 0
+				done = done || !list && !x.lost
+				if list {
+					lists++
+				}
+				if list && done {
+					late++
+				}
+			}
+		}
+	}
+	t.Logf("%d lists of missing pieces, %d of them after the receipt", lists, late)
+	if late > 0 || lists == 0 {
+		t.Errorf("%d of %d lists came after the receipt", late, lists)
+	}
+}

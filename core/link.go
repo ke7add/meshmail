@@ -383,6 +383,20 @@ func (p *port) attempt() {
 	if t == nil {
 		return
 	}
+	if t.prio != prioAck && isList(t.f) && t.f.Src == p.n.Cfg.Call {
+		// The rest of the message may have come while its list of missing
+		// pieces waited for the channel: nothing is left to ask for.
+		k := rxKey{from: t.f.Dst}
+		copy(k.id[:], t.f.Payload)
+		if p.n.rxs[k] == nil {
+			p.q = p.q[1:]
+			if t.done != nil {
+				t.done(true)
+			}
+			p.kick()
+			return
+		}
+	}
 	if t.f.Type == THello && t.f.Next != Everyone && p.n.mailMoving(p) {
 		// The same for a call to one station (a signed introduction, an
 		// answer to a call): on the air, 31 Dec 2026, three of them went out
