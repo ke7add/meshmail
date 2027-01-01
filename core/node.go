@@ -425,9 +425,10 @@ func (n *Node) hello(ask bool) {
 		if p.mute() {
 			continue
 		}
-		if p.longRange() && ask {
+		if p.longRange() && ask && !signed {
 			// Asking over and over is for a quick local channel. A call here
-			// takes four seconds, and may be heard a thousand miles away.
+			// takes four seconds, and may be heard a thousand miles away. A
+			// signed one says something new, often to a station just met.
 			if p.asks > 0 && n.lastHello.Sub(p.askedAt) < 15*time.Second<<min(p.asks-1, 4) {
 				continue
 			}
