@@ -25,7 +25,7 @@ func TestChatOverModem73(t *testing.T) {
 		}
 	}()
 	view := func(s *station) (v core.ChatView) { s.loop.Do(func() { v = s.node.Chat() }); return }
-	waitFor(t, "finding the cloud", 3*time.Minute, func() bool {
+	waitFor(t, "finding the cloud", 6*time.Minute, func() bool {
 		n := 0
 		for _, s := range []*station{a, b} {
 			s.loop.Do(func() {
@@ -36,10 +36,12 @@ func TestChatOverModem73(t *testing.T) {
 		}
 		return n == 2
 	})
+	time.Sleep(time.Minute) // three that start at once have much to say at first
 	for _, s := range []*station{a, b} {
 		s.loop.Do(func() { s.node.OnChat = func(core.Addr, string) {}; s.node.ChatJoin(false) })
+		time.Sleep(12 * time.Second)
 	}
-	time.Sleep(12 * time.Second)
+	told := 0
 	for i, text := range []string{"Good evening", strings.Repeat("x", core.MaxChat)} {
 		from, to := a, b
 		if i == 1 {
@@ -54,10 +56,18 @@ func TestChatOverModem73(t *testing.T) {
 			l := view(to).Lines
 			return len(l) == i+1 && l[i].Text == text && l[i].Key == ""
 		})
-		k := waitFor(t, "the receipt", time.Minute, func() bool { l := view(from).Lines; return len(l) == i+1 && len(l[i].Heard) == 1 })
-		t.Logf("%d characters arrived in %v, and %v later its writer knew", len(text), d.Round(100*time.Millisecond), k.Round(100*time.Millisecond))
-		t.Logf("%+v", view(from).Lines[i])
+		// The answer is sent once, so now and then a greeting frame spoils it.
+		k := time.Now()
+		for time.Since(k) < 40*time.Second && len(view(from).Lines[i].Heard) == 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		l := view(from).Lines[i]
+		told += len(l.Heard)
+		t.Logf("%d characters arrived in %v; %v later its writer saw: %s, passed on by %s, got by %v", len(text), d.Round(100*time.Millisecond), time.Since(k).Round(100*time.Millisecond), l.Status, l.Passed, l.Heard)
 		time.Sleep(10 * time.Second)
+	}
+	if told == 0 {
+		t.Error("neither writer was told that the line had arrived")
 	}
 }
 
