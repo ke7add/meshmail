@@ -176,6 +176,13 @@ func New(t testing.TB, noise float64) *Wire {
 // Addr is what a modem is given in place of a sound card.
 func (w *Wire) Addr() string { return "tcp:" + w.ln.Addr().String() }
 
+// SetNoise changes how loud the hiss is from now on.
+func (w *Wire) SetNoise(n float64) {
+	w.mu.Lock()
+	w.noise = n
+	w.mu.Unlock()
+}
+
 // SetCut stops everything getting through, as when a radio is off.
 func (w *Wire) SetCut(on bool) {
 	w.mu.Lock()

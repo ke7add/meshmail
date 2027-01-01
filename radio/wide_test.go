@@ -41,8 +41,11 @@ func TestWideSteps(t *testing.T) {
 		{"only the middle wide step", []float64{0, 5, 99}, 2, 150},
 		{"only the sturdiest wide step", []float64{0, 99, 99}, 1, 150},
 		// A signal on which the fastest wide step fails, and a table that
-		// wrongly allows it: the link must find its own way down.
-		{"a step that fails is left", []float64{0, 0, 0}, -1, wideTestNoise()},
+		// wrongly allows it: the link must find its own way down. The noise
+		// goes up to that once the first message has brought a good report:
+		// with it from the start the report was 15.8 dB and wide frames are
+		// tried from 16, so it was luck whether any were.
+		{"a step that fails is left", []float64{0, 0, 0}, -1, 2500},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			wideNeeds = c.needs
@@ -96,6 +99,9 @@ func TestWideSteps(t *testing.T) {
 			body := strings.Repeat("The quick brown fox jumps over the lazy dog. 0123456789\n", 135)
 			var steps [][]int
 			for i := 0; i < 3; i++ {
+				if c.want < 0 && i == 1 {
+					w.SetNoise(wideTestNoise())
+				}
 				mu.Lock()
 				from := len(all)
 				mu.Unlock()
@@ -182,7 +188,7 @@ func TestWideSteps(t *testing.T) {
 }
 
 func wideTestNoise() float64 {
-	n := 2800.0
+	n := 2950.0
 	fmt.Sscanf(os.Getenv("WIDE_NOISE"), "%f", &n)
 	return n
 }
