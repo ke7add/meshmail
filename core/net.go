@@ -42,6 +42,8 @@ const (
 	netRush  = 45 * time.Second        // after lines met, turns are given for this long
 	netIdle  = 9 * time.Second         // when nobody has said anything for this long, there is time for receipts
 	netFirst = 6 * time.Second         // what the leader is given to answer a line before receipts of the old kind
+	netAsk   = 12 * time.Second        // and for this long, for the leader to ask for them where not all hear each other
+	netMany  = 5                       // with more others than this nobody gives receipts in a pause
 	netTell  = 2100 * time.Millisecond // and they come this far apart
 	netEased = 3 * time.Minute         // one who led within this long still does
 	netOpen  = 2500 * time.Millisecond // after the last slot the leader goes first; anyone else after this
@@ -96,6 +98,8 @@ type chatNet struct {
 	host    Addr
 	hostAt  time.Time
 	talkAt  time.Time          // when a line or a pack was last heard
+	ask     bool               // the next round asks for receipts
+	lacks   bool               // the leader has still to hear that something did not come
 	telling bool               // a receipt for the pause is waiting to go out
 	num     byte               // of the last pack
 	mine    byte               // and of the last we gave out ourselves
@@ -244,8 +248,6 @@ func (n *Node) netLeads() (bool, time.Duration) {
 }
 
 // netSplit says whether someone in the chat is known not to hear everyone.
-// They start at the same moment as another more often, and a line that is lost
-// takes longer to come again, so there the turns stay.
 func (n *Node) netSplit() bool {
 	for _, a := range n.chatOthers() {
 		if v, ok := n.ct.net.able[a]; ok && v&128 == 0 || !n.netHears(a) {
@@ -534,6 +536,13 @@ func (n *Node) netFollows() bool {
 	return k.host != None && k.host != n.Cfg.Call && n.L.Now().Before(k.until.Add(20*time.Second))
 }
 
+// netLed says whether another station leads, or did lately. Where nobody hears
+// everyone, as with two clouds and their stations, nobody does.
+func (n *Node) netLed() bool {
+	k := &n.ct.net
+	return k.host != None && k.host != n.Cfg.Call && n.L.Now().Sub(k.hostAt) < netEased
+}
+
 // netRead says whether our cloud is known to read packs. If not it would
 // pass none of ours on.
 func (n *Node) netRead() bool {
@@ -695,7 +704,7 @@ func (n *Node) netSentOpen(p *port, hops byte, lines []*ChatLine) {
 	if len(lines) == 0 {
 		return // nobody is going to answer what was only passed on
 	}
-	c, k, now := &n.ct, &n.ct.net, n.L.Now()
+	c, now := &n.ct, n.L.Now()
 	air := p.air(packRoom, false)
 	p.chatRoom(hops)
 	w := time.Duration(1+len(n.chatOthers())) * chatTurn
@@ -703,7 +712,7 @@ func (n *Node) netSentOpen(p *port, hops byte, lines []*ChatLine) {
 		w += chatPassIn + air
 	}
 	d := chatQuiet + air
-	if k.host != None && k.host != n.Cfg.Call && now.Sub(k.hostAt) < netEased && n.netCalm() && !n.netSplit() && !n.netMail(p) {
+	if n.netLed() && n.netCalm() && !n.netSplit() && !n.netMail(p) {
 		d, w = netWord, netWord // the leader says at once that it has it
 	}
 	c.clearAt = now.Add(w)
@@ -779,7 +788,10 @@ func (n *Node) netStep() {
 	n.netMissing()
 	over := len(k.pend) == 0
 	calm := n.netCalm()
-	if over && (!k.leading || n.netAll() || !k.round1()) {
+	ask := k.ask
+	if k.ask = false; ask && over && k.round1() {
+		over, calm = false, false
+	} else if over && (!k.leading || n.netAll() || !k.round1()) {
 		k.leading = false
 		return
 	}
@@ -793,14 +805,14 @@ func (n *Node) netStep() {
 	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioAck, again: func() {
 		n.netStepIn(500 * time.Millisecond)
 	}, hold: func() bool { return n.L.Now().Sub(start) > 8*time.Second }, make: func() *Frame {
-		if n.netAll() || n.netCalm() && !n.netSplit() { // one who lacks it after all says so at once
+		if n.netAll() {
 			for _, r := range k.pend {
 				r.brief = r.l == nil && r.sent == 0
 			}
 		}
 		k.mine++ // never a number of ours again, whoever has led meanwhile
 		k.num = k.mine
-		if calm = calm && n.netCalm() && !n.netSplit(); calm {
+		if calm = calm && n.netCalm(); calm {
 			over = true
 		} else {
 			slots = n.netSlots()
@@ -829,6 +841,17 @@ func (n *Node) netStep() {
 		now := n.L.Now()
 		if over {
 			k.leading, k.slots, k.until = false, nil, now
+			if calm && n.netSplit() && len(n.chatOthers()) <= chatFew {
+				// Receipts that nobody asks for would meet, as those who send
+				// them do not all hear each other. So a pause brings turns.
+				n.after(netAsk, func() {
+					silent := slices.ContainsFunc(n.chatOthers(), func(a Addr) bool { return !n.netFresh(k.acked[a][k.num]) })
+					if silent && k.host == n.Cfg.Call && !k.leading && !k.talkAt.After(now) && !k.hostAt.After(now) {
+						k.ask = true
+						n.netStepIn(0)
+					}
+				})
+			}
 			return
 		}
 		k.slots = slots
@@ -1120,6 +1143,9 @@ func (n *Node) netTellIn(d time.Duration) {
 	k.tellTm.Stop()
 	k.telling = false
 	pause := d >= netIdle
+	if o := len(n.chatOthers()); pause && !k.lacks && (o > chatFew && (o > netMany || !n.netAll()) || o > 1 && n.netSplit()) {
+		return // along with our own next line only
+	}
 	for _, a := range n.chatOthers() {
 		if a != k.host && a.String() < n.Cfg.Call.String() {
 			d += netTell
@@ -1153,7 +1179,7 @@ func (n *Node) netTellIn(d time.Duration) {
 func (n *Node) netGot() *Frame {
 	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1)}
 	n.sealWith(f, false)
-	n.ct.net.owe, n.ct.net.telling = false, false
+	n.ct.net.owe, n.ct.net.telling, n.ct.net.lacks = false, false, false
 	return f
 }
 
@@ -1231,7 +1257,7 @@ func (n *Node) onPack(p *port, f *Frame) {
 		recs = append(recs, rec{g, g.ID})
 		names[g.ID] = true
 		if g.Src != n.Cfg.Call {
-			others = true
+			others = others || len(g.Payload) == 0 || g.Payload[0] == chatLine
 			if _, ok := k.got[g.ID]; !ok && len(g.Payload) == 0 {
 				whole = false
 			}
@@ -1332,10 +1358,9 @@ func (n *Node) onPack(p *port, f *Frame) {
 		if flags&packOver != 0 {
 			k.until = now.Add(-netOpen) // anyone may speak
 			if whole && (len(k.have) == 1 || n.netFresh(k.have[num-1])) {
-				if len(n.chatOthers()) <= chatFew {
-					n.netTellIn(netIdle)
-				}
+				n.netTellIn(netIdle)
 			} else {
+				k.lacks = true
 				n.netTellIn(n.jitter(100, 1200))
 			}
 		}

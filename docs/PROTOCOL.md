@@ -119,13 +119,14 @@ rounds in which nobody at all answered it stops, and begins again 1 to 9 s later
 
 **One at a time.** Turns make people wait, so they are given only when lines meet:
 for 45 s after one had to be sent again, while someone has more to say, or when
-more than one line waits. They are also given when somebody in the chat does not
-hear everyone. Otherwise the leader sends a pack with flag 2, within a second
+more than one line waits. Otherwise the leader sends a pack with flag 2, within a second
 of each line, which says that it has it. Anyone may speak after that. A station
 that misses a line named there, or the pack before, says so within about a
 second and the leader sends the line in full. With up to three others in the
-chat the rest give their receipts once nobody has said anything for 9 s, in
-order of callsign, 2.1 s apart.
+chat, or five when everyone hears everyone, the rest give their receipts once
+nobody has said anything for 9 s, in order of callsign, 2.1 s apart. Where not
+all hear each other they wait, and with up to three others the leader gives one
+round of turns for them after 12 s. A pack with no line in it needs no receipt.
 
 **Receipts to the leader.** They take the form of the others, a station and four
 bytes. With the leader's call, `0xFF`, the number of its last pack, and two bytes

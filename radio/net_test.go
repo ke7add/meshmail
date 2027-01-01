@@ -60,6 +60,12 @@ func TestNet(t *testing.T) {
 		talk{calls: []string{c, a, b}, writer: "all", pace: "live", mail: 7500},
 		talk{calls: []string{c, a, b}, writer: "all", pace: "free", mail: 7500},
 	)
+	for _, pace := range []string{"free", "live", "spaced"} {
+		// Two clouds with two stations each, which hear nobody else. A line
+		// goes two hops as a rule, so many miss it, before and after.
+		all = append(all, talk{calls: []string{c, a, b, c2, d, e}, writer: "all", pace: pace,
+			deaf: pairs([2]int{0, 4}, [2]int{0, 5}, [2]int{1, 3}, [2]int{2, 3}, [2]int{1, 4}, [2]int{1, 5}, [2]int{2, 4}, [2]int{2, 5})})
+	}
 	modes := []string{"-", "net"}
 	if m := os.Getenv("NET_MODES"); m != "" {
 		modes = strings.Split(m, ",")
