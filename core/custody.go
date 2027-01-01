@@ -249,6 +249,7 @@ type xfer struct {
 	cut      int           // the frame size it was cut for, when big
 	ran      bool          // the piece before this one went unacknowledged, in a run
 	stumbled int           // lost pieces on the links to the target when it was cut
+	moved    time.Time     // when a piece of it was last queued
 	began    time.Time     // when it was last cut and started
 	runAir   time.Duration // time on the air of the run of pieces now going
 	yield    bool          // the run was ended to let others in
@@ -420,12 +421,38 @@ func (x *xfer) begin() {
 	x.next()
 }
 
+// afterAnother says whether another long message to the same station has to
+// finish first. With their runs in turn, the far station grew tired of waiting
+// for the one that stood still, and its reminders ran into others' frames.
+func (x *xfer) afterAnother() bool {
+	if !x.moved.IsZero() || len(x.frags) < longPieces {
+		return false
+	}
+	for _, y := range x.n.xfers {
+		if y != x && y.target == x.target && !y.over && !y.moved.IsZero() && len(y.frags) >= longPieces && x.n.L.Now().Sub(y.moved) < time.Minute {
+			return true
+		}
+	}
+	return false
+}
+
 func (x *xfer) next() {
 	if x.over {
 		return
 	}
 	if len(x.todo) == 0 {
 		x.wait()
+		return
+	}
+	if d := x.n.roomTill.Sub(x.n.L.Now()); d > 0 && !x.ran {
+		// Another message of ours has just left others a moment to send.
+		x.timer.Stop()
+		x.timer = x.n.after(d+x.n.jitter(0, 200), x.next)
+		return
+	}
+	if !x.ran && x.afterAnother() {
+		x.timer.Stop()
+		x.timer = x.n.after(x.n.jitter(500, 1000), x.next)
 		return
 	}
 	if x.board != nil && !x.ran && x.n.mailUnderWay() {
@@ -444,6 +471,7 @@ func (x *xfer) next() {
 	}
 	i := x.todo[0]
 	x.hi = max(x.hi, i+1)
+	x.moved = x.n.L.Now()
 	target := x.target
 	b := append([]byte(nil), x.it.Mail.ID[:]...)
 	b = append(b, byte(i), byte(len(x.frags)))
@@ -510,7 +538,9 @@ func (x *xfer) next() {
 					x.timer.Stop()
 					// Longer than the latest moment a waiting station starts
 					// (see receive), plus the time it takes to hear that it has.
-					x.timer = x.n.after(x.n.jitter(2300, 2700), func() {
+					wait := x.n.jitter(2800, 3000)
+					x.n.leaveRoom(target, wait)
+					x.timer = x.n.after(wait, func() {
 						if !x.over && x.target == target {
 							x.next()
 						}
@@ -848,7 +878,9 @@ func (n *Node) onStatus(f *Frame) {
 			// answer no one else.
 			x.gave = n.L.Now()
 			target := x.target
-			x.timer = n.after(n.jitter(4200, 4600), func() {
+			wait := n.jitter(4900, 5100)
+			n.leaveRoom(x.target, wait)
+			x.timer = n.after(wait, func() {
 				if !x.over && x.target == target {
 					x.next()
 				}
@@ -861,6 +893,9 @@ func (n *Node) onStatus(f *Frame) {
 		x.next()
 		n.resent = !x.over
 	case stAccepted:
+		if len(x.frags) >= longPieces && n.othersNear(x.target) {
+			n.leaveRoom(x.target, n.jitter(4900, 5100)) // before the next message too
+		}
 		if nb := n.nb[x.target]; nb != nil {
 			for pi, lk := range nb.Links {
 				if lk == nil {
@@ -1210,6 +1245,10 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 			n.delivered(it, n.checkKey(m.From, m.Key))
 		} else if m.Kind == KindBounce && m.From == it.HeldAt {
 			it.Status = Expired
+			if it.fromOutside() {
+				n.stopOutside(it, m.From.String()+" kept it for a day without reaching "+it.Mail.To.String())
+				return
+			}
 			if it.Mail.Kind == KindBulletin {
 				n.step(it, "Not put up: "+m.From.String()+" held it, but "+it.Mail.To.String()+" did not answer for 14 days or did not take it")
 			} else {
@@ -1255,6 +1294,9 @@ func (n *Node) expireMail() {
 	now := n.L.Stamp()
 	for id, it := range n.Store.Items {
 		old := now.Sub(it.Since) > mailLife
+		if it.Box == Held && it.fromOutside() {
+			old = now.Sub(it.Since) > outLife // older than that it is of no use to anyone
+		}
 		switch {
 		case !old:
 		case it.Box == Trash:
@@ -1264,7 +1306,7 @@ func (n *Node) expireMail() {
 				x.end()
 			}
 			n.Store.Remove(id)
-			n.logf("Mail for %s expired after 14 days", it.Mail.To)
+			n.logf("Mail for %s was not delivered in time", it.Mail.To)
 			if it.Mail.Kind == KindMail || it.Mail.Kind == KindBulletin {
 				n.post(&Mail{Kind: KindBounce, To: it.Mail.From, Ref: id})
 			}

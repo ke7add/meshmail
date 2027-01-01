@@ -214,6 +214,7 @@ type Node struct {
 	foldPort   *port
 	folded     bool
 	listOnly   bool      // a list of missing pieces is being handled that the re-sent piece may acknowledge
+	roomTill   time.Time // until then no message of ours goes on: others have a moment to send
 	listComes  bool      // the piece just acknowledged was answered with such a list, which is handled next
 	resent     bool      // and the piece has been queued
 	introSoft  bool      // the same, for a station already known that asked again
@@ -1013,7 +1014,12 @@ func (n *Node) receive(p *port, rx Rx) {
 			p.gap = now.Add(gapOpen)
 			if t := p.next(); t != nil && p.tryTm != nil && t.prio != prioAck && p.waiting == nil {
 				p.tryTm.Stop()
-				p.tryTm = n.after(n.jitter(100, 1500), p.attempt)
+				most := 1500
+				if t.f.Type == TChat {
+					most = 100 + n.chatSpread()
+					p.nav = now // that was for the answer just heard
+				}
+				p.tryTm = n.after(n.jitter(100, most), p.attempt)
 			}
 		case f.Prev == p.navFrom && f.Next == p.navTo:
 			// The sender has acknowledged a list of missing pieces instead of
@@ -1156,6 +1162,11 @@ func (n *Node) forward(p *port, f *Frame) {
 		n.unreach(f, n.whyNot(f.Dst))
 		return
 	}
+	if f.Type == TData && out.longRange() && outsidePiece(f.Payload) {
+		p.ack(f)
+		n.unreach(f, whyNoRoute) // so that a mailbox keeps it until there is another way
+		return
+	}
 	if f.Type == TBoard && n.privateMoving() {
 		p.ack(f)
 		n.Relayed++
@@ -1179,7 +1190,7 @@ func (n *Node) forward(p *port, f *Frame) {
 // reroute tries once more after a link failed, if there is another way.
 func (n *Node) reroute(orig, g *Frame, failed Addr, was *port) {
 	nh, out, ok := n.nextHop(g.Dst, orig.Prev)
-	if !ok || nh == failed && out == was {
+	if !ok || nh == failed && out == was || g.Type == TData && out.longRange() && outsidePiece(g.Payload) {
 		n.unreach(orig, n.whyNot(g.Dst))
 		return
 	}

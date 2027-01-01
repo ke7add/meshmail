@@ -193,6 +193,10 @@ func (p *port) ride(t *txItem, other func()) {
 	p.n.after(time.Second, look)
 }
 
+// chatSpread is how far apart, in milliseconds, those who have a line waiting
+// for a gap start: the more are in the chat, the more may have.
+func (n *Node) chatSpread() int { return min(1400, 300*max(1, len(n.chatOthers())-1)) }
+
 // chatting says whether a line of chat has gone out or come in lately.
 func (n *Node) chatting() bool {
 	return !n.ct.lineAt.IsZero() && n.L.Now().Sub(n.ct.lineAt) < chatLively
@@ -272,6 +276,18 @@ func (n *Node) roomWanted(x *xfer, target Addr) bool {
 	}
 	x.gave = now
 	return true
+}
+
+// leaveRoom keeps every message of ours quiet for a moment, so that others can
+// send. One message alone once did, and the next one waiting to go to the same
+// station ran into whoever took the moment.
+func (n *Node) leaveRoom(target Addr, d time.Duration) {
+	n.roomTill = n.L.Now().Add(d)
+	for _, x := range n.xfers {
+		if x.target == target {
+			x.gave = n.L.Now()
+		}
+	}
 }
 
 // turnMost is how long runs that are each answered with a list may follow one

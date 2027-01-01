@@ -226,7 +226,7 @@ func (a *App) startGate() {
 	server, err := aprs.CheckServer(s.Server)
 	login := s.login(a.set.Call)
 	if !s.Gate || a.set.Mode != "radio" || pass == "" || err != nil || aprs.CheckCall(login) != nil {
-		e.loop.Do(func() { e.node.SetOutside(core.OutsideConfig{}) })
+		e.loop.Do(func() { e.node.SetOutside(core.OutsideConfig{Quiet: a.set.Mode != "radio"}) })
 		return
 	}
 	c := aprs.Config{Server: server, Login: login, Pass: pass, Version: version}
