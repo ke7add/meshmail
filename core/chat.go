@@ -794,7 +794,7 @@ func (n *Node) chatTaken(a Addr, num uint32) {
 func (n *Node) chatPassOn(f *Frame) bool {
 	c, now := &n.ct, n.L.Now()
 	hops := min(f.Hops, MaxChatHops)
-	if !n.isRepeater() || hops <= 1 {
+	if !n.isRepeater() || hops <= 1 || len(n.chatPorts(true)) == 0 {
 		return false
 	}
 	late := slices.DeleteFunc(c.passed[f.Src], func(t time.Time) bool { return now.Sub(t) > time.Minute })

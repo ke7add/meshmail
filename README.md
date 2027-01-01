@@ -206,8 +206,10 @@ From 0.3.27:
 - A guided first setup, one step at a time.
 - Mail and chat each have their own sound and their own count in the browser
   tab.
-- A chat line from a cloud to a station that uses it goes out once. In 0.3.26
-  it mostly went two or three times.
+- Chat repeats itself far less, most of all when a cloud's owner writes and when
+  people answer each other quickly. Update the cloud and its stations together:
+  a 0.3.26 station sends its lines twice more often through a 0.3.27 cloud.
+- N0CALL works on the practice channel only.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
