@@ -21,6 +21,16 @@ type garminLink interface {
 	Close()
 }
 
+// Trace, if set before Start, is told each step of talking to a Garmin
+// receiver. Places are not in it. It is for finding faults.
+var Trace func(string)
+
+func trace(f string, a ...any) {
+	if Trace != nil {
+		Trace(fmt.Sprintf(f, a...))
+	}
+}
+
 var errQuiet = errors.New("nothing came")
 
 const (
@@ -62,6 +72,9 @@ func (r *Receiver) garmin(l garminLink, session bool) error {
 	sats, seen := 0, 0
 	for !r.stopped() {
 		layer, id, data, err := l.Next()
+		if err == nil {
+			trace("Packet: layer %d, number %d, %d bytes", layer, id, len(data))
+		}
 		switch {
 		case err == errQuiet:
 			if time.Since(heard) > silent {

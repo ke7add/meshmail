@@ -2,6 +2,7 @@ package gps
 
 import (
 	"math"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -98,10 +99,10 @@ func TestGarminSearch(t *testing.T) {
 			t.Error("found a receiver where there is none")
 		}
 	}
-	if _, err := openGarmin(`\\?\usb#nothing`, r.quit); err != errGarminDriver {
+	if _, err := openGarmin(`\\?\usb#nothing`, r.quit); err == nil || !strings.Contains(err.Error(), "Windows error") {
 		t.Error(err)
 	}
-	if _, err := openWinUSB(`\\?\usb#nothing`); err != errGarminDriver {
+	if _, err := openWinUSB(`\\?\usb#nothing`); err == nil {
 		t.Error(err)
 	}
 }

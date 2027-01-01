@@ -1,9 +1,11 @@
 package gps
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -175,11 +177,21 @@ func openDevice(path string, flags uint32) (syscall.Handle, error) {
 		return 0, err
 	}
 	h, err := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil, syscall.OPEN_EXISTING, flags, 0)
+	trace("Open: %v", told(err))
+	if err != nil {
+		const shared = syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE
+		if h2, err2 := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE, shared, nil, syscall.OPEN_EXISTING, flags, 0); err2 == nil {
+			trace("Open, shared: worked")
+			h, err = h2, nil
+		} else {
+			trace("Open, shared: %v", told(err2))
+		}
+	}
 	const sharing = syscall.Errno(32)
 	if err == syscall.ERROR_ACCESS_DENIED || err == sharing {
 		return 0, errGarminBusy
 	} else if err != nil {
-		return 0, errGarminDriver
+		return 0, fmt.Errorf("The Garmin GPS is plugged in and has a driver, but Windows would not open it (%v). Unplug it, wait a few seconds and plug it in again. If that does not help, restart the computer.", told(err))
 	}
 	return h, nil
 }
@@ -207,13 +219,7 @@ func openGarmin(path string, quit chan struct{}) (pipes, error) {
 		return nil, err
 	}
 	p := &garminPipes{h: h, over: make(chan struct{})}
-	var b [garminChunk]byte
-	var n uint32
-	if err := syscall.DeviceIoControl(h, ioctlPacketSize, nil, 0, &b[0], uint32(len(b)), &n, nil); err != nil || n < 4 {
-		syscall.CloseHandle(h)
-		return nil, errGarminDriver
-	}
-	p.most = *(*uint32)(unsafe.Pointer(&b[0]))
+	p.most = packetSize(h)
 	go func() { // a read waits for as long as nothing comes; this ends it at Stop
 		select {
 		case <-p.over:
@@ -230,6 +236,39 @@ func openGarmin(path string, quit chan struct{}) (pipes, error) {
 		}
 	}()
 	return p, nil
+}
+
+// packetSize asks how many bytes go to a packet. Programs ask this in different
+// ways, and a driver may take only one of them. If none works it is taken for
+// 64, which full-speed USB has: it matters only for messages of just that size.
+func packetSize(h syscall.Handle) uint32 {
+	for _, size := range []uint32{4, garminChunk} {
+		for _, in := range []uint32{0, 4} {
+			b := make([]byte, garminChunk)
+			var n uint32
+			from := &b[0]
+			if in == 0 {
+				from = nil
+			}
+			err := syscall.DeviceIoControl(h, ioctlPacketSize, from, in, &b[0], size, &n, nil)
+			v := binary.LittleEndian.Uint32(b)
+			trace("Packet size, asked with %d and %d bytes: %v, %d bytes back, %d", in, size, told(err), n, v)
+			if err == nil && v >= 8 && v <= 1024 {
+				return v
+			}
+		}
+	}
+	return garminChunk
+}
+
+// told puts a Windows error with its number, which the words alone may hide.
+func told(err error) string {
+	if e, ok := err.(syscall.Errno); ok {
+		return fmt.Sprintf("Windows error %d: %s", uint32(e), strings.TrimSpace(e.Error()))
+	} else if err != nil {
+		return err.Error()
+	}
+	return "worked"
 }
 
 func quiet(err error) error {
@@ -249,13 +288,16 @@ func (p *garminPipes) Most() int { return int(p.most) }
 func (p *garminPipes) Write(b []byte) error {
 	var n uint32
 	defer p.limit().Stop()
-	return quiet(syscall.WriteFile(p.h, b, &n, nil))
+	err := syscall.WriteFile(p.h, b, &n, nil)
+	trace("Write %d bytes: %s, %d written", len(b), told(err), n)
+	return quiet(err)
 }
 
 func (p *garminPipes) Interrupt(b []byte) (int, error) {
 	var n uint32
 	defer p.limit().Stop()
 	err := syscall.DeviceIoControl(p.h, ioctlInterrupt, nil, 0, &b[0], garminChunk, &n, nil)
+	trace("Interrupt read: %s, %d bytes", told(err), n)
 	return int(n), quiet(err)
 }
 
@@ -263,6 +305,7 @@ func (p *garminPipes) Bulk(b []byte) (int, error) {
 	var n uint32
 	defer p.limit().Stop()
 	err := syscall.ReadFile(p.h, b, &n, nil)
+	trace("Bulk read: %s, %d bytes", told(err), n)
 	return int(n), quiet(err)
 }
 
