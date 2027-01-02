@@ -66,7 +66,11 @@ func (n *Node) cutFor(p *port, to Addr, short bool) int {
 // noteRides learns from an acknowledgement whether its sender takes chat ahead
 // of an answer and reads squeezed mail, and waits longer for our own answer when chat comes first.
 func (p *port) noteRides(f *Frame) {
+	if f.brief {
+		p.n.readsBrief(f.Prev, true)
+	}
 	if f.Type == TAck {
+		p.n.readsBrief(f.Prev, len(f.Payload) >= 7 && f.Payload[6]&ackBrief != 0)
 		if nb := p.n.nb[f.Prev]; nb != nil {
 			nb.rides = len(f.Payload) >= 7 && f.Payload[6]&ackRides != 0
 			p.n.noteSqueeze(f.Prev, len(f.Payload) >= 7 && f.Payload[6]&ackSqueeze != 0)

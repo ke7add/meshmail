@@ -734,7 +734,7 @@ func (p *port) sayAgain(f *Frame) bool {
 func (p *port) transmit(t *txItem) {
 	n := p.n
 	t.f.Prev = n.Cfg.Call
-	data := t.f.Encode()
+	data := p.encode(t.f)
 	unicast := t.f.Next != Everyone && t.f.Type != TAck
 	t.wide = false
 	if _, rated := p.m.(Rated); rated {

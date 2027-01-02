@@ -386,11 +386,12 @@ if the first radio only listened or was on HF.
 ### HF
 
 Set "What the radio is for" to HF. SkyHop73 then uses modem73's "robust" modes
-in place of the FM ones: RDM-600, and RDM-1200 to a station that reports 12 dB
-or more. They carry about 600 and 1,150 bits a second, are at most 2.6 kHz
-wide, and stand the fading of HF. Short messages take about 15 seconds with
-their receipt. **This has been tried only in software so far, not yet on the
-air.**
+in place of the FM ones: RDM-600, and RDM-1200 for mail to a station that
+reports 5 dB or more. They carry about 600 and 1,150 bits a second, are at
+most 2.6 kHz wide, and stand the fading of HF. Short messages take about 15
+seconds with their receipt, and a line of chat about 4 when everyone listening
+has 0.3.30 or later. **This has been tried only in software so far, not yet on
+the air.**
 
 You tune the radio, on upper sideband in its data mode (DATA-USB, USB-D), with
 the widest filter. All stations must be on the same dial frequency. A first

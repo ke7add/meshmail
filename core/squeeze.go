@@ -97,9 +97,9 @@ func openMail(blob []byte) ([]Addr, *Mail, error) {
 // ackFlags is the last byte of an acknowledgement.
 func (n *Node) ackFlags() byte {
 	if n.Cfg.Plain {
-		return ackRides
+		return ackRides | n.saysBrief(ackBrief)
 	}
-	return ackRides | ackSqueeze
+	return ackRides | ackSqueeze | n.saysBrief(ackBrief)
 }
 
 // noteSqueeze remembers whether a station reads squeezed mail. It is kept

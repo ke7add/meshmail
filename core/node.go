@@ -249,6 +249,8 @@ type Node struct {
 	bd board // the bulletin board, see board.go
 	ct chat  // live chat, see chat.go
 
+	brief map[Addr]bool // stations that showed that they read the brief header, see brief.go
+
 	out outside // messages to and from APRS, see outside.go
 
 	Sent, Relayed int
@@ -268,7 +270,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{}, answered: map[Addr]time.Time{},
 		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
 		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{}, straight: map[Addr]time.Time{}, wanted: map[Addr]uint32{},
-		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}}
+		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}, brief: map[Addr]bool{}}
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
@@ -954,7 +956,7 @@ func (n *Node) housekeep() {
 
 func (n *Node) receive(p *port, rx Rx) {
 	f, err := Decode(rx.Data)
-	if err != nil || f.Prev == n.Cfg.Call {
+	if err != nil || f.Prev == n.Cfg.Call || f.brief && n.ct.net.off {
 		return
 	}
 	now := n.L.Now()
