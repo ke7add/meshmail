@@ -411,8 +411,8 @@ says how the map is made.
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, in Setup under "My position" and "iGate to APRS". The Stations
-screen shows everyone whose place is known. Both have worked with two stations on the air
+them on, in Setup under "My position" and "iGate to APRS". The map on
+the Dashboard shows everyone whose place is known. Both have worked with two stations on the air
 and the real APRS-IS.
 
 **Sharing your position** publishes where you are. Anyone listening can read
