@@ -170,6 +170,28 @@ func TestMixOnAir(t *testing.T) {
 	}
 }
 
+// TestOpenOnce: a message is unpacked once, though it is looked at twice, and
+// again when the key on file or a piece of it has changed.
+func TestOpenOnce(t *testing.T) {
+	a, b := signNode(t, "QK1AAA"), signNode(t, "QK2BBB")
+	m := mailTo(t, a, b.Cfg.Call, letter).Mail
+	blob := append([]byte{0}, mixedMail(m, sentBy{id: m.ID, from: m.From, to: m.To}, true)...)
+	if _, _, err := b.open(m.From, m.ID, blob); err != errNoKey {
+		t.Fatal(err)
+	}
+	b.Store.State.Contacts["QK1AAA"] = m.Key
+	_, one, err := b.open(m.From, m.ID, blob)
+	_, two, _ := b.open(m.From, m.ID, bytes.Clone(blob))
+	if err != nil || one != two {
+		t.Fatalf("%v, unpacked twice: %v", err, one != two)
+	}
+	bad := bytes.Clone(blob)
+	bad[len(bad)-3] ^= 1
+	if _, _, err := b.open(m.From, m.ID, bad); err == nil {
+		t.Fatal("damaged, and taken for the one before")
+	}
+}
+
 // TestMixFixed: the method and the words are part of what goes on the air, so
 // they may not change, and the public description must name these words.
 func TestMixFixed(t *testing.T) {

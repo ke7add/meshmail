@@ -1212,6 +1212,7 @@ func (n *Node) askMissing(k rxKey, m *rxMail) {
 
 func (n *Node) complete(from Addr, id MailID, blob []byte) {
 	trail, m, err := n.open(from, id, blob)
+	n.opened = openedMail{} // not needed again
 	if err != nil || m.ID != id {
 		n.logf("Refused mail from %s: %v", from, err)
 		n.sendStatus(from, id, stDamaged, nil)
