@@ -112,7 +112,9 @@ type chatOwed struct {
 type chatter struct {
 	acks   bool // reads in an acknowledgement which lines have come
 	at     time.Time
-	missed int // own lines in a row it did not say it got
+	came   time.Time // when it came in, or was first heard of
+	knows  bool      // it has said that it got a line of ours
+	missed int       // own lines in a row it did not say it got
 }
 
 type chat struct {
@@ -137,6 +139,8 @@ type chat struct {
 	passed  map[Addr][]time.Time // what was passed on for each station lately
 	noRelay int                  // own lines in a row that no cloud was heard passing on
 	net     chatNet
+	speed   chatSpeed
+	since   time.Time // when this station joined
 }
 
 // CleanChat makes one line of what was typed or received: no line breaks, no
@@ -198,7 +202,7 @@ func (n *Node) ChatJoin(quiet bool) {
 	if c.in {
 		return
 	}
-	c.in = true
+	c.in, c.since = true, n.L.Now()
 	if !quiet {
 		n.chatSayHere(n.jitter(100, 4000), true)
 	}
@@ -625,7 +629,10 @@ func (n *Node) chatSayHere(d time.Duration, ask bool) {
 		}
 		if c.in {
 			c.hereAt = n.L.Now()
-			n.chatNotice(chatHere, []byte{flags | hereAcks}, c.cfg.Hops, n.L.Now().Add(2*time.Minute), nil)
+			if ask {
+				c.speed.calledAt = n.L.Now()
+			}
+			n.chatNotice(chatHere, []byte{flags | hereAcks, n.chatWord()}, c.cfg.Hops, n.L.Now().Add(2*time.Minute), nil)
 		}
 	})
 }
@@ -694,9 +701,11 @@ func (n *Node) chatGive() {
 	}
 	was := c.owed
 	c.owed = map[chatRef]chatOwed{}
+	reads := byte(0)
 	if n.netPort() != nil {
-		b = append(b, 1) // it reads packs; older versions leave what follows the receipts alone
+		reads = 1 // it reads packs; older versions leave what follows the receipts alone
 	}
+	b = append(b, reads, n.chatWord())
 	n.chatNotice(chatGot, b, hops, time.Time{}, func() {
 		for _, r := range refs {
 			if _, ok := c.owed[r]; !ok {
@@ -741,6 +750,7 @@ func (n *Node) chatEcho(f *Frame) {
 	for _, l := range n.ct.lines {
 		if l.Mine && l.Num == num && l.Passed == None {
 			l.Passed, n.ct.noRelay = f.Prev, 0
+			n.chatProved(f.Prev, l)
 			n.chatSave()
 		}
 	}
@@ -805,7 +815,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		if len(c.who) >= 200 {
 			return
 		}
-		w = &chatter{}
+		w = &chatter{came: now}
 		c.who[f.Src] = w
 		c.keyDue = true
 	}
@@ -829,11 +839,14 @@ func (n *Node) onChat(p *port, f *Frame) {
 	if kind == chatLine || kind == chatGot {
 		for i := int(r.u8()); i > 0 && !r.bad; i-- {
 			a, k := r.addr(), r.u32()
-			if !r.bad && key == "" && n.netReceipt(f, a, k) {
+			if !r.bad && key == "" && n.netReceipt(p, f, a, k) {
 				continue
 			}
 			if !r.bad && a == n.Cfg.Call && key == "" {
 				n.chatTaken(f.Src, k)
+			}
+			if kind == chatGot && !r.bad && a != n.Cfg.Call && k < markSelf && !slices.ContainsFunc(c.lines, func(l *ChatLine) bool { return l.From == a && l.Num == k }) {
+				n.chatUnheard()
 			}
 		}
 	}
@@ -842,12 +855,21 @@ func (n *Node) onChat(p *port, f *Frame) {
 	}
 	if kind == chatGot {
 		c.net.reads(f.Src, len(r.b) > 0 && r.b[0]&1 != 0)
+		if len(r.b) > 1 && key == "" {
+			n.readWord(p, f.Src, r.b[1])
+		}
 	}
 	switch kind {
 	case chatHere:
 		flags := r.u8()
 		c.net.reads(f.Src, flags&2 != 0)
 		w.acks = flags&hereAcks != 0
+		if flags&1 == 0 && !c.speed.calledAt.IsZero() && now.Sub(c.speed.calledAt) < 20*time.Second {
+			w.knows = true // it answers our own call
+		}
+		if b := r.u8(); !r.bad && key == "" {
+			n.readWord(p, f.Src, b)
+		}
 		if others := len(n.chatOthers()); flags&1 != 0 && n.chatAttended() && now.Sub(c.hereAt) > time.Minute && n.rng.Intn(max(others, 1)) < chatFew {
 			n.chatSayHere(n.jitter(2000, 9000), false)
 		}
@@ -873,6 +895,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		for _, l := range c.lines {
 			if l.From == f.Src && l.Num == num {
 				c.net.met = now // it comes again
+				n.chatWent(chatRef{f.Src, num}, false)
 				if key == "" && l.Key == "new" {
 					l.Key = "" // the key has come since
 					n.chatSave()
@@ -889,9 +912,13 @@ func (n *Node) onChat(p *port, f *Frame) {
 
 // chatTaken notes that a station has got a line of ours.
 func (n *Node) chatTaken(a Addr, num uint32) {
+	if w := n.ct.who[a]; w != nil {
+		w.knows = true
+	}
 	for _, l := range n.ct.lines {
 		if l.Mine && l.Num == num && !slices.Contains(l.Heard, a) {
 			l.Heard = append(l.Heard, a)
+			n.chatProved(a, l)
 			n.chatSave()
 		}
 	}

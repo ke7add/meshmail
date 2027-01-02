@@ -77,8 +77,8 @@ line feed between them. The `aprs` may become the name of another network later.
 | TPos format | 1 | |
 | TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
-| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come | 8, 16, 32, 64, 128 |
-| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5 | 2, 4, 8, 16, 32, 64, 128 |
+| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others | 8, 16, 32, 64, 128 |
+| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes") | 2, 4, 8, 16, 32, 64, 128 |
 | TChat line number in a receipt | up to `0xFDFFFFFF` a line; from 0.3.28: top byte `0xFF` the packs held, `0xFE` what the sender is (see "A busy chat") | |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
@@ -135,7 +135,8 @@ bytes. With the leader's call, `0xFF`, the number of its last pack, and two byte
 for that one and the 15 before, lowest bit for the newest. With the sender's own
 call, `0xFE`, then flags, 1 it has more to say, 2 it hears everyone itself and 4 this line
 has gone before,
-then two bytes for how many others it chats with. Versions before 0.3.28 take
+then a byte on how well it hears the others (from 0.3.29, 0 before; see "How
+quick a line goes") and one for how many others it chats with. Versions before 0.3.28 take
 them for lines they do not know and leave them alone.
 
 **Beside older versions.** A station shows that it reads kind 5 by flag 2 of "I
@@ -149,6 +150,31 @@ than one radio.
 The turns and who has what are not signed, as the link's acknowledgements are
 not. A forged one can waste time or show a wrong "got by", but it cannot put a
 word in anyone's mouth.
+
+## How quick a line goes
+
+From 0.3.29 a frame of chat of 127 to 254 bytes may go in 16-QAM 1/2 short and
+one of up to 339 in 16-QAM 2/3 short, which take 1.1 s where the sturdy mode
+takes 2.7. Every version reads both, and the sender alone chooses. It does so only
+while the signal is good at every station that should read the frame: 15 dB for the
+first and 18 for the second, by that station's own account from the last 15 minutes.
+
+- That account is the one in acknowledgements, or a byte in receipts alone, in "I am
+  here" and in the `0xFE` receipt of a line: the worst signal among the others in
+  the chat and the sender's cloud, in whole dB above -21. 128 is added if it does
+  not hear all of them itself, and then only its cloud goes by it. 0 is not said.
+  It counts once that station has shown that it knows of the reader.
+- It keeps counting while that station confirms lines that went the quick way.
+  After three of those without a word from it, the sturdy mode is used.
+- For the sender's own cloud, which is heard passing the line on, and beside mail,
+  3 dB less than the station comes in does in place of its word.
+- A station in reach that is not in the chat holds the quick modes off if it is
+  known to be weak, and for three minutes after the sender has joined in any case.
+- A line that goes a second time goes the sturdy way, whoever sends it. After two
+  quick lines that had to go again, all do for ten minutes.
+- A station that reads along says "I am here" once more if it sees receipts for
+  lines it never got and has itself sent nothing for a minute.
+
 ## Squeezed mail
 
 From 0.3.29 mail is squeezed (compressed) on its way to a station that has said it

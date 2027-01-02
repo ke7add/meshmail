@@ -211,6 +211,7 @@ var (
 	modeSmall = mode{"QPSK 1/2 short", 1 << 4, 126, 4, 0}
 	modeSure  = mode{"QPSK 1/2", 1<<4 | 1, 510, 16, 0}
 	modeSureL = mode{"8PSK 2/3", 2<<4 | 1<<1 | 1, 1363, 22, 0}
+	modeHalfS = mode{"QAM16 1/2 short", 3 << 4, 254, 4, 0}
 	modeFastS = mode{"QAM16 2/3 short", 3<<4 | 1<<1, 339, 4, 0}
 	modeFast  = mode{"QAM64 2/3 short", 4<<4 | 1<<1, 1363, 11, 0}
 	modeFastN = mode{"QAM64 2/3", 4<<4 | 1<<1 | 1, 2728, 22, 0}
@@ -474,6 +475,41 @@ func stepMode(n, step int) (mode, bool) {
 	return best, found
 }
 
+// What the others must say of how they hear this station before a frame of chat
+// goes in the two quick modes. Each is about 8 dB over where the mode starts
+// to fail in noise alone: nobody asks for a line again but by its silence.
+const (
+	needHalfS = 15
+	needFastS = 18
+)
+
+// ChatStep gives the quick mode for a frame of chat: -2 the one that carries
+// less and holds longer, -1 the one that carries more.
+func (k *Link) ChatStep(n int, snr float64) int {
+	switch {
+	case k.Quick() == 0 || n <= modeSmall.room:
+		return 0
+	case n <= modeHalfS.room && snr >= needHalfS:
+		return -2
+	case n > modeHalfS.room && n <= modeFastS.room && snr >= needFastS:
+		return -1
+	}
+	return 0
+}
+
+// chatMode is the mode for a step that ChatStep gave.
+func chatMode(n, step int) (mode, bool) {
+	switch {
+	case n <= modeSmall.room:
+		return modeSmall, true
+	case step == -2 && n <= modeHalfS.room:
+		return modeHalfS, true
+	case n <= modeFastS.room:
+		return modeFastS, true
+	}
+	return mode{}, false
+}
+
 // SendStep is Send for a full-size piece of mail at a speed step from 1.
 //
 // A piece with more to follow is not sent yet. It is kept, the caller is told
@@ -483,8 +519,8 @@ func stepMode(n, step int) (mode, bool) {
 // piece. If nothing follows after all, the kept pieces go by themselves.
 func (k *Link) SendStep(data []byte, step int, more bool, done func()) {
 	m, ok := k.stepMode(len(data), step)
-	if step < 0 && len(data) <= k.Quick() {
-		m, ok = k.pick(len(data), true), true
+	if step < 0 && k.Quick() > 0 {
+		m, ok = chatMode(len(data), step)
 	}
 	if k.cfg.Kind != "builtin" {
 		k.Send(data, step >= k.FastStep(), done)

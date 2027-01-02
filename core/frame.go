@@ -45,8 +45,9 @@ type Frame struct {
 	Dst     Addr
 	ID      uint32
 	Payload []byte
-	Signed  bool // the payload ends in a time stamp and the sender's signature
-	NoAck   bool // one of a run of mail pieces: not to be acknowledged, the last one is
+	Signed  bool      // the payload ends in a time stamp and the sender's signature
+	NoAck   bool      // one of a run of mail pieces: not to be acknowledged, the last one is
+	lines   []chatRef // the lines of chat in a pack; not sent
 }
 
 // signedBit in the type byte marks a signed frame. Versions before 0.3.9 do

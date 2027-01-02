@@ -87,6 +87,9 @@ func (k *airLink) Send(data []byte, wide bool, done func()) {
 
 func (k *airLink) SendStep(data []byte, step int, more bool, done func()) {
 	m, ok := stepMode(len(data), step)
+	if step < 0 {
+		m, ok = chatMode(len(data), step)
+	}
 	if !ok {
 		m = pick(len(data), step >= fastStep)
 	}

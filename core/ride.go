@@ -56,27 +56,6 @@ func (n *Node) cutFor(p *port, to Addr, short bool) int {
 	return f
 }
 
-// chatQuick says whether chat may go in the quick small mode: everyone heard
-// lately has to be near enough for it.
-func (p *port) chatQuick() bool {
-	n, some := p.n, false
-	r, ok := p.m.(Rated)
-	if !ok || r.Steps() < 2 {
-		return false
-	}
-	for a, nb := range n.nb {
-		lk := nb.Links[p.i]
-		if lk == nil || n.L.Now().Sub(lk.Heard) > 15*time.Minute {
-			continue
-		}
-		some = true
-		if n.rung(p, a) < 2 && (!lk.TheirAt.IsZero() && n.L.Now().Sub(lk.TheirAt) < reportAge || lk.SNR < r.Need(2)+3) {
-			return false
-		}
-	}
-	return some
-}
-
 // noteRides learns from an acknowledgement whether its sender takes chat ahead
 // of an answer and reads squeezed mail, and waits longer for our own answer when chat comes first.
 func (p *port) noteRides(f *Frame) {

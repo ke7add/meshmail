@@ -24,6 +24,8 @@ type trio struct {
 	log   []airFrame
 	lose  func(*core.Frame) bool // frames that nobody gets
 	deaf  map[[2]int]bool        // pairs that do not hear each other
+	path  map[[2]int]float64     // how well the second hears the first, where that is not snr; the quick small modes fail below what they take
+	quick int                    // frames sent in those
 }
 
 func (a *trio) hears(i, j int) bool { return !a.deaf[[2]int{min(i, j), max(i, j)}] }
@@ -65,8 +67,8 @@ func (k *trioLink) Send(data []byte, wide bool, done func()) {
 
 func (k *trioLink) SendStep(data []byte, step int, more bool, done func()) {
 	m, ok := stepMode(len(data), step)
-	if step < 0 && len(data) <= modeFastS.room {
-		m, ok = pick(len(data), true), true
+	if step < 0 {
+		m, ok = chatMode(len(data), step)
 	}
 	if !ok {
 		m = pick(len(data), step >= fastStep)
@@ -92,6 +94,9 @@ func (k *trioLink) send(data []byte, m mode, more bool, done func()) {
 	if !more {
 		k.until = end.Add(tail)
 	}
+	if m.oper&^0xF == 3<<4 {
+		a.quick++
+	}
 	n := len(a.log)
 	a.log = append(a.log, airFrame{begin.Sub(a.start), end.Sub(a.start), k.i, f, len(data), false})
 	a.l.After(end.Sub(now)+k.Lag(), func() {
@@ -116,7 +121,16 @@ func (k *trioLink) send(data []byte, m mode, more bool, done func()) {
 					x.lost = true
 					continue
 				}
-				o.rx(core.Rx{Data: data, SNR: a.snr + a.rng.NormFloat64()*0.7})
+				snr, ok := a.path[[2]int{k.i, o.i}]
+				if !ok {
+					snr = a.snr
+				}
+				snr += a.rng.NormFloat64() * 0.7
+				if m.oper>>4 == 3 && snr < map[bool]float64{true: 8, false: 10}[m.oper&2 == 0] {
+					x.lost = true
+					continue
+				}
+				o.rx(core.Rx{Data: data, SNR: snr})
 			}
 		}
 	})

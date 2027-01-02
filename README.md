@@ -235,6 +235,11 @@ From 0.3.29:
   older version gets its mail as before, and a cloud in between may be of any
   version. Nothing is hidden: [docs/PROTOCOL.md](docs/PROTOCOL.md) says how to
   read it, word list included.
+- A line of chat goes in a quicker mode while everyone in the chat is heard
+  well, and then takes about one second on the air where it took nearly three.
+  Each station says in its receipts how well it hears the others. If one of
+  them is weak, has an older version or has not been heard from lately, lines
+  go the sturdy way as before, and so does any line that has to go again.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
