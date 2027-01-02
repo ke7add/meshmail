@@ -421,6 +421,20 @@ func (k *Link) Frame(step int) int {
 	return rungs[step-1].m.room
 }
 
+// Short is the largest piece of mail that goes in a short frame at a speed step.
+func (k *Link) Short(step int) int {
+	room := 0
+	if k.cfg.hf() {
+		return k.Largest()
+	}
+	for _, s := range shorts {
+		if step >= s.from {
+			room = max(room, s.m.room)
+		}
+	}
+	return max(room, modeFastS.room)
+}
+
 // Room is the largest frame that can go at a step or below it: a piece cut
 // for a step is still sent after the link has moved to another, if it fits.
 // Below 0 it is the largest small frame on HF, where a piece of any step is
@@ -469,6 +483,9 @@ func stepMode(n, step int) (mode, bool) {
 // piece. If nothing follows after all, the kept pieces go by themselves.
 func (k *Link) SendStep(data []byte, step int, more bool, done func()) {
 	m, ok := k.stepMode(len(data), step)
+	if step < 0 && len(data) <= k.Quick() {
+		m, ok = k.pick(len(data), true), true
+	}
 	if k.cfg.Kind != "builtin" {
 		k.Send(data, step >= k.FastStep(), done)
 		return

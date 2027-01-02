@@ -25,14 +25,57 @@ const (
 	gapOpen = 1600 * time.Millisecond // others start within this after the answer that ends a run
 
 	gapLook  = 14 * time.Second // this long after the last piece heard between two others, they have most likely finished
+	ackTells = 8                // in the same byte: names of lines of chat that have come follow it
 	ackRides = 1                // in an acknowledgement's seventh byte: takes chat ahead of an answer
 
-	chatLively = 90 * time.Second        // a line within this long: people are talking
-	chatRun    = 5500 * time.Millisecond // a run of pieces while they are
+	chatLively = 3 * time.Minute         // a line within this long: people are talking
+	endWait    = 2500 * time.Millisecond // until the answer that ends a message has been acknowledged
+	hereAcks   = 4                       // in a word of greeting: this station reads in acknowledgements which lines have come
+	ackWait    = 15 * time.Second        // a line waits this long to be named in one
+	gotWait    = 12 * time.Second        // and this long for a second line to name
+	chatRun    = 2 * time.Second         // the longest run of pieces while people are chatting: one full-size piece, or a few small ones
 	rideMost   = 30 * time.Second        // after this long without a piece or an answer to go with, chat finds its own way
 	longPieces = 5                       // a message in this many pieces or more is a long one
 	rideFrames = 2                       // ahead of one piece or answer
 )
+
+// shortCut says whether a long message for a neighbour goes in pieces of half
+// the usual length. It does while people are chatting, so that the next moment
+// for a line is never far off.
+func (n *Node) shortCut(p *port, to Addr) bool {
+	nb := n.nb[to]
+	return n.chatting() && nb != nil && nb.Caps&capResend != 0 && n.frameFor(p, to) > n.long() && n.wide6(p, to) == 0
+}
+
+// cutFor is the size of frame to cut a long message into for a neighbour.
+func (n *Node) cutFor(p *port, to Addr, short bool) int {
+	f := n.frameFor(p, to)
+	if r, ok := p.m.(Rated); ok && short {
+		return min(f, r.Short(n.rung(p, to)))
+	}
+	return f
+}
+
+// chatQuick says whether chat may go in the quick small mode: everyone heard
+// lately has to be near enough for it.
+func (p *port) chatQuick() bool {
+	n, some := p.n, false
+	r, ok := p.m.(Rated)
+	if !ok || r.Steps() < 2 {
+		return false
+	}
+	for a, nb := range n.nb {
+		lk := nb.Links[p.i]
+		if lk == nil || n.L.Now().Sub(lk.Heard) > 15*time.Minute {
+			continue
+		}
+		some = true
+		if n.rung(p, a) < 2 && (!lk.TheirAt.IsZero() && n.L.Now().Sub(lk.TheirAt) < reportAge || lk.SNR < r.Need(2)+3) {
+			return false
+		}
+	}
+	return some
+}
 
 // noteRides learns from an acknowledgement whether its sender takes chat ahead
 // of an answer and reads squeezed mail, and waits longer for our own answer when chat comes first.
@@ -132,7 +175,7 @@ func (p *port) rideSoon() bool {
 
 // between says whether two other stations are exchanging mail.
 func (p *port) between() bool {
-	return !p.pairAt.IsZero() && p.n.L.Now().Sub(p.pairAt) < gapLook
+	return !p.pairAt.IsZero() && p.mailEnd.IsZero() && p.n.L.Now().Sub(p.pairAt) < gapLook
 }
 
 // notePair follows an exchange of mail between two others, and has our own mail
@@ -197,6 +240,22 @@ func (p *port) ride(t *txItem, other func()) {
 // chatSpread is how far apart, in milliseconds, those who have a line waiting
 // for a gap start: the more are in the chat, the more may have.
 func (n *Node) chatSpread() int { return min(1400, 300*max(1, len(n.chatOthers())-1)) }
+
+// mailInWay is mailMoving for chat, which need not wait out the quiet that
+// follows mail when the last thing heard was the answer that ends a message.
+func (n *Node) mailInWay(p *port) bool {
+	if !p.mailEnd.IsZero() && n.L.Now().Sub(p.mailEnd) > endWait {
+		for _, x := range n.xfers {
+			if !x.over && !x.began.IsZero() {
+				return n.mailMoving(p)
+			}
+		}
+		if len(n.rxs) == 0 {
+			return false
+		}
+	}
+	return n.mailMoving(p)
+}
 
 // chatting says whether a line of chat has gone out or come in lately.
 func (n *Node) chatting() bool {
@@ -264,15 +323,12 @@ func (n *Node) chatBeside(target Addr) bool {
 }
 
 // roomWanted says, at the end of a run, whether to leave others a moment to
-// start. Short runs leave it no more often than long ones would, unless one
-// of the others is in the chat.
+// start. While people chat runs are short, and one that is followed by a moment
+// every time costs mail much: so that is only for someone who is in the chat.
 func (n *Node) roomWanted(x *xfer, target Addr) bool {
 	now := n.L.Now()
-	least := maxRun
-	if n.chatBeside(target) && !n.mailFrom(target) {
-		least = 2 * chatRun
-	}
-	if !n.othersNear(target) || n.chatting() && now.Sub(x.gave) < least {
+	beside := n.chatBeside(target) && !n.mailFrom(target)
+	if !n.othersNear(target) || n.chatting() && !beside && now.Sub(x.gave) < maxRun {
 		return false
 	}
 	x.gave = now
@@ -295,10 +351,61 @@ func (n *Node) leaveRoom(target Addr, d time.Duration) {
 // another before others get a moment.
 func (n *Node) turnMost(target Addr) time.Duration {
 	if n.chatBeside(target) && !n.mailFrom(target) {
-		return 2 * chatRun
+		return chatRun
 	}
 	return maxTurn
 }
 
 // runs says whether frames handed to the modem are still leaving in a run.
 func (p *port) runs() bool { return p.n.L.Now().Before(p.runTill) }
+
+// readsAcks says whether a station looks for its lines in acknowledgements.
+func (n *Node) readsAcks(a Addr) bool {
+	w := n.ct.who[a]
+	return w != nil && w.acks
+}
+
+// ackSoon says whether mail is coming whose next acknowledgement can name the
+// lines that have come.
+func (n *Node) ackSoon(refs []chatRef) bool {
+	for _, r := range refs {
+		if !n.readsAcks(r.from) || n.L.Now().Sub(n.ct.owed[r].at) > ackWait {
+			return false
+		}
+	}
+	for k := range n.rxs {
+		for _, p := range n.ports {
+			if p.mailWith(k.from) && n.mailFrom(k.from) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ackGot adds to an acknowledgement which lines of chat have come. A frame of
+// their own took longer than the acknowledgement itself.
+func (n *Node) ackGot(b []byte) []byte {
+	got, _, refs := n.chatOwing(chatListed) // as many as leave it a short frame
+	if len(refs) == 0 || !n.chatAttended() || slices.ContainsFunc(refs, func(r chatRef) bool { return !n.readsAcks(r.from) }) {
+		return b
+	}
+	b[len(b)-1] |= ackTells
+	for _, r := range refs {
+		delete(n.ct.owed, r)
+	}
+	return append(b, got...)
+}
+
+// readGot reads it.
+func (n *Node) readGot(f *Frame) {
+	if f.Type != TAck || len(f.Payload) < 8 || f.Payload[6]&ackTells == 0 {
+		return
+	}
+	r := reader{b: f.Payload[7:]}
+	for i := int(r.u8()); i > 0 && !r.bad; i-- {
+		if a, k := r.addr(), r.u32(); !r.bad && a == n.Cfg.Call {
+			n.chatTaken(f.Prev, k)
+		}
+	}
+}

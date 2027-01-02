@@ -987,6 +987,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		n.stranger(p, f.Prev)
 	}
 	p.noteRides(f)
+	n.readGot(f)
 	p.overheard(f)
 	p.notePair(f)
 	if f.Next != Everyone && f.Next != n.Cfg.Call {
