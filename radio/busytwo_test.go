@@ -2,6 +2,7 @@ package radio
 
 import (
 	"fmt"
+	"math/rand"
 	"os"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"meshmail/core"
+	"meshmail/radio/airtest"
 )
 
 // busyTwo is half an hour of two stations that send each other mail and chat,
@@ -227,5 +229,125 @@ func TestBusyTwo(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestBusyTwoOverModem73 is the same through real modems joined in software,
+// in real time: BUSY_MODEM=12 (minutes). OLD as above.
+func TestBusyTwoOverModem73(t *testing.T) {
+	minutes, _ := strconv.Atoi(os.Getenv("BUSY_MODEM"))
+	if minutes == 0 {
+		t.Skip("set BUSY_MODEM to the number of minutes")
+	}
+	bin := modem(t)
+	os.Setenv("TEST_VOX", "250,150")
+	defer os.Unsetenv("TEST_VOX")
+	w := airtest.NewParty(t, 150)
+	roles["QR1AAA-1"] = core.Area
+	defer delete(roles, "QR1AAA-1")
+	var s [2]*station
+	for i, c := range []string{"QR1AAA-1", "QK1BBB"} {
+		s[i] = newStation(t, w, c, bin)
+		if old := os.Getenv("OLD"); old == fmt.Sprint(i) || old == "both" {
+			s[i].loop.Do(s[i].node.BesideAsBefore)
+		}
+	}
+	waitFor(t, "hearing each other", 6*time.Minute, func() bool {
+		n := 0
+		for _, x := range s {
+			x.loop.Do(func() { n += len(x.node.Snapshot().Neighbors) })
+		}
+		return n == 2
+	})
+	time.Sleep(30 * time.Second)
+	for _, x := range s {
+		x.loop.Do(func() { x.node.OnChat = func(core.Addr, string) {}; x.node.ChatJoin(false) })
+		time.Sleep(10 * time.Second)
+	}
+	type said struct {
+		by         int
+		text       string
+		at         time.Time
+		took, told time.Duration
+	}
+	rng := rand.New(rand.NewSource(1))
+	var all []*said
+	var mails []*core.Item
+	var mailAt []time.Time
+	var r busyTwo
+	var from []int // who wrote each message
+	sent := map[int]bool{}
+	plan := func(mean float64) time.Time {
+		return time.Now().Add(time.Duration((0.3 + rng.ExpFloat64()*0.7) * mean * float64(time.Second)))
+	}
+	say, post, count := [2]time.Time{plan(30), plan(30)}, [2]time.Time{plan(50), plan(50)}, 0
+	for start, end := time.Now(), time.Duration(minutes)*time.Minute; time.Since(start) < end+90*time.Second; time.Sleep(50 * time.Millisecond) {
+		for i := range say {
+			if now := time.Now(); now.Sub(start) < end && !now.Before(say[i]) {
+				x := &said{by: i, text: fmt.Sprintf("%d from %d: %s", len(all), i, strings.Repeat("we hear you well ", 1+rng.Intn(4))), at: now}
+				x.text = core.CleanChat(x.text)
+				s[i].loop.Do(func() {
+					if s[i].node.ChatSend(x.text) == nil {
+						all = append(all, x)
+					}
+				})
+				say[i] = plan(30)
+				if rng.Intn(3) == 0 { // the other does something in the same moment
+					d := now.Add(time.Duration(rng.Intn(500)) * time.Millisecond)
+					if rng.Intn(2) == 0 {
+						say[1-i] = d
+					} else {
+						post[1-i] = d
+					}
+				}
+			} else if now.Sub(start) < end && !now.Before(post[i]) {
+				s[i].loop.Do(func() {
+					it, err := s[i].node.Compose(s[1-i].node.Cfg.Call, "busy", strings.Repeat("0123456789", []int{30, 750, 200}[count%3]))
+					if err == nil {
+						mails, mailAt, from = append(mails, it), append(mailAt, now), append(from, i)
+					}
+				})
+				count++
+				post[i] = plan(50)
+			}
+		}
+		for i, x := range s {
+			x.loop.Do(func() {
+				for _, l := range x.node.Chat().Lines {
+					for _, y := range all {
+						if y.took == 0 && y.by != i && l.Text == y.text {
+							y.took = time.Since(y.at)
+						}
+						if y.told == 0 && y.by == i && l.Text == y.text && len(l.Heard) > 0 {
+							y.told = time.Since(y.at)
+						}
+					}
+				}
+				for k, it := range mails {
+					if !sent[k] && from[k] == i && it.Status == core.Delivered {
+						sent[k] = true
+						r.mail = append(r.mail, time.Since(mailAt[k]))
+					}
+				}
+			})
+		}
+	}
+	r.lines, r.mails = len(all), len(mails)
+	for _, y := range all {
+		if y.took == 0 {
+			r.lost++
+			continue
+		}
+		r.took = append(r.took, y.took)
+		if y.told > 0 {
+			r.told = append(r.told, y.told)
+		}
+		if y.took > 12*time.Second {
+			t.Logf("slow: %.1f s, from %d at %s", y.took.Seconds(), y.by, y.at.Format("15:04:05.0"))
+		}
+	}
+	t.Log(&r)
+	if os.Getenv("OLD") == "" && r.lost > 0 || len(r.mail) < r.mails {
+		t.Errorf("%d lines lost, %d of %d messages came", r.lost, len(r.mail), r.mails)
 	}
 }

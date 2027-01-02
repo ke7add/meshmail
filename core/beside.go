@@ -226,7 +226,7 @@ func (n *Node) heardMail(p *port, f *Frame) {
 // first says that it was the other one who spoke last, and so it is our turn.
 func (p *port) besideGap(t *txItem) (d time.Duration, first bool) {
 	n, now := p.n, p.n.L.Now()
-	if !n.besideTo(p.theirs) || p.longRange() || t.prio == prioAck || t.rode || now.Sub(p.lastAir) > besideLate || p.theirAt.IsZero() || now.Sub(p.theirAt) > besideBusy {
+	if !p.besideTo(p.theirs) || t.prio == prioAck || t.rode || now.Sub(p.lastAir) > besideLate || p.theirAt.IsZero() || now.Sub(p.theirAt) > besideBusy {
 		return 0, false
 	}
 	if p.sentAt.Before(p.lastAir) {
@@ -291,9 +291,11 @@ func (p *port) besideFor(t *txItem) Addr {
 }
 
 // besideTo says whether a station is the only one about and knows these rules.
-func (n *Node) besideTo(a Addr) bool {
+// On long range everything takes longer, and these times do not fit.
+func (p *port) besideTo(a Addr) bool {
+	n := p.n
 	nb := n.nb[a]
-	return nb != nil && nb.beside && !n.noBeside && !n.othersNear(a)
+	return nb != nil && nb.beside && !n.noBeside && !p.longRange() && !n.othersNear(a)
 }
 
 // BesideAsBefore makes this station do as versions before this one do beside

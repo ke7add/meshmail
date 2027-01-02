@@ -520,7 +520,7 @@ func (p *port) kick() {
 		again = true
 	case t.answer && p.lost > 0 && p.lost <= 2 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second:
 		gap = p.n.jitter(50, 300)
-	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && p.n.besideTo(p.besideFor(t)):
+	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && p.besideTo(p.besideFor(t)):
 		gap = p.besideRetry(p.besideFor(t), p.lost)
 	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next) && !(t.f.Type == THello && t.f.Next == p.n.home):
 		// (Not so for a call to our cloud: others may hear it and not us.)
@@ -731,7 +731,7 @@ func (p *port) attempt() {
 		c := p.crowd(t)
 		p.spread = c > 0
 		gap := p.n.jitter(400, 4000<<min(t.tries, 2)+crowdGap*c)
-		if t.prio == prioAck || t.duo || p.floorOurs(t) || p.n.besideTo(p.theirs) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
+		if t.prio == prioAck || t.duo || p.floorOurs(t) || p.besideTo(p.theirs) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
 			gap = p.n.jitter(60, 200)
 		} else if t.quick && t.tries == 0 && t.looks < 8 {
 			// The channel was handed to this station, and what it hears is
