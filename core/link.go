@@ -630,7 +630,7 @@ func (p *port) attempt() {
 		p.kick()
 		return
 	}
-	if t.f.Type == THello && t.f.Next == Everyone && p.n.mailMoving(p) {
+	if t.f.Type == THello && t.f.Next == Everyone && (p.n.mailMoving(p) || p.linesFirst()) {
 		// A call that has waited in the queue must not go out into the middle
 		// of an exchange of mail: the other station's next frame is about to
 		// start, and neither can hear the other in its first second. Put it off.

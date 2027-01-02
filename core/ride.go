@@ -741,6 +741,13 @@ func (p *port) groupOver() bool {
 		(n.ct.net.host == n.Cfg.Call || n.ct.net.hostAt.Before(p.lastGroup))
 }
 
+// linesFirst says whether those who chat most likely have lines waiting, as a
+// message for several has just ended. A call can wait then. Five of them took
+// the writers' moments in the first twenty seconds, one from its own station.
+func (p *port) linesFirst() bool {
+	return !p.lastGroup.IsZero() && p.n.L.Now().Sub(p.lastGroup) < groupAfterFor && p == p.n.netPort() && len(p.n.chatOthers()) >= 2
+}
+
 // bundle puts other lines of ours that wait for the channel in the same frame:
 // it is as long on the air with two as with one.
 func (p *port) bundle(t *txItem) {

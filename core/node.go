@@ -458,7 +458,7 @@ func (n *Node) hello(ask bool) {
 	for _, p := range n.ports {
 		// Do not call into the middle of a message: wait until the channel
 		// has carried no mail for a little while.
-		if n.mailMoving(p) {
+		if n.mailMoving(p) || p.linesFirst() {
 			n.sendHelloIn(n.jitter(8000, 15000), ask)
 			return
 		}
