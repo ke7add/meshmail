@@ -240,6 +240,11 @@ From 0.3.29:
   Each station says in its receipts how well it hears the others. If one of
   them is weak, has an older version or has not been heard from lately, lines
   go the sturdy way as before, and so does any line that has to go again.
+- Two people who type at the same time no longer lose lines. Each answers the
+  other at once, and several lines go together in one transmission.
+- When stations cannot hear each other, a cloud says whose mail goes next.
+- Each writer's lines are shown in the order they were written, and the map is on
+  the Dashboard only.
 - The map is on the Dashboard only, no longer on the Stations page as well.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
@@ -636,9 +641,14 @@ about 1.8 times as long in the same simulation, or a little over twice as long
 with a third station. Without chat it is as fast as before. Every station needs
 this version for the full gain.
 
-If only one other station has been heard in the last quarter of an hour, a
-cloud does not send that station's lines again while they come along with its
-mail. Someone who only listens, and cannot hear the writer, misses those.
+While just two stations are in the chat and hear each other, a cloud that is one
+of them does not send the other's lines again. Someone who only reads along, and
+cannot hear the writer, misses those until joining the chat.
+
+**Two who type at the same time.** Each answers what comes at once, and lines
+written meanwhile go together in one frame. In simulation, with both typing five
+lines about 3 seconds apart, none was lost and nine in ten arrived within 12
+seconds. Before 0.3.29 up to one in ten was lost that way.
 
 A line still waiting after two minutes is not sent, and the screen says so.
 Transmit has to be on: a line typed with it off is refused, not kept.
