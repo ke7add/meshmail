@@ -200,7 +200,24 @@ func openMail(blob []byte, by sentBy) ([]Addr, *Mail, error) {
 
 // open is openMail for what one station's pieces to this one make up.
 func (n *Node) open(from Addr, id MailID, blob []byte) ([]Addr, *Mail, error) {
-	return openMail(blob, sentBy{id, from, n.Cfg.Call, n.Store.State.Contacts[from.String()]})
+	by := sentBy{id, from, n.Cfg.Call, n.Store.State.Contacts[from.String()]}
+	o := &n.opened
+	if o.blob == nil || o.by.id != id || o.by.from != from || !bytes.Equal(o.by.key, by.key) || !bytes.Equal(o.blob, blob) {
+		*o = openedMail{by: by, blob: blob}
+		o.trail, o.mail, o.err = openMail(blob, by)
+	}
+	return o.trail, o.mail, o.err
+}
+
+// openedMail is the message opened last. One in several pieces is looked at
+// twice, first to see whether the pieces fit together, and the receipt waits
+// for both. On a small computer a long one takes a good part of a second.
+type openedMail struct {
+	by    sentBy
+	blob  []byte
+	trail []Addr
+	mail  *Mail
+	err   error
 }
 
 // ackFlags is the last byte of an acknowledgement.

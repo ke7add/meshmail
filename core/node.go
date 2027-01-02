@@ -207,6 +207,7 @@ type Node struct {
 	lastDir  map[Addr]time.Time
 	xfers    map[MailID]*xfer
 	hasKey   map[Addr]bool // stations that have taken mail of ours, and so our key
+	opened   openedMail
 	tell     map[Addr]bool // stations to tell in the next receipt how we read mail
 	wantsKey map[Addr]bool // stations that could not read mail of ours without our key
 	rxs      map[rxKey]*rxMail
@@ -290,6 +291,9 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 
 func (n *Node) Start() {
 	n.started = n.L.Now()
+	if !n.Cfg.Plain {
+		go primed() // takes a moment on a small computer, and the first message should not wait for it
+	}
 	n.recall()
 	n.recallPositions()
 	n.recallRoutes()
