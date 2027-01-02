@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"time"
 )
@@ -258,6 +259,9 @@ type Node struct {
 
 	gr groups // messages for several stations, see group.go
 
+	repeating bool // the next call is one of these
+	repeats   int  // calls since someone new was heard, see callAgain
+
 	out outside // messages to and from APRS, see outside.go
 
 	Sent, Relayed int
@@ -396,7 +400,7 @@ func (n *Node) sendHelloIn(d time.Duration, ask bool) {
 		return
 	}
 	n.helloTimer.Stop()
-	n.helloAt = at
+	n.helloAt, n.repeating = at, false
 	n.helloTimer = n.after(d, func() { n.hello(ask) })
 }
 
@@ -459,6 +463,16 @@ func (n *Node) hello(ask bool) {
 			return
 		}
 	}
+	repeat := n.repeating
+	if n.repeating = false; repeat && !n.introNext && n.trafficLately() {
+		// Whoever takes part is heard without it, and it would be in the way.
+		if ask { // a repeater is still to be found
+			n.sendHelloIn(n.jitter(60000, 120000), true)
+		} else {
+			n.sendHelloIn(helloEvery+n.jitter(-30000, 30000), false)
+		}
+		return
+	}
 	n.lastHello = n.L.Now()
 	// The first calls of a station just switched on stay short, so that
 	// stations meet quickly. Its first call after it has heard someone is
@@ -486,6 +500,9 @@ func (n *Node) hello(ask bool) {
 			}
 			p.asks++
 		}
+		if p.longRange() && !ask && !signed && !p.askedAt.IsZero() && n.lastHello.Sub(p.askedAt) < helloEvery-time.Minute {
+			continue // repeats are for a local channel too
+		}
 		p.askedAt = n.lastHello
 		f := &Frame{Type: THello, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: n.helloBytes(p, ask, signed)}
 		p.enqueue(&txItem{f: f, prio: prioControl})
@@ -502,6 +519,11 @@ func (n *Node) hello(ask bool) {
 		if !n.inReach() {
 			base = 5 * time.Second // nobody at all yet, and so no mail to get in the way of
 		}
+		if d := n.callAgain(); d > 0 && d < base<<n.lonely {
+			n.sendHelloIn(d, true)
+			n.repeating = true
+			return
+		}
 		if d := base << n.lonely; d < helloEvery {
 			// Spread widely: two stations switched on together would
 			// otherwise keep calling at the same moments, when neither
@@ -513,7 +535,35 @@ func (n *Node) hello(ask bool) {
 	} else {
 		n.lonely = 0
 	}
+	if d := n.callAgain(); d > 0 {
+		n.sendHelloIn(d, false)
+		n.repeating = true
+		return
+	}
 	n.sendHelloIn(helloEvery+n.jitter(-30000, 30000), false)
+}
+
+// trafficLately says whether there was chat or mail within the last minutes.
+func (n *Node) trafficLately() bool {
+	now := n.L.Now()
+	recent := func(t time.Time) bool { return !t.IsZero() && now.Sub(t) < 3*time.Minute }
+	return slices.ContainsFunc(n.ports, func(p *port) bool { return recent(p.lastMail) || recent(p.lastChat) })
+}
+
+// callAgain says when to call again after someone new was heard, or 0 for the
+// usual time. Stations that come on together (the power is back, a net opens)
+// all call at the same moments. A call that met another is missed by some, and
+// nobody can tell: the next one came ten minutes later, and six stations took
+// twenty minutes to find each other. So it is said again after half a minute,
+// then after one, two and four.
+func (n *Node) callAgain() time.Duration {
+	d := 30 * time.Second << n.repeats
+	if n.repeats > 3 || !n.inReach() {
+		return 0
+	}
+	n.repeats++
+	ms := int(d / time.Millisecond)
+	return n.jitter(ms*6/10, ms*14/10)
 }
 
 // helloTo greets one station and gets an acknowledgement for it.
@@ -711,6 +761,7 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	if fresh {
 		n.logf("Heard %s (%s) on %s", f.Prev, role, p.name)
 		n.introNext = true // it does not have our signature yet
+		n.repeats = 0
 	}
 	// Answer someone who has just started, so they need not wait ten minutes.
 	if f.Next == n.Cfg.Call {
@@ -727,9 +778,12 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		// alone, so it need not wait for our next call. This holds for a
 		// station we already know too: it may have been restarted.
 		to := f.Prev
-		n.after(n.jitter(400, 2500), func() { n.answer(p, to, false) })
-		// That answer is short and unsigned, to be quick. The signed call
-		// follows when the channel is free of mail.
+		if len(n.nb) < 2 || p.longRange() {
+			n.after(n.jitter(400, 2500), func() { n.answer(p, to, false) })
+		}
+		// That answer is short and unsigned, to be quick. With more about, all
+		// of them would answer at once. The signed call follows when the
+		// channel is free of mail.
 		n.introSoft = true
 		n.sendHelloIn(n.jitter(7000, 14000), false)
 	}

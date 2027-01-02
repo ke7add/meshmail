@@ -123,13 +123,13 @@ func TestBoardOnTheAir(t *testing.T) {
 		{[]string{"QR1AAA-1", "QK1BBB"}, 2000, 0.15, nil, 18 * time.Second},
 		{[]string{"QR1AAA-1", "QK1BBB"}, 2000, 0.15, []int{0}, 24 * time.Second},
 		{[]string{"QR1AAA-1", "QK1BBB", "QK2CCC"}, 130, 0, nil, 8 * time.Second},
-		{[]string{"QR1AAA-1", "QK1BBB", "QK2CCC"}, 600, 0.15, nil, 14 * time.Second},
-		{[]string{"QR1AAA-1", "QK1BBB", "QK2CCC"}, 600, 0.15, []int{1}, 20 * time.Second},
+		{[]string{"QR1AAA-1", "QK1BBB", "QK2CCC"}, 600, 0.15, nil, 20 * time.Second},
+		{[]string{"QR1AAA-1", "QK1BBB", "QK2CCC"}, 600, 0.15, []int{1}, 24 * time.Second},
 	} {
 		t.Run(fmt.Sprintf("%d stations/%d characters/%.0f%% lost/as before %v", len(c.calls), c.chars, c.loss*100, c.old), func(t *testing.T) {
 			t.Parallel()
 			var b boardRun
-			for seed := int64(1); seed <= 20; seed++ {
+			for seed := int64(1); seed <= 60; seed++ {
 				b.run(t, seed, 700*time.Millisecond, c.chars, c.loss, c.old, c.calls...)
 			}
 			t.Log(&b)
@@ -249,7 +249,7 @@ func TestBoardBesideChat(t *testing.T) {
 	for _, old := range []bool{true, false} {
 		lines, late, lost := 0, 0, 0
 		var took []time.Duration
-		for seed := int64(1); seed <= 20; seed++ {
+		for seed := int64(1); seed <= 60; seed++ {
 			a, num := boardAir(t, seed, 600, "QR1AAA-1", "QK1BBB", "QK2CCC")
 			for _, n := range a.node {
 				if old {

@@ -81,10 +81,12 @@ type port struct {
 	calls    map[Addr]*txItem // calls to one station that wait outside the queue: see calls.go
 	waitTm   *Timer
 	tryTm    *Timer
+	spread   bool      // and that is a call's wide turn among many
 	hold     time.Time // no long frames before this
 	use      []airUse
 	mailEnd  time.Time // the same, if that answer ended a message
 	lastMail time.Time // mail or an answer to it was last on this channel
+	lastChat time.Time
 	rxSNR    float64   // signal of the frame now being handled
 	rxSix    bool      // and whether it came in the wide layout
 	quiet    time.Time // the station just heard is still letting go of its transmitter until then
@@ -410,7 +412,8 @@ func (p *port) enqueue(t *txItem) {
 	p.q = append(p.q, nil)
 	copy(p.q[i+1:], p.q[i:])
 	p.q[i] = t
-	if i == 0 {
+	if i == 0 || p.spread && t.f.Type != THello {
+		// Nothing else waits for the wide turn that a call takes: see crowd.
 		p.tryTm.Stop()
 		p.tryTm = nil
 	}
@@ -532,6 +535,10 @@ func (p *port) kick() {
 	if t.prio == prioBulk && !t.quick {
 		gap += max(0, p.hold.Sub(p.n.L.Now()))
 	}
+	c := p.crowd(t)
+	if p.spread = c > 0; p.spread {
+		gap += p.n.jitter(0, crowdGap*c)
+	}
 	p.tryTm = p.n.after(gap, p.attempt)
 }
 
@@ -545,6 +552,28 @@ func (p *port) turn() int {
 		}
 	}
 	return min(k, 3)
+}
+
+// crowdGap is how far, in ms, a call's turn is spread for each station that may
+// want to call at the same moment.
+const crowdGap = 4000
+
+// crowd is how many others than the one it is for may want to call at the
+// moment this call goes. One greeting is answered by everyone who heard it, and
+// for about a second a station cannot tell that another has started: with six
+// about, more than half of all calls met another. Nothing is slower for two,
+// nor for mail that waits behind a call.
+func (p *port) crowd(t *txItem) int {
+	if t.f.Type != THello || slices.ContainsFunc(p.q, func(o *txItem) bool { return o.f.Type != THello }) {
+		return 0
+	}
+	k, now := 0, p.n.L.Now()
+	for _, nb := range p.n.nb {
+		if lk := nb.Links[p.i]; lk != nil && now.Sub(lk.Heard) < 15*time.Minute {
+			k++
+		}
+	}
+	return min(max(k-1, 0), 6)
 }
 
 func (p *port) attempt() {
@@ -642,7 +671,9 @@ func (p *port) attempt() {
 		// Everyone waiting for the channel sees it come free at the same
 		// moment. Looking again at well-spread times keeps them from all
 		// starting together.
-		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
+		c := p.crowd(t)
+		p.spread = c > 0
+		gap := p.n.jitter(400, 4000<<min(t.tries, 2)+crowdGap*c)
 		if t.prio == prioAck || t.duo || p.floorOurs(t) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
 			gap = p.n.jitter(60, 200)
 		} else if t.quick && t.tries == 0 && t.looks < 8 {
@@ -1158,6 +1189,9 @@ func (p *port) used(d time.Duration) {
 }
 
 func (p *port) sawMail(f *Frame) {
+	if f.Type == TChat {
+		p.lastChat = p.n.L.Now()
+	}
 	if f.Type == TData || f.Type == TStatus || f.Type == TProbe || f.Type == TGroup {
 		p.lastMail = p.n.L.Now()
 		if p.mailEnd = (time.Time{}); f.Type == TStatus && len(f.Payload) > 8 && f.Payload[8] != stPartial {

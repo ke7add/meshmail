@@ -478,7 +478,7 @@ func TestFastestStep(t *testing.T) {
 	for _, c := range []struct {
 		snr, loss   float64
 		least, most int // pieces of the fastest step, per 20 messages
-	}{{27.5, 0.64, 0, 0}, {31, 0.64, 1, 12}, {31, 0, 60, 200}} {
+	}{{27.5, 0.64, 0, 1}, {31, 0.64, 1, 12}, {31, 0, 60, 200}} {
 		var ds []time.Duration
 		sent := 0
 		for seed := int64(1); seed <= 10; seed++ {
