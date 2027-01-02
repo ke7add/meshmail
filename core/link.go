@@ -1554,7 +1554,7 @@ func (n *Node) mailMoving(p *port) bool {
 func (n *Node) mailOpen() bool {
 	now := n.L.Now()
 	for _, pl := range n.gr.plans {
-		if now.Sub(pl.moved) < 3*time.Minute {
+		if now.Sub(pl.moved) < 3*time.Minute && !pl.onlySilent() {
 			return true
 		}
 	}

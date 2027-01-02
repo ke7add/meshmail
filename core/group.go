@@ -65,7 +65,10 @@ const (
 	groupLate   = 500 * time.Millisecond  // an answer that cannot start within this of its slot is not sent
 	groupSpare  = 900 * time.Millisecond  // a slot is this much longer than the answer itself
 	groupAfter  = 400 * time.Millisecond  // and after the last one the sender listens this much longer
-	groupFind   = 12 * time.Second        // how long to look for stations nobody here knows, before the others get theirs
+	groupQuiet  = 15 * time.Minute        // a station not heard for so long has missed a call, and is most likely not there
+	groupThere  = 3 * time.Minute         // and one heard within this most likely is
+	groupSeek   = 30 * time.Second        // stations nobody here knows are looked for when the others have theirs, or after this
+	groupGather = 2 * time.Second         // when one of those is found, others have this long to be found too
 	groupNext   = 2500 * time.Millisecond // after the answers its sender goes on within this
 	groupGone   = 6 * time.Second         // if nothing more of it is heard for so long, it is over
 	groupKeeps  = 10 * time.Minute        // pieces that lead to nothing are dropped after this
@@ -85,7 +88,8 @@ type groups struct {
 	solo  map[MailID]bool // messages that go the ordinary way from now on
 	in    map[rxKey]*rxMail
 	took  map[MailID]*groupTook
-	take  *byte // set while a message out of a shared copy is being taken in: what became of it
+	wait  map[MailID]bool // messages for stations that are most likely not there, until the others have theirs
+	take  *byte           // set while a message out of a shared copy is being taken in: what became of it
 }
 
 // groupTook is what this station has answered for so far.
@@ -95,7 +99,7 @@ type groupTook struct {
 }
 
 func (n *Node) groupInit() {
-	n.gr = groups{busy: map[MailID]bool{}, solo: map[MailID]bool{}, in: map[rxKey]*rxMail{}, took: map[MailID]*groupTook{}}
+	n.gr = groups{busy: map[MailID]bool{}, solo: map[MailID]bool{}, wait: map[MailID]bool{}, in: map[rxKey]*rxMail{}, took: map[MailID]*groupTook{}}
 }
 
 // memberID is the number of the message for one of the addressees.
@@ -398,6 +402,7 @@ type groupPlan struct {
 	items []*Item
 	asked map[Addr]int // link tests so far
 	gone  map[Addr]bool
+	doubt map[Addr]bool // it did not answer a link test
 	outs  []*groupOut
 	over  bool
 	moved time.Time // when it began, or last sent something
@@ -412,48 +417,144 @@ func (n *Node) groupStart(it *Item) bool {
 	if n.gr.busy[it.Mail.ID] {
 		return true
 	}
-	pl := &groupPlan{n: n, id: it.Group.ID, asked: map[Addr]int{}, gone: map[Addr]bool{}, moved: n.L.Now()}
+	var items []*Item
 	for _, o := range n.Store.Items {
-		if o.Group != nil && o.Group.ID == pl.id && o.Box == it.Box && o.pending() && !n.gr.solo[o.Mail.ID] && !n.gr.busy[o.Mail.ID] && n.xfers[o.Mail.ID] == nil {
-			pl.items = append(pl.items, o)
+		if o.Group != nil && o.Group.ID == it.Group.ID && o.Box == it.Box && o.pending() && !n.gr.solo[o.Mail.ID] && !n.gr.busy[o.Mail.ID] && n.xfers[o.Mail.ID] == nil {
+			items = append(items, o)
 		}
 	}
-	if len(pl.items) < 2 {
+	if len(items) < 2 {
 		return false
 	}
-	slices.SortFunc(pl.items, func(a, b *Item) int { return a.Group.I - b.Group.I })
-	for _, o := range pl.items {
+	slices.SortFunc(items, func(a, b *Item) int { return a.Group.I - b.Group.I })
+	for _, o := range items {
 		n.gr.busy[o.Mail.ID] = true
-		o.Status, o.lastTry = Sending, n.L.Now()
 		o.retry.Stop()
 	}
-	n.gr.plans = append(n.gr.plans, pl)
-	if it.Box == Held {
-		pl.meet()
-		return true
-	}
-	// Some may be known to nobody here. They are looked for first.
-	left := 1
-	found := func(bool) {
-		if left--; left == 0 {
-			pl.meet()
+	// Nobody waits for a station that may not be there. Those heard lately get
+	// theirs first, then those not heard for long, and only then are those
+	// looked for whom nobody here knows.
+	var here, quiet, strange []*Item
+	for _, o := range items {
+		a, p, ok := n.nextHop(o.Mail.To, None)
+		switch {
+		case !ok:
+			strange = append(strange, o)
+		case n.L.Now().Sub(n.link(p, a).Heard) > groupQuiet:
+			quiet = append(quiet, o)
+		default:
+			here = append(here, o)
 		}
 	}
-	for _, o := range pl.items {
-		if _, _, ok := n.nextHop(o.Mail.To, None); !ok {
-			left++
-			n.step(o, "Looking for "+o.Mail.To.String())
-			n.search(o.Mail.To, found)
-		}
+	if len(here) == 0 {
+		here, quiet = quiet, nil
 	}
-	n.after(groupFind, func() {
-		if left > 0 {
-			left = 0
-			pl.meet()
-		}
-	})
-	found(true)
+	n.groupGo(here)
+	n.groupAside(here, quiet, 0, n.groupGo)
+	n.groupAside(here, strange, groupSeek, n.groupSearch)
 	return true
+}
+
+// groupGo sends messages that belong together to stations there is a way to:
+// in one copy, or a single one the ordinary way.
+func (n *Node) groupGo(items []*Item) {
+	if len(items) == 1 {
+		n.groupAlone(items[0])
+	}
+	if len(items) < 2 {
+		return
+	}
+	pl := &groupPlan{n: n, id: items[0].Group.ID, items: items, asked: map[Addr]int{}, gone: map[Addr]bool{}, doubt: map[Addr]bool{}, moved: n.L.Now()}
+	for _, o := range items {
+		n.gr.busy[o.Mail.ID] = true
+		o.Status, o.lastTry = Sending, n.L.Now()
+	}
+	n.gr.plans = append(n.gr.plans, pl)
+	pl.meet()
+}
+
+// groupAlone lets a message go the ordinary way from now on.
+func (n *Node) groupAlone(it *Item) {
+	delete(n.gr.busy, it.Mail.ID)
+	n.gr.solo[it.Mail.ID] = true
+	n.startIn(it, 0)
+}
+
+// groupOpen says whether a message is still on its way out.
+func (n *Node) groupOpen(it *Item) bool {
+	id := it.Mail.ID
+	return n.Store.Items[id] == it && it.pending() && (n.gr.busy[id] || n.xfers[id] != nil || n.gr.solo[id] && it.Tries == 0)
+}
+
+// groupAside keeps messages back until those in first are done with, or for
+// most at the longest if that is given, and then does with them what is next.
+func (n *Node) groupAside(first, rest []*Item, most time.Duration, next func([]*Item)) {
+	if len(rest) == 0 {
+		return
+	}
+	since := n.L.Now()
+	open := func(it *Item) bool { return n.groupOpen(it) }
+	for _, it := range rest {
+		n.gr.busy[it.Mail.ID], n.gr.wait[it.Mail.ID] = true, true
+		it.Status = Sending
+		it.retry.Stop()
+		if slices.ContainsFunc(first, open) {
+			n.step(it, "The others get theirs first, as "+it.Mail.To.String()+" has not been heard lately")
+		}
+	}
+	var look func()
+	look = func() {
+		// A search also lets a line of chat that waits go first.
+		lines := most > 0 && slices.ContainsFunc(n.ports, (*port).linesFirst)
+		if (lines || slices.ContainsFunc(first, open)) && (most == 0 || n.L.Now().Sub(since) < most) {
+			n.after(500*time.Millisecond, look)
+			return
+		}
+		var left []*Item
+		for _, it := range rest {
+			delete(n.gr.wait, it.Mail.ID)
+			if n.Store.Items[it.Mail.ID] == it && it.pending() {
+				left = append(left, it)
+			} else {
+				delete(n.gr.busy, it.Mail.ID)
+			}
+		}
+		next(left)
+	}
+	look()
+}
+
+// groupSearch looks for the stations of messages nobody here knows a way for.
+// Those found at about the same time get one copy.
+func (n *Node) groupSearch(items []*Item) {
+	var found []*Item
+	for _, it := range items {
+		it.lastTry = n.L.Now()
+		n.step(it, "Looking for "+it.Mail.To.String())
+		n.search(it.Mail.To, func(ok bool) {
+			if !n.gr.busy[it.Mail.ID] {
+				return
+			}
+			if _, _, way := n.nextHop(it.Mail.To, None); !ok || !way {
+				n.groupAlone(it) // and that says what comes of it
+				return
+			}
+			if found = append(found, it); len(found) > 1 {
+				return
+			}
+			n.after(groupGather, func() {
+				now := slices.DeleteFunc(found, func(it *Item) bool {
+					gone := n.Store.Items[it.Mail.ID] != it || !it.pending()
+					if gone {
+						delete(n.gr.busy, it.Mail.ID)
+					}
+					return gone
+				})
+				found = nil
+				n.groupGo(now)
+			})
+		})
+	}
 }
 
 // by sorts the messages by the radio and the station each would go to next:
@@ -509,13 +610,38 @@ func (pl *groupPlan) meet() {
 		if short {
 			break
 		}
-		for _, a := range sortedAddrs(to[p]) {
-			_, known := n.readsGroups(a)
+		ask := sortedAddrs(to[p])
+		heard := func(a Addr) (t time.Time) {
+			if lk := n.link(p, a); lk != nil {
+				t = lk.Heard
+			}
+			return t
+		}
+		// First those heard last, and a second time only when all have been asked.
+		slices.SortStableFunc(ask, func(a, b Addr) int {
+			if d := pl.asked[a] - pl.asked[b]; d != 0 {
+				return d
+			}
+			return heard(b).Compare(heard(a))
+		})
+		unsure := func(a Addr) (known, yes bool) {
+			_, known = n.readsGroups(a)
 			lk := n.link(p, a)
 			_, rated := p.m.(Rated)
 			long := rated && n.Cfg.Wide && len(pl.items[0].Mail.Body) > 2*n.long() &&
 				lk != nil && (lk.TheirAt.IsZero() || n.L.Now().Sub(lk.TheirAt) > reportAge)
-			if (known && !long) || pl.asked[a] >= 2 {
+			return known, !known || long
+		}
+		ready := slices.ContainsFunc(ask, func(a Addr) bool { _, yes := unsure(a); return !yes })
+		for _, a := range ask {
+			known, yes := unsure(a)
+			if yes && pl.asked[a] == 1 && ready && n.L.Now().Sub(heard(a)) > groupThere {
+				// Most likely it is not there, and the others do not wait for
+				// it. It is named all the same: one test may just get lost.
+				pl.doubt[a] = true
+				continue
+			}
+			if !yes || pl.asked[a] >= 2 {
 				if !known {
 					pl.gone[a] = true // it does not answer
 				}
@@ -547,6 +673,17 @@ func (pl *groupPlan) meet() {
 	for _, s := range outs {
 		s.begin()
 	}
+}
+
+// onlySilent says whether those who are there have theirs, and what is left is
+// asking stations that have not said a word. Nobody's line waits for that.
+func (pl *groupPlan) onlySilent() bool {
+	for _, s := range pl.outs {
+		if !s.over && (!s.met || slices.ContainsFunc(s.to, func(t *groupTo) bool { return !t.done && t.heard })) {
+			return false
+		}
+	}
+	return len(pl.outs) > 0
 }
 
 func sortedAddrs[V any](m map[Addr]V) []Addr {
@@ -588,6 +725,22 @@ func (pl *groupPlan) end() {
 		}
 		return false
 	}
+	// Those who did not answer come after those who did.
+	silent := func(it *Item) bool {
+		for _, s := range pl.outs {
+			for _, t := range s.to {
+				if slices.Contains(t.items, it) {
+					return !t.heard
+				}
+			}
+		}
+		a, _, _ := n.nextHop(it.Mail.To, None)
+		return a == None || pl.gone[a]
+	}
+	if len(pl.outs) == 0 {
+		d = 0
+	}
+	var first, rest []*Item
 	for _, it := range pl.items {
 		delete(n.gr.busy, it.Mail.ID)
 		if it.pending() && n.Store.Items[it.Mail.ID] == it {
@@ -602,10 +755,21 @@ func (pl *groupPlan) end() {
 			}
 			n.gr.solo[it.Mail.ID] = true
 			it.Tries = 0
+			if silent(it) {
+				rest = append(rest, it)
+				continue
+			}
+			first = append(first, it)
 			n.startIn(it, d)
 			d += 2 * time.Second
 		}
 	}
+	n.groupAside(first, rest, 0, func(items []*Item) {
+		for i, it := range items {
+			delete(n.gr.busy, it.Mail.ID)
+			n.startIn(it, d+time.Duration(i)*2*time.Second)
+		}
+	})
 	n.groupReport(pl.id)
 }
 
@@ -650,6 +814,8 @@ type groupTo struct {
 	silent  int
 	stuck   int
 	replied bool // since it was last named
+	heard   bool // it has answered at least once
+	doubt   bool // it did not answer a link test, so the speed is that of the others
 	took    bool // it has said what it takes, and the rest goes another way
 	done    bool
 }
@@ -667,7 +833,7 @@ func (pl *groupPlan) out(p *port, to map[Addr][]*Item) *groupOut {
 	s := &groupOut{pl: pl, n: pl.n, p: p, top: 1 << 10}
 	var items []*Item
 	for _, a := range sortedAddrs(to) {
-		s.to = append(s.to, &groupTo{a: a, items: to[a], left: 1 << 30})
+		s.to = append(s.to, &groupTo{a: a, items: to[a], left: 1 << 30, doubt: pl.doubt[a]})
 		items = append(items, to[a]...)
 		for _, it := range to[a] {
 			if a == it.Mail.To {
@@ -706,7 +872,12 @@ func (s *groupOut) speed() (step int, low float64, said bool) {
 		return 0, 0, false
 	}
 	step, low, said = min(s.top, r.Steps()), 99, true
-	for _, t := range s.active() {
+	all := s.active()
+	sure := slices.ContainsFunc(all, func(t *groupTo) bool { return !t.doubt || t.heard })
+	for _, t := range all {
+		if sure && t.doubt && !t.heard {
+			continue
+		}
 		step = min(step, s.n.rung(s.p, t.a))
 		lk := s.n.link(s.p, t.a)
 		if lk == nil || lk.TheirAt.IsZero() || s.n.L.Now().Sub(lk.TheirAt) > reportAge || s.n.L.Now().Before(lk.NoQuick) {
@@ -765,7 +936,7 @@ func (s *groupOut) send() {
 	if t := s.strange(); t != nil {
 		s.pl.asked[t.a]++
 		s.n.probe(s.p.i, t.a, HeaderSize+60, true, func(ok, _ bool, _ float64) {
-			if reads, known := s.n.readsGroups(t.a); known && !reads || !known && s.pl.asked[t.a] > 2 {
+			if reads, known := s.n.readsGroups(t.a); known && !reads || !known && (s.pl.asked[t.a] > 2 || s.met && s.pl.asked[t.a] > 1) {
 				t.done = true
 			}
 			if !s.over {
@@ -988,7 +1159,7 @@ func (s *groupOut) answers(checks int) {
 			t.need[0] = true // names and text were one frame, so it has missed both
 			s.plain = true
 		}
-		if t.silent >= groupSilent && (s.met || t.silent >= groupDeaf) || t.stuck >= groupStuck {
+		if t.silent >= groupSilent && (s.met || t.silent >= groupDeaf) || t.doubt && !t.heard && s.met && t.silent >= groupSilent-1 || t.stuck >= groupStuck {
 			t.done = true
 			n.logf("%s does not answer the copy for several stations, so it gets its own", t.a)
 		}
@@ -1181,7 +1352,7 @@ func (n *Node) onGroupAnswer(p *port, f *Frame, r reader) {
 	if t == nil {
 		return
 	}
-	t.replied, t.silent = true, 0
+	t.replied, t.heard, t.silent = true, true, 0
 	s.talk = s.talk || talk > 0
 	if len(s.asked) > 0 && !slices.ContainsFunc(s.asked, func(t *groupTo) bool { return !t.replied }) {
 		s.tm.Stop()
@@ -1584,7 +1755,7 @@ func (n *Node) groupOn(p *port) bool {
 }
 
 // groupMoving says whether a message for several stations is under way from here.
-func (n *Node) groupMoving() bool { return len(n.gr.plans) > 0 }
+func (n *Node) groupMoving() bool { return len(n.gr.plans)+len(n.gr.wait) > 0 }
 
 func (n *Node) expireGroups() {
 	now := n.L.Now()

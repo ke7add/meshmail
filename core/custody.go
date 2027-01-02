@@ -303,7 +303,18 @@ func (n *Node) start(it *Item) {
 	for _, p := range n.ports {
 		load = max(load, p.load())
 	}
-	if len(n.xfers)+len(n.gr.plans) >= maxTransfers || load > 0.4 && it.Box == Held {
+	// A search for one station does not keep another that is there waiting.
+	_, _, way := n.nextHop(it.Mail.To, None)
+	busy := 0
+	for _, x := range n.xfers {
+		if x.began.IsZero() == !way {
+			busy++
+		}
+	}
+	if way {
+		busy += len(n.gr.plans)
+	}
+	if busy >= maxTransfers || load > 0.4 && it.Box == Held {
 		n.startIn(it, n.jitter(8000, 20000))
 		return
 	}

@@ -535,6 +535,15 @@ the two bytes that say which addressees it signed for, its key (32) and its
 signature (64). All of that is written as text in base 64, without `=` at the
 end, because mailboxes with an older version only keep mail that is text.
 
+**Stations that are missing.** Nothing of this shows in a frame, but it says
+who gets a copy when. Those heard in the last 15 minutes get theirs at once.
+Those not heard for longer come after them, in a copy of their own. Stations no
+way is known to are looked for (TFind) once the others have theirs, or after 30
+seconds. When one is found, the others have two seconds to be found too, and
+those get one copy together. Of those heard lately, one that does not answer its
+link test is named in the copy all the same, but the speed is that of the
+others, and after two calls without an answer it gets its own copy later.
+
 **Who reads this** shows in the second byte of flags of an acknowledgement. A
 station not heard from yet is asked with a link test first. Stations with an
 older version ignore type 16, and read an acknowledgement with that byte in it.

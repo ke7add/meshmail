@@ -587,6 +587,9 @@ piece that somebody missed is sent once more, for everyone who missed it.
   need 0.3.30 as well.
 - *A station with an older version*, or one that does not answer, gets its own
   copy by itself, the way mail always went.
+- *Nobody waits for a station that is missing.* Those heard lately get the
+  message first. Then those not heard for 15 minutes get theirs, and stations
+  nobody knows a way to are looked for.
 - *Everyone sees who else has it*: the message begins with "To:" and the
   callsigns. "Reply to all" answers all of them.
 - *On APRS* it works too. One copy goes to the iGate, which writes to each
