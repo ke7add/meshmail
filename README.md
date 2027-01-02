@@ -263,6 +263,10 @@ From 0.3.30:
 - When a line of chat has come but nobody has the page open at the other end, its
   writer is told so, and it does not go again and again.
 - A call ("hello") no longer runs into the answer to a line of chat.
+- Stations that are switched on at about the same moment find each other much
+  sooner. In simulation five or six stations took up to half an hour, and now
+  mostly three minutes.
+- A busy cloud no longer stands still for an hour or more with calls in its queue.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
