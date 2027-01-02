@@ -1,5 +1,6 @@
 "use strict";
-// Live chat: the Chat screen, and the count of new lines beside its name.
+// Live chat: the Chat screen, and the count of new lines beside its name and in
+// the browser tab.
 
 // The number of the last line seen is kept in this browser, for each callsign.
 const talkKey = () => "meshmail.chat." + S.settings.call;
@@ -11,7 +12,7 @@ function newTalk() {
   if (at > top || page === "chat" && document.visibilityState === "visible" && at < top) pref.set(talkKey(), at = top);
   const fresh = ls.filter(l => l.n > at && !l.mine);
   // A sound for what comes while this screen is not in view.
-  if (S.chat.in && rang && rang.call === S.settings.call && fresh.some(l => l.n > rang.n) && soundOn()) chime();
+  if (S.chat.in && rang && rang.call === S.settings.call && fresh.some(l => l.n > rang.n) && soundOn("chat")) chime("chat");
   rang = { call: S.settings.call, n: top };
   return fresh.length;
 }
@@ -71,7 +72,7 @@ show.chat = {
       real && c.txOff ? h("p", { class: "box" }, "Transmit is off, so you can only read along. Switch it on in Setup, Radio to take part.") : null]);
     put(C.who, v.who.map(w => [w.call, Math.floor(w.ago / 60)]), () => [h("h2", {}, "Who is here"),
       v.who.length ? h("div", { class: "present" }, v.who.map(w => h("div", { class: "row between" }, h("span", {}, mono(w.call), " ", h("span", { class: "note" }, "heard " + ago(w.ago))), btn("Message", () => write(w.call))))) :
-        h("p", { class: "note" }, "Nobody has been heard in the chat in the last half hour. Say hello: someone may be reading along.")]);
+        h("p", { class: "note" }, "Nobody else is in the chat as far as this station knows. Say hello: someone may be reading along.")]);
     put(C.set, [c.chat, v.hasHF, c.role, v.lines.length > 0, arm === "chat"], () => {
       const far = h("select", { "data-k": "chathops", onchange: () => { const n = +far.value; far.blur(); change({ chat: { hops: n } }); } },
         [[1, "Only stations that hear me directly"], [2, "Through one cloud"], [3, "Through two clouds"], [4, "Through three clouds"]].map(([n, t]) => h("option", { value: n }, t)));

@@ -26,7 +26,7 @@ import (
 	"meshmail/release"
 )
 
-var version = "0.3.26" // a test build may set another
+var version = "0.3.28" // a test build may set another
 
 //go:embed web
 var web embed.FS
@@ -192,9 +192,14 @@ func (a *App) routes() http.Handler {
 	page("/app.js", "app.js", "text/javascript; charset=utf-8")
 	page("/dashboard.js", "dashboard.js", "text/javascript; charset=utf-8")
 	page("/chat.js", "chat.js", "text/javascript; charset=utf-8")
+	page("/guide.js", "guide.js", "text/javascript; charset=utf-8")
 	page("/style.css", "style.css", "text/css; charset=utf-8")
 	page("/logo.svg", "logo.svg", "image/svg+xml")
-	page("/favicon.svg", "favicon.svg", "image/svg+xml")
+	icon, err := web.ReadFile("web/favicon.svg")
+	if err != nil {
+		log.Fatal(err)
+	}
+	m.HandleFunc("GET /favicon.svg", serveIcon(icon))
 	page("/apple-touch-icon.png", "apple-touch-icon.png", "image/png")
 	m.HandleFunc("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {})
 	m.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
@@ -258,9 +263,16 @@ func (a *App) routes() http.Handler {
 	})
 	// Room for the longest message even if JSON writes every character as six.
 	postUpTo(6*core.MaxBody+4096, "/api/send", func(b []byte) (any, error) {
-		var q struct{ To, Subject, Body string }
+		var q struct {
+			To, Subject, Body, Via string
+			APRS                   bool
+		}
 		if json.Unmarshal(b, &q) != nil {
 			return nil, errors.New("The message could not be read.")
+		}
+		if q.APRS {
+			id, err := a.SendAPRS(q.To, q.Via, q.Body)
+			return map[string]string{"id": id}, err
 		}
 		id, err := a.Send(q.To, q.Subject, q.Body)
 		return map[string]string{"id": id}, err

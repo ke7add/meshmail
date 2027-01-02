@@ -123,3 +123,54 @@ func TestBadSettings(t *testing.T) {
 		t.Error(fmt.Sprint(string(b)))
 	}
 }
+
+// The guide shows by itself for someone new, here or to a real radio, and not
+// for a station that was set up before there was one.
+func TestGuide(t *testing.T) {
+	a := newApp(t, t.TempDir(), "")
+	if a.State("").Settings.Guide {
+		t.Error("before there is a callsign")
+	}
+	try := func(set string, want bool) {
+		t.Helper()
+		if err := a.Change([]byte(set)); err != nil {
+			t.Fatal(err)
+		}
+		if s := a.State("").Settings; s.Guide != want || s.Mode == "radio" && !s.TxOff {
+			t.Errorf("after %s: guide %v, transmit off %v", set, s.Guide, s.TxOff)
+		}
+	}
+	try(`{"call":"W7AAA"}`, true)
+	try(`{"guide":false}`, false)
+	try(`{"mode":"radio","radio":{"kind":"kiss","addr":"127.0.0.1:1"}}`, true)
+	try(`{"guide":false}`, false)
+	try(`{"radio":{"kind":"kiss","addr":"127.0.0.1:1","ptt":"none"}}`, false)
+	try(`{"mode":"practice"}`, false)
+	try(`{"mode":"radio"}`, false)
+}
+
+// N0CALL is for practice: it never gets on a real radio, and never on the air.
+func TestNoCall(t *testing.T) {
+	a := newApp(t, t.TempDir(), "")
+	for _, c := range []string{"N0CALL", "n0call-7"} {
+		if a.Change([]byte(`{"call":"`+c+`","mode":"radio","radio":{"kind":"kiss","addr":"127.0.0.1:1"}}`)) == nil {
+			t.Error(c + " went on a real radio")
+		}
+		if err := a.Change([]byte(`{"call":"` + c + `","mode":"practice"}`)); err != nil {
+			t.Error(err)
+		}
+		if a.Change([]byte(`{"mode":"radio","radio":{"kind":"kiss","addr":"127.0.0.1:1"}}`)) == nil {
+			t.Error(c + " went from practice to a real radio")
+		}
+	}
+	if err := a.Change([]byte(`{"call":"QK1TST","mode":"radio","radio":{"kind":"kiss","addr":"127.0.0.1:1"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if a.Change([]byte(`{"call":"N0CALL"}`)) == nil {
+		t.Error("a station on a real radio became N0CALL")
+	}
+	a.set.Call, a.set.TxOff = "N0CALL", true // as an older version may have left it
+	if a.Change([]byte(`{"txOff":false}`)) == nil {
+		t.Error("N0CALL may transmit")
+	}
+}

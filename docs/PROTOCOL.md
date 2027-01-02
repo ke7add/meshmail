@@ -18,6 +18,9 @@ follows", so a type must be below 64.
 | 14 | TChat | live chat to everyone, always signed, passed on by clouds | keyboard chat, from 0.3.26 |
 | 15-63 | - | | free |
 
+From 0.3.28 chat may leave in one transmission with mail, just ahead of a
+piece or of an answer. It is then marked `0x40` like a piece of a run.
+
 A new type that is not urgent must wait while mail is moving (`mailMoving`
 in `core/link.go`), both before it is queued and in the queue.
 
@@ -47,19 +50,105 @@ a new frame type needs none if older stations can simply ignore it.
 
 Attached files are text blocks in an ordinary message and use no number.
 
+Messages to and from APRS are ordinary mail (kind 0) too, from 0.3.28. They use
+no number. Their first line says what they are, and older versions show it:
+
+| First line | From | Meaning |
+|---|---|---|
+| `@aprs KE7ADD-4` | a station, to an iGate | pass the rest on to KE7ADD-4 on APRS |
+| `@from aprs KE7ADD-4 01` | an iGate, to a station | KE7ADD-4 on APRS wrote the rest, and numbered it 01. The signature is the iGate's |
+| `@status aprs confirmed 0123456789abcdef` | an iGate, to a station | that message of yours was confirmed; or `failed`, with the reason in the rest |
+
+The message number (ID) of `@from` mail is made from what it says, so two iGates
+give it the same one and every version takes it once: the first 8 bytes of the
+SHA-256 of `from aprs`, the sender, the addressee, the sender's number up to a
+`}`, the text and the day (Unix time / 86400; without a number, / 300), with a
+line feed between them. The `aprs` may become the name of another network later.
+
 ## Inside other payloads
 
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer" | flags 2-128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
-| TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left" | 5-255 |
+| TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
+| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5 | 4, 8, 16, 32, 64, 128 |
+| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5 | 2, 4, 8, 16, 32, 64, 128 |
+| TChat line number in a receipt | up to `0xFDFFFFFF` a line; from 0.3.28: top byte `0xFF` the packs held, `0xFE` what the sender is (see "A busy chat") | |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
+
+## A busy chat
+
+From 0.3.28 several lines go in one frame, and one station hands out turns. A
+frame of kind 5 is a TChat frame to everyone with a hop limit of 1 and without
+a signature of its own. Each line in it is signed by the station that wrote it,
+exactly as if it had come alone, and is checked the same way. Numbers are big
+end first.
+
+| Bytes | What |
+|---|---|
+| 1 | 5 |
+| 1 | `0x10` |
+| 1 | flags: 1 turns follow; 2 the turns only say who has what, and nobody is to answer |
+| 4, if flag 1 | number of this pack, which comes round after 255; length of a long and of a short turn in 1/10 s; count of turns |
+| 10 for each turn | station (7); 1 for a long turn, 0 for a short one; which of the 16 packs before this one it is known to have (2), lowest bit for the newest |
+| 14 and more for each line | station that wrote it (7), frame ID (4), hop limit (1), length of what follows (2), then the signed contents of its TChat frame |
+
+A line of length 0 is only named: all should have heard it, and one that has
+not says so by leaving the pack out of its receipt. Receipts alone (kind 2) can
+stand in a pack too.
+
+**Turns.** They follow one another from the end of the pack, 50 ms after it. A
+station starts only within its own turn and when the channel is clear. In a
+short turn it sends its receipt, or a line that it has just been given. The
+leader goes again after the last turn. When nothing has come from it 2.5 s
+after that, anyone may speak. In a pack with no turns and without flag 2, another
+pack follows at once.
+
+**Who leads.** A cloud before others, then by callsign, each 4 s after the one
+before, or 1.5 s if it has led within the last 3 minutes. A station leads only when it can hear everyone it chats with, and one
+that is not a cloud leads beside its cloud only when that one led before and has
+twice left a line unanswered. It gives the lead up to one that comes before it. After two
+rounds in which nobody at all answered it stops, and begins again 1 to 9 s later.
+
+**One at a time.** Turns make people wait, so they are given only when lines meet:
+for 45 s after one had to be sent again, while someone has more to say, or when
+more than one line waits. Otherwise the leader sends a pack with flag 2, within a second
+of each line, which says that it has it. Anyone may speak after that. A station
+that misses a line named there, or the pack before, says so within about a
+second and the leader sends the line in full. With up to three others in the
+chat, or five when everyone hears everyone, the rest give their receipts once
+nobody has said anything for 9 s, in order of callsign, 2.1 s apart. Where not
+all hear each other they wait, and with up to three others the leader gives one
+round of turns for them after 12 s. A pack with no line in it needs no receipt. If
+the leader wrote the line itself and nobody has spoken or given a receipt 13 s
+after the pack, it sends the line again.
+
+**Receipts to the leader.** They take the form of the others, a station and four
+bytes. With the leader's call, `0xFF`, the number of its last pack, and two bytes
+for that one and the 15 before, lowest bit for the newest. With the sender's own
+call, `0xFE`, then flags, 1 it has more to say, 2 it hears everyone itself and 4 this line
+has gone before,
+then two bytes for how many others it chats with. Versions before 0.3.28 take
+them for lines they do not know and leave them alone.
+
+**Beside older versions.** A station shows that it reads kind 5 by flag 2 of "I
+am here", by the byte after receipts alone, and by the `0xFE` receipt in a line.
+While anyone in the chat has sent one of these without it, no pack is sent and
+all goes as in 0.3.26. A few words that fit the short frame only without the
+`0xFE` receipt go without it if the station has said the same within ten minutes,
+and say nothing about which version it is. The same holds on HF and for a station that chats on more
+than one radio.
+
+The turns and who has what are not signed, as the link's acknowledgements are
+not. A forged one can waste time or show a wrong "got by", but it cannot put a
+word in anyone's mouth.
 
 ## Reading the sender's callsign
 

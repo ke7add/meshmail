@@ -17,11 +17,16 @@ type trio struct {
 	rng   *rand.Rand
 	start time.Time
 	blind time.Duration // how long after another keys up a station can tell
+	snr   float64       // what each measures of the others
 	noise float64       // the share of full-size pieces that noise spoils
 	ends  []*trioLink
 	node  []*core.Node
 	log   []airFrame
+	lose  func(*core.Frame) bool // frames that nobody gets
+	deaf  map[[2]int]bool        // pairs that do not hear each other
 }
+
+func (a *trio) hears(i, j int) bool { return !a.deaf[[2]int{min(i, j), max(i, j)}] }
 
 type trioLink struct {
 	*Link
@@ -45,7 +50,7 @@ func (k *trioLink) Busy() bool {
 	}
 	for _, o := range k.air.ends {
 		// A frame keeps the channel taken until the modem has delivered it.
-		if o != k && (o.chain || now.Before(o.until.Add(o.Lag()+20*time.Millisecond))) {
+		if o != k && k.air.hears(k.i, o.i) && (o.chain || now.Before(o.until.Add(o.Lag()+20*time.Millisecond))) {
 			if !now.Before(o.from.Add(k.air.blind)) {
 				return true
 			}
@@ -88,19 +93,27 @@ func (k *trioLink) send(data []byte, m mode, more bool, done func()) {
 	a.log = append(a.log, airFrame{begin.Sub(a.start), end.Sub(a.start), k.i, f, len(data), false})
 	a.l.After(end.Sub(now)+k.Lag(), func() {
 		x := &a.log[n]
+		var met []int
 		for j := max(0, n-40); j < len(a.log); j++ {
 			if y := a.log[j]; y.from != x.from && y.at < x.until && x.at < y.until {
-				x.lost = true
-				return
+				if len(a.deaf) == 0 {
+					x.lost = true
+					return
+				}
+				met = append(met, y.from)
 			}
 		}
-		if len(data) > 1000 && a.rng.Float64() < a.noise {
+		if len(data) > 1000 && a.rng.Float64() < a.noise || a.lose != nil && a.lose(f) {
 			x.lost = true
 			return
 		}
 		for _, o := range a.ends {
-			if o != k {
-				o.rx(core.Rx{Data: data, SNR: 27.5 + a.rng.NormFloat64()*0.7})
+			if o != k && a.hears(k.i, o.i) {
+				if slices.ContainsFunc(met, func(j int) bool { return j == o.i || a.hears(j, o.i) }) {
+					x.lost = true
+					continue
+				}
+				o.rx(core.Rx{Data: data, SNR: a.snr + a.rng.NormFloat64()*0.7})
 			}
 		}
 	})
@@ -112,8 +125,12 @@ func (k *trioLink) send(data []byte, m mode, more bool, done func()) {
 }
 
 func newTrio(t *testing.T, seed int64, blind time.Duration, calls ...string) *trio {
+	return newParty(t, seed, blind, nil, calls...)
+}
+
+func newParty(t *testing.T, seed int64, blind time.Duration, deaf map[[2]int]bool, calls ...string) *trio {
 	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
-	a := &trio{l: core.NewLoop(start), rng: rand.New(rand.NewSource(seed)), start: start, blind: blind}
+	a := &trio{l: core.NewLoop(start), rng: rand.New(rand.NewSource(seed)), start: start, blind: blind, deaf: deaf, snr: 27.5}
 	for i, c := range calls {
 		st, _ := core.OpenStore(t.TempDir())
 		rc := Config{Call: c, TxDelay: 100, FastAt: 15}
@@ -130,7 +147,7 @@ func newTrio(t *testing.T, seed int64, blind time.Duration, calls ...string) *tr
 	}
 	a.run(6 * time.Minute)
 	for i, n := range a.node {
-		if len(n.Snapshot().Neighbors) < len(calls)-1 {
+		if len(deaf) == 0 && len(n.Snapshot().Neighbors) < len(calls)-1 {
 			a.run(6 * time.Minute)
 			if len(n.Snapshot().Neighbors) < len(calls)-1 {
 				t.Logf("seed %d: %s has not met them all", seed, calls[i])

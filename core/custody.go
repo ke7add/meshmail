@@ -53,6 +53,7 @@ type Item struct {
 	Receipted bool      `json:"receipted,omitempty"`
 	Withdrawn bool      `json:"withdrawn,omitempty"` // a bulletin its author has taken back
 	N         uint64    `json:"n,omitempty"`         // order of arrival here, whatever any clock says
+	Outside   *OutState `json:"outside,omitempty"`   // to or from APRS, see outside.go
 	retry     *Timer
 	lastTry   time.Time
 }
@@ -95,14 +96,26 @@ func (n *Node) Compose(to Addr, subject, body string) (*Item, error) {
 	return n.post(&Mail{Kind: KindMail, To: to, Subject: subject, Body: body})
 }
 
-func (n *Node) post(m *Mail) (*Item, error) {
-	if _, err := rand.Read(m.ID[:]); err != nil {
-		return nil, err
+// sign makes a message this station's own. It gets a number if it has none.
+func (n *Node) sign(m *Mail) error {
+	if m.ID == (MailID{}) {
+		if _, err := rand.Read(m.ID[:]); err != nil {
+			return err
+		}
 	}
 	m.From = n.Cfg.Call
 	m.Time = n.L.Stamp().Unix()
 	m.Sign(n.Store.Key())
-	it := &Item{Mail: m, Box: Sent, Status: Waiting, Since: n.L.Stamp(), Read: true}
+	return nil
+}
+
+func (n *Node) post(m *Mail) (*Item, error) { return n.postItem(m, nil) }
+
+func (n *Node) postItem(m *Mail, out *OutState) (*Item, error) {
+	if err := n.sign(m); err != nil {
+		return nil, err
+	}
+	it := &Item{Mail: m, Box: Sent, Status: Waiting, Since: n.L.Stamp(), Read: true, Outside: out}
 	n.step(it, "Signed and saved on this computer")
 	if err := n.Store.Save(it); err != nil {
 		return nil, errors.New("The message could not be saved, so it was not sent: " + err.Error())
@@ -227,13 +240,16 @@ type xfer struct {
 	places   []Addr // mailboxes to try if the addressee cannot be reached
 	started  bool
 	over     bool
+	moves    int           // times it went on by another radio or another way
 	big      bool          // cut into full-size pieces for a fast link
 	round    int           // counts the cuts
 	wasBig   bool          // and has been at some time: fast pieces were tried
 	probes   int           // times the link was measured before cutting
+	by       *port         // the radio it goes by
 	cut      int           // the frame size it was cut for, when big
 	ran      bool          // the piece before this one went unacknowledged, in a run
 	stumbled int           // lost pieces on the links to the target when it was cut
+	moved    time.Time     // when a piece of it was last queued
 	began    time.Time     // when it was last cut and started
 	runAir   time.Duration // time on the air of the run of pieces now going
 	yield    bool          // the run was ended to let others in
@@ -313,6 +329,9 @@ const dataHeader = 8 + 2 // message number, piece, pieces
 
 func (x *xfer) begin() {
 	x.timer.Stop()
+	if x.barred() {
+		return
+	}
 	it := x.it
 	b := []byte{byte(len(it.Trail))}
 	for _, a := range it.Trail {
@@ -329,6 +348,9 @@ func (x *xfer) begin() {
 	}
 	size := n.long() - HeaderSize - dataHeader
 	x.big = false
+	if _, p, ok := n.nextHop(x.target, None); ok {
+		x.goesBy(p)
+	}
 	if nh, p, ok := n.nextHop(x.target, None); ok && nh == x.target && len(b) > size {
 		// Straight to a neighbour, and more than one sturdy piece. If that
 		// station has not said lately how well it hears us, ask first: one
@@ -399,6 +421,21 @@ func (x *xfer) begin() {
 	x.next()
 }
 
+// afterAnother says whether another long message to the same station has to
+// finish first. With their runs in turn, the far station grew tired of waiting
+// for the one that stood still, and its reminders ran into others' frames.
+func (x *xfer) afterAnother() bool {
+	if !x.moved.IsZero() || len(x.frags) < longPieces {
+		return false
+	}
+	for _, y := range x.n.xfers {
+		if y != x && y.target == x.target && !y.over && !y.moved.IsZero() && len(y.frags) >= longPieces && x.n.L.Now().Sub(y.moved) < time.Minute {
+			return true
+		}
+	}
+	return false
+}
+
 func (x *xfer) next() {
 	if x.over {
 		return
@@ -407,18 +444,34 @@ func (x *xfer) next() {
 		x.wait()
 		return
 	}
+	if d := x.n.roomTill.Sub(x.n.L.Now()); d > 0 && !x.ran {
+		// Another message of ours has just left others a moment to send.
+		x.timer.Stop()
+		x.timer = x.n.after(d+x.n.jitter(0, 200), x.next)
+		return
+	}
+	if !x.ran && x.afterAnother() {
+		x.timer.Stop()
+		x.timer = x.n.after(x.n.jitter(500, 1000), x.next)
+		return
+	}
 	if x.board != nil && !x.ran && x.n.mailUnderWay() {
 		// Private mail goes first. A run already on the air is finished.
 		x.timer.Stop()
 		x.timer = x.n.after(x.n.jitter(2000, 4000), x.next)
 		return
 	}
-	if x.faster() {
-		x.begin()
+	nh0, p0, hop0 := x.n.nextHop(x.target, None)
+	if hop0 {
+		x.goesBy(p0)
+	}
+	if x.faster() || x.big && hop0 && nh0 != x.target {
+		x.begin() // also when it now goes through a cloud, in pieces any link takes
 		return
 	}
 	i := x.todo[0]
 	x.hi = max(x.hi, i+1)
+	x.moved = x.n.L.Now()
 	target := x.target
 	b := append([]byte(nil), x.it.Mail.ID[:]...)
 	b = append(b, byte(i), byte(len(x.frags)))
@@ -434,7 +487,7 @@ func (x *xfer) next() {
 		// next run other stations get a moment to send theirs: a short
 		// message does not wait behind the whole of a long one, and two
 		// stations with long ones take turns.
-		if x.runAir += p.air(len(b)+40, true); x.runAir > maxRun {
+		if x.runAir += p.air(len(b)+40, true); x.runAir > x.n.runMost(target) {
 			more, x.yield, x.runAir = false, true, 0
 		}
 	} else {
@@ -461,6 +514,14 @@ func (x *xfer) next() {
 				x.begin()
 				return
 			}
+			if nh, p, hop := x.n.nextHop(target, None); hop && (nh != nh0 || p != p0) && x.moves < 6 {
+				// That station or cloud stopped answering, but there is
+				// another radio or another way.
+				x.moves++
+				x.ran, x.runAir = false, 0
+				x.next()
+				return
+			}
 			x.failed(x.n.whyNot(target), x.n.homeOf(target))
 			return
 		}
@@ -473,12 +534,13 @@ func (x *xfer) next() {
 			}
 			if yield := x.yield; yield {
 				x.yield = false
-				x.gave = x.n.L.Now()
-				if x.n.othersNear(target) {
+				if x.n.roomWanted(x, target) {
 					x.timer.Stop()
 					// Longer than the latest moment a waiting station starts
 					// (see receive), plus the time it takes to hear that it has.
-					x.timer = x.n.after(x.n.jitter(2300, 2700), func() {
+					wait := x.n.jitter(2800, 3000)
+					x.n.leaveRoom(target, wait)
+					x.timer = x.n.after(wait, func() {
 						if !x.over && x.target == target {
 							x.next()
 						}
@@ -492,6 +554,16 @@ func (x *xfer) next() {
 	if !ok {
 		x.failed(x.n.whyNot(target), x.n.homeOf(target))
 	}
+}
+
+// goesBy notes the radio a message goes by. On another than before nothing is
+// known yet of how fast it can go: that fast pieces failed on the old one,
+// perhaps because its band died, must not keep it slow here.
+func (x *xfer) goesBy(p *port) {
+	if x.by != nil && x.by != p {
+		x.wasBig, x.probes = false, 0
+	}
+	x.by = p
 }
 
 // lostSince says whether any of the pieces a list has just named as missing
@@ -545,6 +617,10 @@ func (x *xfer) wait() {
 		}
 		x.polls++
 		if x.polls >= 3 {
+			if x.n.goStraight(x.target) {
+				x.begin()
+				return
+			}
 			x.failed(whySilent, None)
 			return
 		}
@@ -638,8 +714,8 @@ func (n *Node) onUnreach(f *Frame) {
 	delete(n.learn, dst)
 	n.boardUnreach(dst)
 	for _, x := range n.sortedXfers() {
-		if x.target != dst || x.over {
-			continue
+		if x.target != dst || x.over || len(x.frags) == 0 {
+			continue // or it is still asking for the way or the speed, and has sent nothing
 		}
 		// When the notice is from our own mailbox there is nothing to wait
 		// for: the mail goes there next, and the mailbox keeps trying.
@@ -657,6 +733,11 @@ func (n *Node) onUnreach(f *Frame) {
 					x.next()
 				}
 			})
+			continue
+		}
+		if n.goStraight(dst) {
+			n.step(x.it, "No way through the cloud, so straight to "+dst.String()+" on HF")
+			x.begin()
 			continue
 		}
 		x.failed(why, home)
@@ -729,6 +810,11 @@ func (n *Node) onStatus(f *Frame) {
 		if code == stAccepted && !r.bad {
 			n.lateReceipt(f.Src, id, r)
 		}
+		if it := n.Store.Items[id]; x == nil && code == stPartial && !r.bad && it != nil && it.pending() && f.Src == it.Mail.To && n.L.Now().Sub(it.lastTry) > 20*time.Second {
+			// It has part of a message that was put off, and asks for the
+			// rest: it can be reached after all.
+			n.startIn(it, n.jitter(1000, 3000))
+		}
 		return
 	}
 	it := x.it
@@ -782,7 +868,7 @@ func (n *Node) onStatus(f *Frame) {
 		if _, p, ok := n.nextHop(x.target, None); ok && p.otherAt.After(x.gave) {
 			x.gave = p.otherAt // another station has just had a turn
 		}
-		if n.L.Now().Sub(x.gave) > maxTurn && n.othersNear(x.target) {
+		if n.L.Now().Sub(x.gave) > n.turnMost(x.target) && n.othersNear(x.target) {
 			// One run after another was answered with a list, which the
 			// next piece follows at once. Were it always so, a short message
 			// from another station would wait for the end of this one. That
@@ -792,7 +878,9 @@ func (n *Node) onStatus(f *Frame) {
 			// answer no one else.
 			x.gave = n.L.Now()
 			target := x.target
-			x.timer = n.after(n.jitter(4200, 4600), func() {
+			wait := n.jitter(4900, 5100)
+			n.leaveRoom(x.target, wait)
+			x.timer = n.after(wait, func() {
 				if !x.over && x.target == target {
 					x.next()
 				}
@@ -805,6 +893,9 @@ func (n *Node) onStatus(f *Frame) {
 		x.next()
 		n.resent = !x.over
 	case stAccepted:
+		if len(x.frags) >= longPieces && n.othersNear(x.target) {
+			n.leaveRoom(x.target, n.jitter(4900, 5100)) // before the next message too
+		}
 		if nb := n.nb[x.target]; nb != nil {
 			for pi, lk := range nb.Links {
 				if lk == nil {
@@ -836,6 +927,7 @@ func (n *Node) onStatus(f *Frame) {
 		if it.Box == Held {
 			x.end()
 			n.logf("Delivered held mail to %s", it.Mail.To)
+			n.Store.markDone(id, n.L.Now()) // whoever missed our word may offer it again
 			n.Store.Remove(id)
 			return
 		}
@@ -920,6 +1012,7 @@ func (n *Node) delivered(it *Item, keyState string) {
 		return
 	}
 	n.Store.Save(it)
+	n.outsideDelivered(it)
 }
 
 // checkKey remembers the first key a callsign uses and notices a change.
@@ -1117,6 +1210,9 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 		n.startIn(it, n.jitter(30000, 60000))
 		return
 	}
+	if n.outsideMail(from, m, trail) {
+		return
+	}
 	switch m.Kind {
 	case KindMail:
 		it := &Item{Mail: m, Box: Inbox, Status: Received, Trail: trail, Since: n.L.Stamp(), KeyState: n.checkKey(m.From, m.Key)}
@@ -1149,6 +1245,10 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 			n.delivered(it, n.checkKey(m.From, m.Key))
 		} else if m.Kind == KindBounce && m.From == it.HeldAt {
 			it.Status = Expired
+			if it.fromOutside() {
+				n.stopOutside(it, m.From.String()+" kept it for a day without reaching "+it.Mail.To.String())
+				return
+			}
 			if it.Mail.Kind == KindBulletin {
 				n.step(it, "Not put up: "+m.From.String()+" held it, but "+it.Mail.To.String()+" did not answer for 14 days or did not take it")
 			} else {
@@ -1194,6 +1294,9 @@ func (n *Node) expireMail() {
 	now := n.L.Stamp()
 	for id, it := range n.Store.Items {
 		old := now.Sub(it.Since) > mailLife
+		if it.Box == Held && it.fromOutside() {
+			old = now.Sub(it.Since) > outLife // older than that it is of no use to anyone
+		}
 		switch {
 		case !old:
 		case it.Box == Trash:
@@ -1203,7 +1306,7 @@ func (n *Node) expireMail() {
 				x.end()
 			}
 			n.Store.Remove(id)
-			n.logf("Mail for %s expired after 14 days", it.Mail.To)
+			n.logf("Mail for %s was not delivered in time", it.Mail.To)
 			if it.Mail.Kind == KindMail || it.Mail.Kind == KindBulletin {
 				n.post(&Mail{Kind: KindBounce, To: it.Mail.From, Ref: id})
 			}

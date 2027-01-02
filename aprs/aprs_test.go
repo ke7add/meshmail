@@ -197,15 +197,15 @@ func TestFormat(t *testing.T) {
 func TestMotion(t *testing.T) {
 	r := report("W7BBB-9")
 	r.Motion, r.Speed, r.Course, r.High, r.Alt = true, 18.52, 88, true, 376.1
-	if l := r.packet("W7AAA"); l != "W7BBB-9>APZMSH,qAO,W7AAA:!4403.49N/12118.91W-088/036hello/A=001234!w3j!" {
+	if l := r.packet("W7AAA", false); l != "W7BBB-9>APZMSH,qAO,W7AAA:!4403.49N/12118.91W-088/036hello/A=001234!w3j!" {
 		t.Error(l)
 	}
 	r.Course, r.High = 359.8, false // north is 360
-	if l := r.packet("W7AAA"); !strings.Contains(l, "-360/036hello!w") {
+	if l := r.packet("W7AAA", false); !strings.Contains(l, "-360/036hello!w") {
 		t.Error(l)
 	}
 	r.Speed, r.Course = 0, 0
-	if l := r.packet("W7AAA"); !strings.Contains(l, "-000/000hello!w") {
+	if l := r.packet("W7AAA", false); !strings.Contains(l, "-000/000hello!w") {
 		t.Error(l)
 	}
 }

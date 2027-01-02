@@ -47,9 +47,12 @@ type txItem struct {
 	wideTries int
 	wide      bool
 	done      func(bool)
-	again     func()      // a position report or board frame: starts its wait over if mail begins to move while it is queued
-	turnAt    time.Time   // since when it has waited for another radio of this station
-	hold      func() bool // for a board frame, says whether it must wait
+	again     func()        // a position report or board frame: starts its wait over if mail begins to move while it is queued
+	turnAt    time.Time     // since when it has waited for another radio of this station
+	hold      func() bool   // for a board frame, says whether it must wait
+	rodes     int           // chat frames sent ahead of it
+	rode      bool          // chat has just gone ahead of it in the same transmission
+	make      func() *Frame // settles what goes only as it leaves, or nil for nothing after all
 }
 
 type airUse struct {
@@ -64,6 +67,7 @@ type port struct {
 	name     string
 	m        Modem
 	q        []*txItem
+	rides    []*txItem // chat waiting to go along with mail: see ride.go
 	sending  bool
 	waiting  *txItem
 	waitTm   *Timer
@@ -76,6 +80,8 @@ type port struct {
 	quiet    time.Time // the station just heard is still letting go of its transmitter until then
 	nav      time.Time // two other stations are in the middle of an exchange until then
 	otherAt  time.Time // when two other stations were last heard exchanging frames
+	pairAt   time.Time // when two others were last heard exchanging mail
+	gap      time.Time // two others who exchange mail leave room for a third to start until then
 	navFrom  Addr      // the station whose pieces were last overheard, and the one they were for
 	navTo    Addr
 	lost     int // frames in a row that went unanswered
@@ -86,11 +92,22 @@ type port struct {
 	idSince  time.Time // and has been since then
 	idTm     *Timer    // for what was sent since the last time
 	txOff    bool      // this radio only listens
+	band     Band      // which comes first; see bands.go
 	turns    bool      // it takes turns with the others that are so marked
 	runTill  time.Time // pieces of a run are still leaving until then
 	upAt     time.Time // when it was last reported ready, see PortUp
 	askedAt  time.Time // when it last called everyone
-	asks     int       // and how many of those calls asked for an answer
+	cloudAt  time.Time // when another backbone cloud was last heard here
+	// For a cloud's tables on HF; see tables.go.
+	told     map[Addr]advert    // routes as last told there
+	want     map[Addr]bool      // routes asked for from there
+	repeat   map[Addr]bool      // told once, and now to be said once more
+	askedHF  map[Addr]time.Time // when a route was last asked for there
+	askLater map[Addr]bool      // questions put off until they are allowed again
+	fullAt   time.Time          // when the whole table last went out
+	newsAt   time.Time          // and when any part of it did
+	newsTm   *Timer
+	asks     int // and how many of those calls asked for an answer
 }
 
 // Upper is an extra a real modem offers: whether it is running.
@@ -355,6 +372,7 @@ func (p *port) enqueue(t *txItem) {
 		if t.done != nil {
 			t.done(false)
 		}
+		p.kick() // a frame that went unanswered comes back here too, and the rest must still go
 		return
 	}
 	i := len(p.q)
@@ -401,6 +419,7 @@ func (p *port) heardAs(from Addr) []byte {
 func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
 	b = append(b, p.heardAs(f.Prev)...)
+	b = append(b, ackRides)
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
 }
@@ -424,7 +443,7 @@ func (p *port) kick() {
 	}
 	var gap time.Duration
 	switch {
-	case t.prio == prioAck:
+	case t.prio == prioAck || t.rode:
 		gap = 50 * time.Millisecond
 	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next):
 		// Only the two of us are about, so an unanswered frame met either
@@ -454,6 +473,8 @@ func (p *port) kick() {
 		} else {
 			gap = 300*time.Millisecond + p.n.jitter(0, 1200<<min(p.lost, 3))
 		}
+	case t.f.Type == TChat && t.tries == 0 && p.between():
+		gap = p.n.jitter(0, p.n.chatSpread()) // it still has to find a gap
 	case (t.quick || t.timed) && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
@@ -544,6 +565,14 @@ func (p *port) attempt() {
 		p.kick()
 		return
 	}
+	if d := p.n.roomTill.Sub(p.n.L.Now()); d > 0 && t.f.Type == TData && t.f.Src == p.n.Cfg.Call && !t.quick && p.n.burstTo(t.f.Next) {
+		p.tryTm = p.n.after(d+p.n.jitter(10, 100), p.attempt)
+		return
+	}
+	if d := p.chatWaits(t); d > 0 {
+		p.tryTm = p.n.after(d, p.attempt)
+		return
+	}
 	if now := p.n.L.Now(); now.Before(p.quiet) {
 		p.tryTm = p.n.after(p.quiet.Sub(now)+p.n.jitter(10, 40), p.attempt)
 		return
@@ -560,7 +589,7 @@ func (p *port) attempt() {
 		// moment. Looking again at well-spread times keeps them from all
 		// starting together.
 		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
-		if t.prio == prioAck {
+		if t.prio == prioAck || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
 			gap = p.n.jitter(60, 200)
 		} else if t.quick && t.tries == 0 && t.looks < 8 {
 			// The channel was handed to this station, and what it hears is
@@ -584,7 +613,17 @@ func (p *port) attempt() {
 		return
 	}
 	t.turnAt = time.Time{}
+	if p.rideBefore(t) {
+		return // and then this one follows at once
+	}
+	t.rode = false
 	p.q = p.q[1:]
+	if t.make != nil {
+		if t.f = t.make(); t.f == nil {
+			p.kick()
+			return
+		}
+	}
 	p.transmit(t)
 }
 
@@ -719,6 +758,9 @@ func (p *port) transmit(t *txItem) {
 			lk.sentStep, lk.sentAt = t.step, n.L.Now()
 		}
 	}
+	if r, ok := p.m.(Rated); ok && t.f.Type == TChat && t.f.NoAck {
+		send = func(done func()) { r.SendStep(data, 0, true, done) }
+	}
 	if t.wide6 {
 		send = func(done func()) { p.m.(Wide6er).Send6(data, t.six, done) }
 	}
@@ -730,7 +772,13 @@ func (p *port) transmit(t *txItem) {
 		p.sending = false
 		p.lastAir = n.L.Now()
 		p.runTill = time.Time{}
-		if t.f.NoAck && t.f.Type == TData {
+		if p.lastAir.Before(n.roomTill) && t.f.Type == TAck {
+			// Others start after this one.
+			if d := p.lastAir.Add(n.jitter(2900, 3100)); d.After(n.roomTill) {
+				n.roomTill = d
+			}
+		}
+		if t.f.NoAck {
 			// The modem may have been handed the piece and not sent it yet.
 			p.runTill = p.lastAir.Add(p.air(len(data), t.wide) + time.Second)
 		}
@@ -838,6 +886,9 @@ func (p *port) noAnswer(t *txItem, checks int) {
 	}
 	p.trace("unanswered", t.f, t.tries)
 	p.waiting = nil
+	if lk := p.n.link(p, t.f.Next); lk != nil && lk.away {
+		lk.need = lk.want
+	}
 	p.lost, p.lostAt = p.lost+1, p.n.L.Now()
 	if t.probe {
 		if t.done != nil {
@@ -845,6 +896,18 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		}
 		p.kick()
 		return
+	}
+	if lk := p.n.link(p, t.f.Next); lk != nil {
+		if lk.silent++; lk.silent >= goneQuiet && p.n.elsewhere(p, t.f.Next) {
+			lk.silent = 0
+			p.n.linkFailed(p, t.f.Next)
+			if t.done != nil {
+				t.done(false)
+			}
+			p.letGo(t.f.Next)
+			p.kick()
+			return
+		}
 	}
 	if t.wide6 {
 		// The wide layout did not get through. Back to the standard one for
@@ -927,7 +990,10 @@ func (n *Node) linkResult(p *port, a Addr, ok, wide bool) {
 	}
 	if ok {
 		lk.Quality += (1 - lk.Quality) * 0.15
-		lk.fails = 0
+		lk.fails, lk.silent = 0, 0
+		if lk.away {
+			n.answeredBack(p, a, lk)
+		}
 		if n.L.Now().Before(lk.DownUntil) {
 			lk.DownUntil = time.Time{} // it answered, so the link works after all
 			n.after(0, n.chooseHome)
@@ -946,6 +1012,10 @@ func (n *Node) linkResult(p *port, a Addr, ok, wide bool) {
 		return
 	}
 	lk.Quality -= lk.Quality * 0.15
+	if lk.Quality < poor && !lk.away && n.elsewhere(p, a) {
+		n.logf("%s loses most frames on %s, so mail goes by another radio for now", a, p.name)
+		n.setAway(p, a, lk, 3)
+	}
 }
 
 // linkFailed is called after four unanswered tries.
@@ -959,6 +1029,7 @@ func (n *Node) linkFailed(p *port, a Addr) {
 	// It may only have been a crowded channel, so look again soon, then less often.
 	lk.DownUntil = n.L.Now().Add(min(neighborExpiry, 40*time.Second<<min(lk.fails-1, 6)))
 	n.logf("%s did not answer on %s", a, p.name)
+	n.setAway(p, a, lk, 2)
 	if a == n.home || a == n.lostHome {
 		// Without this one we may be cut off, so check soon whether it is back.
 		n.lostHome = a
@@ -1285,10 +1356,13 @@ func (n *Node) cleanMessage(p *port, lk *Link, to Addr, pieces int) {
 // seconds alone was not enough: when a piece is lost, the gap before it is
 // sent again is longer than that.
 func (n *Node) mailMoving(p *port) bool {
+	return !p.lastMail.IsZero() && n.L.Now().Sub(p.lastMail) < 8*time.Second || n.mailOpen()
+}
+
+// mailOpen says whether this station is itself in the middle of a message. When
+// its last one has just ended, nothing of it will follow.
+func (n *Node) mailOpen() bool {
 	now := n.L.Now()
-	if !p.lastMail.IsZero() && now.Sub(p.lastMail) < 8*time.Second {
-		return true
-	}
 	for _, x := range n.xfers {
 		if !x.over && !x.began.IsZero() && now.Sub(x.began) < 3*time.Minute {
 			return true

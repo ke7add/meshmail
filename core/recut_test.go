@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMixedPieces: pieces of two cuts that have equally many arrive in every
@@ -112,5 +113,55 @@ func TestLateReceipt(t *testing.T) {
 	status(other, stAccepted, sign(other))
 	if len(it.Steps) != n {
 		t.Error("a second receipt was taken")
+	}
+}
+
+// TestUnreachBeforePieces: word that a station cannot be reached comes while
+// the message is still asking for the way. It has no pieces yet, and the whole
+// program stopped when it went to send the last of them again.
+func TestUnreachBeforePieces(t *testing.T) {
+	a := signNode(t, "QK1AAA")
+	to := MustAddr("QK2BBB")
+	it, err := a.Compose(to, "x", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &xfer{n: a, it: it, target: to}
+	a.xfers[it.Mail.ID] = x
+	a.onUnreach(&Frame{Type: TUnreach, Src: MustAddr("QA1RPT"), Payload: append(append([]byte{whyNoRoute}, to[:]...), None[:]...)})
+	a.L.RunUntil(a.L.Now().Add(40 * time.Second))
+	if x.over {
+		t.Error("the message was given up")
+	}
+}
+
+// TestDeliveredOnce: a cloud has delivered a message from its mailbox, and the
+// station that left it there never heard that the cloud took it. When that
+// station offers it again the cloud says yes, and does not deliver it again.
+func TestDeliveredOnce(t *testing.T) {
+	a, c := signNode(t, "QK1AAA"), signNode(t, "QR1CCC")
+	to := MustAddr("QK2BBB")
+	it, err := a.Compose(to, "x", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, whole := it.Mail.ID, append([]byte{0}, it.Mail.Encode()...)
+	offer := func() {
+		c.onData(&Frame{Type: TData, Src: a.Cfg.Call, Prev: a.Cfg.Call, Dst: c.Cfg.Call, Next: c.Cfg.Call,
+			Payload: append(append(append([]byte(nil), id[:]...), 0, 1), whole...)})
+	}
+	offer()
+	held := c.Store.Items[id]
+	if held == nil || held.Box != Held {
+		t.Fatal("the cloud did not take it into its mailbox")
+	}
+	c.xfers[id] = &xfer{n: c, it: held, target: to}
+	c.onStatus(&Frame{Type: TStatus, Src: to, Prev: to, Dst: c.Cfg.Call, Next: c.Cfg.Call, Payload: append(append([]byte(nil), id[:]...), stAccepted)})
+	if c.Store.Items[id] != nil {
+		t.Fatal("it is still there after delivery")
+	}
+	offer()
+	if c.Store.Items[id] != nil {
+		t.Error("the cloud took a message again that it has delivered")
 	}
 }

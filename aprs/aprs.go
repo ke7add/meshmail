@@ -1,7 +1,7 @@
 // Package aprs passes position reports from the mesh to APRS-IS, the network
-// of servers that aprs.fi and other maps read. It goes one way only: whatever
-// the server sends is thrown away, so nothing from the internet can reach a
-// transmitter through it.
+// of servers that aprs.fi and other maps read. Only if its owner switches that
+// on does it pass messages too, both ways. Otherwise whatever the server sends
+// is thrown away.
 package aprs
 
 import (
@@ -90,9 +90,13 @@ type Report struct {
 
 // packet writes a report as APRS-IS wants it: no time stamp, no messaging.
 // The login's own station goes in as an internet station. Everything else
-// is marked qAO, the mark for a gateway that cannot pass messages back.
-func (r Report) packet(login string) string {
+// is marked qAO, the mark for a gateway that cannot pass messages back, or qAR
+// for one that can.
+func (r Report) packet(login string, both bool) string {
 	path := "qAO," + login
+	if both {
+		path = "qAR," + login
+	}
 	if r.Call == login {
 		path = "TCPIP*"
 	}

@@ -47,6 +47,7 @@ type Settings struct {
 	APRS       aprsSettings     `json:"aprs"`
 	Board      core.BoardConfig `json:"board"` // the bulletin board, if this station is a cloud
 	Chat       core.ChatConfig  `json:"chat"`  // live chat
+	Guide      bool             `json:"guide"` // the first setup is still going on, so the dashboard shows what is next
 }
 
 type practiceStation struct {
@@ -115,7 +116,7 @@ func OpenApp(dir string) (*App, error) {
 		// that installs an update, which leaves transmit as the owner had
 		// it: Restart left a note saying it was on.
 		note := filepath.Join(dir, keepTxNote)
-		if b, err := os.ReadFile(note); err != nil || time.Since(noteTime(b)) > 10*time.Minute {
+		if b, err := os.ReadFile(note); err != nil || time.Since(noteTime(b)) > 10*time.Minute || noCall(a.set.Call) {
 			a.set.TxOff = true
 		} else {
 			a.set.TxOff = false
@@ -178,7 +179,7 @@ func (a *App) start() error {
 		e.loop = core.NewLoop(now)
 		e.guest = sim.Join(e.loop, s.Join, call.String(), role, s.Place)
 		for i, r := range e.guest.Radios {
-			ports = append(ports, core.Port{Name: sim.Bands(role)[i], Modem: r})
+			ports = append(ports, core.Port{Name: sim.Bands(role)[i], Modem: r, Band: simBand(sim.Bands(role)[i])})
 		}
 	} else {
 		// Let the made-up region run for a while first, so its repeaters have
@@ -201,7 +202,7 @@ func (a *App) start() error {
 		e.loop.RunUntil(now)
 		e.air.Loss = s.Loss
 		for _, b := range sim.Bands(role) {
-			ports = append(ports, core.Port{Name: b, Modem: e.air.Radio(b, sim.Site{X: place.X, Y: place.Y, Height: s.Role}, true)})
+			ports = append(ports, core.Port{Name: b, Band: simBand(b), Modem: e.air.Radio(b, sim.Site{X: place.X, Y: place.Y, Height: s.Role}, true)})
 		}
 	}
 	e.node = core.NewNode(e.loop, cfg, store, ports, now.UnixNano())
@@ -263,7 +264,7 @@ func (e *engine) powerOn(p *practiceStation, seed int64) {
 	for _, b := range sim.Bands(p.Role) {
 		r := e.air.Radio(b, sim.Site{X: p.X, Y: p.Y, Height: int(p.Role)}, true)
 		p.radios = append(p.radios, r)
-		ports = append(ports, core.Port{Name: b, Modem: r})
+		ports = append(ports, core.Port{Name: b, Band: simBand(b), Modem: r})
 	}
 	p.node = core.NewNode(e.loop, cfg, p.store, ports, seed)
 	if p.Call == "QK7PAL" {
@@ -449,6 +450,11 @@ func (a *App) Change(b []byte) error {
 		return errors.New("A transmit level test is running. Wait for it to finish, about two minutes.")
 	}
 	if next.Mode == "radio" {
+		// N0CALL is nobody's callsign, so it stays on the practice channel. One
+		// that is on a radio already may still change everything else.
+		if noCall(next.Call) && (old.Mode != "radio" || old.Call != next.Call || old.TxOff && !next.TxOff) {
+			return errors.New("N0CALL is only for the practice channel. To use a real radio, enter your own callsign.")
+		}
 		if old.Mode != "radio" || !slices.Equal(next.radios(), old.radios()) {
 			if err := next.checkRadios(&old); err != nil {
 				return err
@@ -459,7 +465,7 @@ func (a *App) Change(b []byte) error {
 			next.TxOff = true // going on a real radio always starts with transmit off
 			// So does everything that publishes a place, which may have been
 			// switched on only to try it.
-			next.APRS.Share, next.APRS.Gate = false, false
+			next.APRS.Share, next.APRS.Gate, next.APRS.Messages = false, false, false
 		}
 	}
 	// Only when it is being changed: nothing here may ever stand in the way
@@ -474,6 +480,9 @@ func (a *App) Change(b []byte) error {
 		if err := gps.CheckChoice(next.APRS.GPS, next.keyPorts()...); err != nil {
 			return err
 		}
+	}
+	if old.Call == "" || old.Mode != "radio" && next.Mode == "radio" && old.Radio.Kind == "" {
+		next.Guide = true // new here, or new to a real radio
 	}
 	next.Testing = old.Testing // only SetTesting changes it, and tells the updater
 	if next.Board != old.Board {
@@ -515,6 +524,7 @@ func (a *App) Change(b []byte) error {
 				// Places stay known over a change of setup, but not those
 				// of made-up stations once on a real radio.
 				os.Remove(filepath.Join(a.dir, "stations", call.String(), "positions.json"))
+				os.Remove(filepath.Join(a.dir, "stations", call.String(), "routes.json")) // nor made-up clouds
 			}
 		}
 		if err := a.start(); err != nil {
@@ -615,6 +625,25 @@ func (a *App) Send(to, subject, body string) (string, error) {
 	return id, err
 }
 
+// SendAPRS sends a message to somebody on APRS, through an iGate.
+func (a *App) SendAPRS(to, via, text string) (string, error) {
+	addr, err := core.ParseAddr(via)
+	if err != nil {
+		return "", fmt.Errorf("Check the callsign of the iGate: %w.", err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := ""
+	err = a.do(func(e *engine) error {
+		it, err := e.node.ComposeOutside(addr, to, text)
+		if err == nil {
+			id = it.Mail.ID.String()
+		}
+		return err
+	})
+	return id, err
+}
+
 func (a *App) Mail(action, id string) error {
 	var m core.MailID
 	if err := m.Parse(id); err != nil {
@@ -653,6 +682,16 @@ type mailView struct {
 	Read     bool        `json:"read"`
 	KeyState string      `json:"keyState"`
 	Steps    []core.Step `json:"steps"`
+	APRS     *aprsMail   `json:"aprs,omitempty"` // it is to or from somebody on APRS
+}
+
+// aprsMail is what the screens show of a message to or from APRS, in place of
+// its first line. What is from APRS is never to be shown as signed by them.
+type aprsMail struct {
+	From  bool   `json:"from"`
+	Call  string `json:"call"`
+	State string `json:"state"` // of one to APRS: waiting, confirmed or failed
+	Note  string `json:"note"`
 }
 
 type siteView struct {
@@ -887,4 +926,10 @@ func (a *App) Record(i int) (string, error) {
 		return "", errors.New("This needs a real radio with the built-in modem.")
 	}
 	return e.links[i].Record()
+}
+
+// noCall says whether a callsign is N0CALL, which belongs to nobody.
+func noCall(c string) bool {
+	c, _, _ = strings.Cut(c, "-")
+	return c == "N0CALL"
 }

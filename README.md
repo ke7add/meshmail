@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.26
+# SkyHop73 0.3.28
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.26_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.26_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.28_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.28_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -45,6 +45,17 @@ It runs in the background. Open http://127.0.0.1:8073 on that computer. To
 open the screens from another computer, set an address and a password in
 `/etc/default/meshmail`, then `sudo systemctl restart meshmail`. The password
 crosses your network unencrypted, so use this only on a network you trust.
+
+## First start
+
+SkyHop73 asks for your callsign and whether to start on the practice channel
+or with your radio. Then **Setup, Guide** shows what to do next, one step at a
+time, and the Dashboard shows the next step until you are through or hide it.
+On the practice channel the steps are to find a cloud, send a message, chat,
+and see mail wait for someone. With a radio they are the sound card, the
+keying, listening, turning transmit on, the transmit level test and a first
+hello. The guide never turns transmit on. That step is yours, after a short
+list of things to check, such as what your licence covers.
 
 ## Try this
 
@@ -67,6 +78,8 @@ first try with 0.3.24.
 You need an FM radio, a sound card interface between radio and computer, and
 a way to key the radio (most interfaces, such as the Masters Communications
 DRA, key through the sound chip).
+
+Setup, Guide leads you through this. By hand:
 
 1. Close any other program that uses the interface, such as VARA FM.
 2. In Setup, Station, set "Connect to" to "A real radio, through a modem"
@@ -188,6 +201,27 @@ From 0.3.26:
 - Fewer screens in the menu, and every setting in one place, under Setup.
 - The transmit level test shows again. 0.3.25 put stray text in its place.
 
+From 0.3.28:
+
+- Chat is much quicker beside long mail, and in a group. People come first now:
+  while they talk, long mail takes longer. See "Chat" below.
+- Chat repeats itself far less, most of all when a cloud's owner writes and when
+  people answer each other quickly. Update the cloud and its stations together:
+  one older station in the chat sends its lines more often and slows a group.
+- Messages to and from people on APRS. It is off until you turn it on: see
+  "Messages to and from APRS" below.
+- A station with several radios uses them in a fixed order: UHF, VHF high band,
+  VHF low band, HF. See "Several radios" below.
+- Clouds pick the quicker of two ways to another cloud, know their routes and
+  stations at once after a restart, and hardly ever send route tables over HF.
+  See "Routes between clouds" below.
+- A guided first setup, one step at a time.
+- Mail and chat each have their own sound and their own count in the browser
+  tab.
+- N0CALL works on the practice channel only.
+- A very busy cloud no longer stops sending on a radio until it is restarted,
+  and a rare crash while a cloud could not be reached is gone.
+
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
 
@@ -254,10 +288,54 @@ set in that modem. Every station on a channel must use the same modem.
 
 "Add a radio" in Setup, Radio gives the station another one,
 on another band or another frequency. Each has its own sound card, its own
-keying, and its own name. Mail goes out on the radio that gets it to the next
-station soonest, and moves over to another if that one stops working. A cloud
-with two radios passes mail from one to the other, so a station with only VHF
-can reach one that has only HF.
+keying, and its own name. A cloud with two radios passes mail from one to the
+other, so a station with only VHF can reach one that has only HF.
+
+Say under "What the radio is for" which band each one is on. Mail goes by the
+first of these that works to the other station right now:
+
+1. UHF: 70 cm and up
+2. VHF high band: 1.25 m (220 MHz) and 2 m
+3. VHF low band: 6 m
+4. HF
+
+- **A band works** when the other station has answered on it. If it stops
+  answering, or most frames are lost, mail moves to the next band at once, in
+  the middle of a message too.
+- **Moving back up.** SkyHop73 asks the other station with a short frame, after
+  a minute at first and then less and less often, and as soon as it hears that
+  station there again. When it answers, mail goes by the higher band again.
+- **Two radios in the same group:** the one that gets the mail there soonest.
+- **Clouds.** Each cloud on the way picks the band for its own part. Where a
+  station can be reached straight only on HF, but its cloud is in reach on VHF
+  or UHF, mail goes by the cloud. A cloud on a higher band is also chosen as
+  home before one on a lower band.
+- **Chat and positions** are for everyone in reach, so they go out on every
+  VHF and UHF radio, not only the first. Positions never go out on HF, and
+  chat only if you allow it.
+
+The Stations page shows which radio mail to each station goes by. Every station
+picks for itself, so update all of them for the order to hold both ways. A
+radio whose band has not been set counts as VHF high band.
+
+### Routes between clouds
+
+Backbone clouds tell each other which clouds they can reach. Each then picks
+the way that takes the least time on the air: fewer hops first of all, a higher
+band before a lower one, and among links on the same band those that carry mail
+quickly and with few repeats. Between two ways that are nearly the same it
+stays with the one it has, so that routes do not swing back and forth.
+
+- **Route tables** go out every 15 minutes, on the highest band that reaches
+  each neighbouring cloud and on no other. Clouds that have each other on UHF
+  send none on 2 m or HF.
+- **On HF** a whole table goes out about once an hour, and only if HF is the
+  only way to a cloud. In between it carries only news that matters: a cloud
+  that can no longer be reached, or is back.
+- **After a restart** a cloud still knows its routes, if they are no older than
+  they may be anyway, and which station uses which cloud.
+- **Clouds on 0.3.25 or 0.3.26** work with newer ones. They go on sending their
+  tables on every radio, HF too, until they are updated.
 
 Each radio has two switches of its own:
 
@@ -333,7 +411,7 @@ says how the map is made.
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, in Setup under "My position" and "iGate to aprs.fi". The Stations
+them on, in Setup under "My position" and "iGate to APRS". The Stations
 screen shows everyone whose place is known. Both have worked with two stations on the air
 and the real APRS-IS.
 
@@ -349,12 +427,62 @@ each report on once, never further than 4 hops, and at most one a minute for a
 station. Tick "For the mesh only" to ask iGates to leave yours out.
 
 **The internet cloud (iGate)** needs a real radio, internet, and your own APRS-IS passcode.
-It goes one way: nothing from the internet reaches the radio. It passes on
+It goes one way unless you also pass on messages (below): nothing from the internet reaches the radio. It passes on
 only signed reports, at most one a minute for a station, and none whose clock
 is more than 15 minutes off. Give it a callsign and number that no other APRS
 program of yours is using. The passcode is kept in the file `aprs-passcode`
 in the data folder, readable by you alone; no screen or log shows it. APRS-IS
 does not encrypt it on the way to the server.
+
+**Messages to and from APRS.** An iGate can also pass short messages, both ways.
+This is a switch of its own, off to begin with, under Setup, "iGate to APRS". It
+has been tried only in simulation, with a stand-in for APRS-IS.
+
+- *From a phone to SkyHop73:* send an ordinary APRS message to the station's
+  callsign, such as KE7ADD-2. The iGate sends it on as mail. The phone is told
+  it arrived only when the station itself has it, which takes longer than usual
+  on APRS, so the phone's program may try more than once. The station gets it once.
+- *From SkyHop73 to APRS:* press Reply, or Write a message and choose "Someone on
+  APRS". Up to 67 characters, sent under your own callsign through an iGate,
+  usually your home cloud. Your Sent folder says whether the other side
+  confirmed it. The iGate tries six times in about 15 minutes.
+- The phone needs a callsign and number that no SkyHop73 station uses.
+- A station that is off or out of reach gets its message when it is back, within
+  a day. After that it is dropped.
+- Messages from APRS are marked "not verified" everywhere. The signature on them
+  is the iGate's. Older versions show them as mail from the iGate with "APRS, not
+  verified" as the subject. To answer, a station needs 0.3.28.
+- If two iGates hear the same message, the station's own home cloud passes it on.
+  Should both do so, the station still gets it once.
+
+*If you run the iGate:* text from strangers goes out on your transmitter, under
+your callsign. It does so only while you have both switched this on and switched
+transmit on. In the United States, rule 97.219 makes the first station to pass a
+message on answer for what it says unless it knows who sent it, and a callsign
+on APRS-IS proves little. So look through the list on that page, which keeps
+what was passed on for 30 days, and block whoever does not belong on the air.
+One press stops everything still waiting at your iGate, and tells those who were
+writing to APRS that it was not sent. What another cloud already keeps for a
+station is out of your hands, and goes to that station or is dropped after a day. Only messages to your own stations
+are let in: at most 1 a minute and 10 an hour for one station, 10 an hour from
+one sender and 30 an hour in all. Other countries have other
+rules. This is our reading of the rules, not legal advice.
+
+*If you run a cloud with an HF radio:* the rules for a station that sends by
+itself are stricter on HF, so messages from APRS are kept off it. From 0.3.28
+neither an iGate nor a cloud sends one on by HF. The message waits for another way,
+and is dropped after a day. What remains:
+
+- A cloud with a version before 0.3.28 does not know these messages, and sends them by
+  HF like any other. Update every cloud that has an HF radio.
+- A cloud that only passes a message on, without keeping it, knows it by its
+  first piece. A message from APRS is nearly always a single piece. Should one come in
+  several, later pieces can still go out on HF.
+- This is only about messages *from* APRS. A message a station writes *to* APRS,
+  and the notice of what became of it, go by HF like other mail.
+
+If that is not enough for you, untick "Let this radio transmit" for the
+HF radio, under Setup, Radio, while you are away from it.
 
 **From a GPS.** The place can come from a GPS instead of being typed in. Pick
 it under "Where the place comes from" in Setup, My position. "Whichever is
@@ -430,8 +558,8 @@ board.
 On the Chat screen everyone in reach types to everyone at once, like a net or
 a round table. A Technician with one VHF radio can take part. It is live: a
 line is up to 200 characters, and nobody keeps it for a station that is off.
-For that, write a message. **It has been tried only in software so far, not
-yet on the air.**
+For that, write a message. It has worked between
+two stations on the air.
 
 **How far.** Your own transmission and one cloud, unless you choose otherwise
 (1 to 4 hops). Every cloud sends the line again, at most 12 frames a minute for
@@ -447,10 +575,39 @@ line. A station says it only while it is in the chat and a screen has been open
 in the last ten minutes. You can read along without joining, and then yours
 sends nothing.
 
-**Mail goes first.** A line waits up to 8 seconds for mail to stop moving, then
-goes in between the pieces as a short message does. One still waiting after two
-minutes is not sent, and the screen says so. Transmit has to be on: a line
-typed with it off is refused, not kept.
+**In a group.** With three or more stations one of them leads, as in a net: a
+cloud if there is one, otherwise a station that hears all the others. It is all
+automatic. While people speak one at a time it only says that it has each line,
+and in simulation a line reaches four others in about 4 seconds. When lines
+start to meet on the air it sends several on in one go and says who goes next.
+With a cloud and three stations typing whenever they like, about 3 lines in 100
+then missed someone, and 35 in 100 without it. It also carries lines between two
+stations that cannot hear each other. That takes about 8 seconds, and about 10 in 100 still
+miss someone when all type at once. It works when everyone in the chat has
+0.3.28 or later. With one older station among them, chat goes as it did before.
+
+**Telling mail from chat.** Each has its own sound and its own count. Mail is a
+bell that rises, chat is two low knocks. The browser tab shows both counts: mail
+in a red square on the left, chat in a round teal one on the right. Each sound
+can be switched off in Setup, Station. A browser plays no sound until you have
+clicked on the page once.
+
+**While mail is moving.** A line written at either end of a long message goes
+out in the same transmission as its next piece or answer. In simulation with
+strong signals half the lines arrived within about 11 seconds, where they took
+20 to 50 before. A third station speaks in the gaps left for it and waits
+longer, about 10 to 15 seconds. While people are talking, mail goes in shorter
+runs: one line makes a message of 56,000 characters about 8 seconds slower in
+the same simulation, and a line every 17 seconds makes it about a third slower,
+or half with a third station. When three stations chat and mail keeps going
+both ways at once, about 7% less mail gets through. Both ends need this version.
+
+If only one other station has been heard in the last quarter of an hour, a
+cloud does not send that station's lines again while they come along with its
+mail. Someone who only listens, and cannot hear the writer, misses those.
+
+A line still waiting after two minutes is not sent, and the screen says so.
+Transmit has to be on: a line typed with it off is refused, not kept.
 
 **HF.** A line takes about 4 to 7 seconds on HF. A station that also has another
 radio keeps chat off HF until "Chat on HF too" is ticked, and so does a cloud
@@ -474,8 +631,7 @@ Real: messages, signatures, receipts, mailboxes, hop limit, route tables,
 directory, retries and storage on disk, and the modem when "A real radio" is
 chosen. Simulated: the practice channel, with guessed range, collisions and loss.
 
-Not in this version: links to other regions by internet, APRS messages, and
-links to Winlink. HF is in this version, but has not been tried on the air.
+Not in this version: links to other regions by internet, and links to Winlink. HF is in this version, but has not been tried on the air.
 
 Known limits:
 
@@ -535,11 +691,17 @@ lost, everyone has to install the next version by hand.
 
 - `core/` mesh frames, links, routing, mail. The `Modem` interface in
   `frame.go` is the slot for a real modem.
+- `core/bands.go` which radio is used where several reach a station.
+- `core/routing.go` routes between backbone clouds and what a hop costs,
+  `core/tables.go` on which radio route tables go out and how often,
+  `core/keeproutes.go` what is kept over a restart (`routes.json`).
 - `core/board.go`, `board.go` the bulletin board.
-- `core/chat.go`, `chat.go`, `web/chat.js` live chat.
+- `core/chat.go`, `chat.go`, `web/chat.js` live chat; `core/ride.go` chat that
+  goes along with mail.
+- `web/guide.js` the first screen and the guided setup.
 - `sim/` the simulated channel, the made-up region, joining over a network.
 - `radio/` the real modem: KISS over TCP, running modem73, choosing modes.
-- `aprs/`, `aprs.go` the one-way gateway to APRS-IS.
+- `aprs/`, `aprs.go` the gateway to APRS-IS, and `core/outside.go` messages to and from it.
 - `gps/` finds and reads a GPS: NMEA on a port, Garmin's USB protocol, `gpsd`, or
   Windows' location service. It reaches a station as a `PositionSource` (`core/position.go`).
 - `modem/build.sh` fetches and builds modem73 for the three kinds of computer.
