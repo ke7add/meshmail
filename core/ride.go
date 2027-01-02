@@ -347,6 +347,30 @@ func (n *Node) readsAcks(a Addr) bool {
 	return w != nil && w.acks
 }
 
+// ackersAbout says whether someone in the chat names, in the acknowledgements
+// of its mail, the lines that have come: also in a company too large for
+// everyone to say so.
+func (n *Node) ackersAbout() bool {
+	for _, a := range n.chatOthers() {
+		if n.readsAcks(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// chatLeisure says whether there is room for a line to go again. When lines
+// come thick and fast, each one sent again costs somebody another.
+func (n *Node) chatLeisure() bool {
+	k := 0
+	for _, l := range n.ct.lines {
+		if n.L.Now().Sub(l.wrote) < 30*time.Second {
+			k++
+		}
+	}
+	return k <= 3
+}
+
 // ackSoon says whether mail is coming whose next acknowledgement can name the
 // lines that have come.
 func (n *Node) ackSoon(refs []chatRef) bool {

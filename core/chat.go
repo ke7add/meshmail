@@ -483,7 +483,7 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 	for _, p := range n.ports {
 		if n.mailInWay(p) {
 			l.behind = true
-			if l.tries == 1 && l.Passed == None && len(l.Heard) == 0 && len(l.wanted) > 0 && now.Sub(l.wrote) > chatNoWord && p.between() {
+			if l.tries == 1 && l.Passed == None && len(l.Heard) == 0 && (len(l.wanted) > 0 || n.ackersAbout() && n.chatLeisure()) && now.Sub(l.wrote) > chatNoWord && p.between() {
 				n.chatTransmit(l, true) // not a word from anyone
 				return
 			}
