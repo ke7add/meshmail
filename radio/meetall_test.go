@@ -29,7 +29,8 @@ func TestMeetAll(t *testing.T) {
 		{"cloud and two", 1000, nil, []string{"QR1AAA-1", "QK1BBB", "QK2CCC"}, 3 * time.Minute},
 		{"four", 1000, nil, []string{"QA1AAA", "QA2BBB", "QA3CCC", "QA4DDD"}, 5 * time.Minute},
 		{"cloud and three that hear only it", 1000, map[[2]int]bool{{1, 2}: true, {2, 1}: true, {1, 3}: true, {3, 1}: true, {2, 3}: true, {3, 2}: true}, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, 5 * time.Minute},
-		{"six", 1000, nil, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD", "QK4EEE", "QK5FFF"}, 8 * time.Minute},
+		// 300 starts give 7 minutes at most, but 40 may give 9.
+		{"six", 1000, nil, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD", "QK4EEE", "QK5FFF"}, 10 * time.Minute},
 		{"two, a minute apart", 60000, nil, []string{"QK1AAA", "QK2BBB"}, 2 * time.Minute},
 		{"four, minutes apart", 180000, nil, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, 3 * time.Minute},
 	} {

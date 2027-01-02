@@ -38,6 +38,7 @@ type chatSpeed struct {
 type wentOut struct {
 	at    time.Time
 	quick bool
+	times int // in a row that it went quickly
 }
 
 // chatStep is the speed step for a frame of chat of that many bytes, for
@@ -57,12 +58,13 @@ func (p *port) chatStep(f *Frame, size int) int {
 	if f.Src == n.Cfg.Call {
 		s.spokeAt = now
 	}
-	refs := f.lines
-	if len(refs) == 0 && f.Payload[0] == chatLine && len(f.Payload) >= 6 {
-		refs = []chatRef{{f.Src, binary.BigEndian.Uint32(f.Payload[2:])}}
-	}
+	refs := f.refs()
+	_, two := n.beside()
 	for _, r := range refs {
 		if w, ok := s.went[r]; ok {
+			if w.quick && w.times < 2 && two {
+				continue // it met a frame of the other one, most likely
+			}
 			step = 0 // somebody missed it
 			if w.quick {
 				s.missed(now)
@@ -114,7 +116,11 @@ func (n *Node) chatWent(r chatRef, quick bool) {
 			}
 		}
 	}
-	s.went[r] = wentOut{now, quick}
+	w := wentOut{now, quick, 0}
+	if quick {
+		w.times = s.went[r].times + 1
+	}
+	s.went[r] = w
 }
 
 // missed notes that a quick line has to go again. One may have met another
@@ -312,12 +318,16 @@ func (n *Node) readWord(p *port, from Addr, b byte) {
 	}
 }
 
+// refs lists the lines in a frame of chat.
+func (f *Frame) refs() []chatRef {
+	if len(f.lines) == 0 && len(f.Payload) >= 6 && f.Payload[0] == chatLine {
+		return []chatRef{{f.Src, binary.BigEndian.Uint32(f.Payload[2:])}}
+	}
+	return f.lines
+}
+
 // chatMissed says whether a line in a frame has gone out before, so that it
 // goes the sturdy way now.
 func (n *Node) chatMissed(f *Frame) bool {
-	refs := f.lines
-	if len(refs) == 0 && len(f.Payload) >= 6 && f.Payload[0] == chatLine {
-		refs = []chatRef{{f.Src, binary.BigEndian.Uint32(f.Payload[2:])}}
-	}
-	return slices.ContainsFunc(refs, func(r chatRef) bool { _, went := n.ct.speed.went[r]; return went })
+	return slices.ContainsFunc(f.refs(), func(r chatRef) bool { _, went := n.ct.speed.went[r]; return went })
 }

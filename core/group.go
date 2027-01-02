@@ -355,15 +355,7 @@ func openGroup(g MailID, blob []byte) (trail []Addr, ms map[int]*Mail, err error
 // noteGroups learns from an acknowledgement whether its sender reads messages
 // for several stations. It is kept over a restart.
 func (n *Node) noteGroups(f *Frame) {
-	reads := false
-	if b := f.Payload; len(b) >= 8 && b[6]&ackMore != 0 {
-		at := 7
-		if b[6]&ackTells != 0 {
-			at += 1 + 11*int(b[7])
-		}
-		reads = len(b) > at && b[at]&ackGroups != 0
-	}
-	n.noteReads(f.Prev, reads)
+	n.noteReads(f.Prev, ackMoreFlags(f)&ackGroups != 0)
 }
 
 func (n *Node) noteReads(a Addr, reads bool) {

@@ -72,6 +72,7 @@ func (p *port) noteRides(f *Frame) {
 	}
 	if f.Type == TAck {
 		p.n.noteGroups(f)
+		p.n.noteBeside(f.Prev, ackMoreFlags(f)&ackBeside != 0)
 		p.n.readsBrief(f.Prev, len(f.Payload) >= 7 && f.Payload[6]&ackBrief != 0)
 		if nb := p.n.nb[f.Prev]; nb != nil {
 			nb.rides = len(f.Payload) >= 7 && f.Payload[6]&ackRides != 0
@@ -135,11 +136,14 @@ func (p *port) rideBefore(t *txItem) bool {
 	if t.rodes >= most || !p.carries(t) {
 		return false
 	}
+	if p.carryLines(t) {
+		return true
+	}
 	var r *txItem
 	if len(p.rides) > 0 {
 		r = p.rides[0]
 		p.rides = p.rides[1:]
-	} else if i := slices.IndexFunc(p.q, func(q *txItem) bool { return q.f.Type == TChat && q.make == nil }); i >= 0 && p.mailWith(t.f.Next) {
+	} else if i := slices.IndexFunc(p.q, func(q *txItem) bool { return q.f.Type == TChat && q.make == nil }); i >= 0 && (p.mailWith(t.f.Next) || p.n.isBeside(t.f.Next)) {
 		r = p.q[i] // it was to go by itself, but this is sooner
 		p.q = slices.Delete(p.q, i, i+1)
 	} else {
@@ -149,6 +153,7 @@ func (p *port) rideBefore(t *txItem) bool {
 	r.f.NoAck = true
 	t.rode = true
 	t.rodes++
+	t.lines = append(t.lines, p.n.ownLines(r.f)...)
 	p.transmit(r)
 	return true
 }
@@ -340,23 +345,7 @@ func (n *Node) groupGot(p *port, b []byte, fits func(more int) bool) []byte {
 		b[at] = groupMany
 		return b
 	}
-	for _, q := range [2]*[]*txItem{&p.rides, &p.q} {
-		// One that waits to go out by itself need not.
-		*q = slices.DeleteFunc(*q, func(t *txItem) bool {
-			f := t.f
-			if f.Type != TChat || t.make != nil || f.Src != n.Cfg.Call || len(f.Payload) < 3 || f.Payload[0] != chatGot {
-				return false
-			}
-			r := reader{b: f.Payload[2:]}
-			for i := int(r.u8()); i > 0; i-- {
-				ref := chatRef{r.addr(), r.u32()}
-				if _, ok := n.ct.owed[ref]; !ok && !r.bad {
-					n.ct.owed[ref] = chatOwed{at: n.L.Now(), hops: int(f.Hops)}
-				}
-			}
-			return true
-		})
-	}
+	n.takeBack(p) // one that waits to go out by itself need not
 	_, _, refs := n.chatOwing(1 << 10)
 	for _, r := range refs {
 		if reads, _ := n.readsGroups(r.from); !reads {
@@ -624,6 +613,7 @@ func (n *Node) ackSoon(refs []chatRef) bool {
 // ackGot adds to an acknowledgement which lines of chat have come. A frame of
 // their own took longer than the acknowledgement itself.
 func (n *Node) ackGot(b []byte) []byte {
+	n.takeBackAll()
 	got, _, refs := n.chatOwing(chatListed) // as many as leave it a short frame
 	if len(refs) == 0 || !n.chatAttended() || slices.ContainsFunc(refs, func(r chatRef) bool { return !n.readsAcks(r.from) }) {
 		return b

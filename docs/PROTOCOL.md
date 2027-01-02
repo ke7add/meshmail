@@ -73,7 +73,7 @@ line feed between them. The `aprs` may become the name of another network later.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
-| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header", 64 "reads squeezed mail by the second method too", 128 "a second byte of flags follows", after the lines of chat and before a word about turns: 1 "reads one message for several stations" | second byte: 2, 4, 8, 16, 32, 64, 128 |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header", 64 "reads squeezed mail by the second method too", 128 "a second byte of flags follows", after the lines of chat and before a word about turns: 1 "reads one message for several stations"; from 0.3.31: 2 "chats beside mail as two do" (see "Two at once") | second byte: 4, 8, 16, 32, 64, 128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | TBoard question (first byte 1 or 2), after the number | from 0.3.30: a byte of flags: 1 "the answer may come in place of the acknowledgement, under the question's frame number with every bit turned over"; then how well the asker hears the cloud, as in a TAck, 0 if not lately. Older clouds read past both | flags 2-128 |
@@ -81,8 +81,8 @@ line feed between them. The `aprs` may become the name of another network later.
 | TPos format | 1 | |
 | TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
-| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others; from 0.3.30: 8 reads the brief header | 16, 32, 64, 128 |
-| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes"); from 0.3.30: 4 reads the brief header, 8 the lines have come, but nobody has had the page open for ten minutes (said only when one other is in the chat) | 2, 16, 32, 64, 128 |
+| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others; from 0.3.30: 8 reads the brief header; from 0.3.31: 16 chats beside mail as two do | 32, 64, 128 |
+| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes"); from 0.3.30: 4 reads the brief header, 8 the lines have come, but nobody has had the page open for ten minutes (said only when one other is in the chat); from 0.3.31: 16 chats beside mail as two do | 2, 32, 64, 128 |
 | TChat line number in a receipt | up to `0xFDFFFFFF` a line; from 0.3.28: top byte `0xFF` the packs held, `0xFE` what the sender is (see "A busy chat") | |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
@@ -191,6 +191,28 @@ two could have started. Several waiting lines of one station go in one frame of
 kind 5. An acknowledgement of mail names the chat lines that have come, and a
 line that the next one does not name goes again, up to five times in all.
 
+### Two at once
+
+From 0.3.31 two stations that have nobody else near them and write to each other
+go by this instead, when each has shown that it knows it: by 2 in the second byte
+of flags of an acknowledgement, or 16 in "I am here" or after receipts alone. A
+station says so only while it has heard nobody but the other for a quarter of an
+hour, so a cloud with several stations that do not hear each other never does. Two
+of them used to start in the same moment, just after an exchange ended, and a line
+lost that way then waited for the mail to stop. No frame is new.
+
+- Lines go ahead of whatever leaves for the other station next, in one transmission
+  with it: a short message, an answer or an acknowledgement as well as a piece of a
+  long one. If that frame is not answered, they go along with its next try.
+- A line that went by itself is answered at once and mail waits for that, as without
+  mail. Hearing mail instead of the answer means that the line was lost.
+- After a frame of its own, a station leaves the other 1.7 s to begin, and the
+  other may begin at once. So the two start together only out of a silence. This
+  holds for 90 s after the other has sent something of its own.
+- What is not answered goes again 3.2 s after the channel was last in use, and from
+  the station whose callsign sorts later in the alphabet 1.7 s after that. Mail and
+  chat count from the same moment and go by the same order.
+
 ## How quick a line goes
 
 From 0.3.29 a frame of chat of 127 to 254 bytes may go in 16-QAM 1/2 short and
@@ -211,7 +233,9 @@ first and 18 for the second, by that station's own account from the last 15 minu
 - A station in reach that is not in the chat holds the quick modes off if it is
   known to be weak, and for three minutes after the sender has joined in any case.
 - A line that goes a second time goes the sturdy way, whoever sends it. After two
-  quick lines that had to go again, all do for ten minutes.
+  quick lines that had to go again, all do for ten minutes. Between two that go by
+  "Two at once" this begins with the third time, since one loss there is most often
+  both sending at once.
 - A station that reads along says "I am here" once more if it sees receipts for
   lines it never got and has itself sent nothing for a minute.
 

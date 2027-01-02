@@ -378,6 +378,7 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 			return
 		}
 	}
+	n.takeBackAll()
 	got, hops, _ := n.chatOwing(chatListed)
 	if n.netPort() != nil {
 		if self := n.netSelf(false); again || got[0] > 0 || !n.netBare(l, self) {
@@ -520,6 +521,10 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 				n.chatTransmit(l, true) // it met another, most likely; this time it goes along with the mail
 				return
 			}
+			if l.tries == 1 && l.Passed == None && len(l.Heard) == 0 && len(n.chatOthers()) == 0 && now.Sub(l.wrote) > chatUnsaid && p.rideSoon() {
+				n.chatTransmit(l, true) // nobody is known to be here, but a call may have been missed
+				return
+			}
 			if l.tries == 1 && now.Sub(l.wrote) > chatUnsaid && slices.ContainsFunc(l.wanted, func(a Addr) bool {
 				with := func(q *port) bool { return q.mailWith(a) } // on whichever radio the mail goes
 				return !slices.Contains(l.Heard, a) && slices.ContainsFunc(n.ports, with) && n.longMail(a)
@@ -633,7 +638,8 @@ func (n *Node) chatNotice(kind byte, body []byte, hops int, until time.Time, aga
 		p.ride(&txItem{f: f, prio: prioBulk}, retry)
 		return
 	}
-	gaps := kind == chatGot && len(ports) == 1 && ports[0].between() // it goes where two others leave room
+	beside := func() bool { _, ok := n.beside(); return ok }
+	gaps := kind == chatGot && len(ports) == 1 && (ports[0].between() || beside()) // it goes where two others leave room, or in its own turn
 	for _, p := range ports {
 		if n.mailInWay(p) && !gaps {
 			retry()
@@ -644,7 +650,7 @@ func (n *Node) chatNotice(kind byte, body []byte, hops int, until time.Time, aga
 	n.chatSeal(f, ports, kind == chatHere)
 	for _, p := range ports {
 		g := *f
-		p.enqueue(&txItem{f: &g, prio: prioBulk, again: retry, timed: kind == chatGot, hold: func() bool { return stale() || n.netQuiet() || n.mailInWay(p) && !(gaps && p.between()) }})
+		p.enqueue(&txItem{f: &g, prio: prioBulk, again: retry, timed: kind == chatGot, hold: func() bool { return stale() || n.netQuiet() || n.mailInWay(p) && !(gaps && (p.between() || beside())) }})
 	}
 }
 
@@ -665,7 +671,7 @@ func (n *Node) chatSayHere(d time.Duration, ask bool) {
 			if ask {
 				c.speed.calledAt = n.L.Now()
 			}
-			n.chatNotice(chatHere, []byte{flags | hereAcks, n.chatWord()}, c.cfg.Hops, n.L.Now().Add(2*time.Minute), nil)
+			n.chatNotice(chatHere, []byte{flags | hereAcks | n.besideWord(), n.chatWord()}, c.cfg.Hops, n.L.Now().Add(2*time.Minute), nil)
 		}
 	})
 }
@@ -732,9 +738,15 @@ func (n *Node) chatGive() {
 		c.owedTm = n.after(n.jitter(1500, 3000), n.chatGive)
 		return
 	}
+	n.chatGiveNow(b, hops, refs)
+}
+
+// chatGiveNow says which lines have come, in a frame that carries nothing else.
+func (n *Node) chatGiveNow(b []byte, hops int, refs []chatRef) {
+	c := &n.ct
 	was := c.owed
 	c.owed = map[chatRef]chatOwed{}
-	reads := n.saysBrief(gotBrief) | n.chatIdle()
+	reads := n.saysBrief(gotBrief) | n.chatIdle() | n.besideWord()
 	if n.netPort() != nil {
 		reads |= 1 // it reads packs
 	}
@@ -898,6 +910,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 	if kind == chatGot {
 		c.net.reads(f.Src, len(r.b) > 0 && r.b[0]&1 != 0)
 		n.readsBrief(f.Src, len(r.b) > 0 && r.b[0]&gotBrief != 0)
+		n.noteBeside(f.Src, len(r.b) > 0 && r.b[0]&gotBeside != 0)
 		if len(r.b) > 0 && r.b[0]&gotIdle != 0 && counts {
 			for _, l := range c.lines {
 				if l.Mine && slices.Contains(l.Heard, f.Src) && !slices.Contains(had, l) {
@@ -915,6 +928,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		flags := r.u8()
 		c.net.reads(f.Src, flags&2 != 0)
 		n.readsBrief(f.Src, flags&hereBrief != 0)
+		n.noteBeside(f.Src, flags&gotBeside != 0)
 		w.acks = flags&hereAcks != 0
 		if flags&1 == 0 && !c.speed.calledAt.IsZero() && now.Sub(c.speed.calledAt) < 20*time.Second {
 			w.knows = true // it answers our own call
@@ -975,6 +989,7 @@ func (n *Node) chatTaken(a Addr, num uint32) {
 			}
 			n.chatProved(a, l)
 			n.chatSave()
+			n.chatEnough(l)
 		}
 	}
 }

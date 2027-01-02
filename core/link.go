@@ -59,6 +59,7 @@ type txItem struct {
 	again     func()        // a position report or board frame: starts its wait over if mail begins to move while it is queued
 	turnAt    time.Time     // since when it has waited for another radio of this station
 	hold      func() bool   // for a board frame, says whether it must wait
+	lines     []*ChatLine   // of our own, in those
 	rodes     int           // chat frames sent ahead of it
 	rode      bool          // chat has just gone ahead of it in the same transmission
 	groupStep int           // the speed step of a copy for several stations
@@ -110,6 +111,11 @@ type port struct {
 	navTo    Addr
 	lost     int // frames in a row that went unanswered
 	lostAt   time.Time
+	left     bool      // the other one has the first word, until it is heard: see beside.go
+	over     time.Time // and when the channel was free after it, if another had sent at the same time
+	sentAt   time.Time // when a frame of ours last ended
+	theirs   Addr      // who last sent something of its own, and when
+	theirAt  time.Time
 	lastAir  time.Time // when a frame was last heard or sent
 	idAt     time.Time // when the callsign was last sent in Morse
 	idWait   bool      // it is to be sent when the channel is free
@@ -424,6 +430,11 @@ func (p *port) enqueue(t *txItem) {
 			i-- // a line of our own goes ahead of those we pass on
 		}
 	}
+	if _, ok := p.n.beside(); ok && t.duo {
+		for i > 0 && p.q[i-1].prio != prioAck && p.q[i-1].f.Type == THello {
+			i-- // a line that goes again has its moment, and a call before it took that away
+		}
+	}
 	p.q = append(p.q, nil)
 	copy(p.q[i+1:], p.q[i:])
 	p.q[i] = t
@@ -464,9 +475,13 @@ func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
 	b = append(b, p.heardAs(f.Prev)...)
 	b = p.n.ackGot(append(b, p.n.ackFlags()))
+	more := p.n.saysBeside(ackBeside, f.Prev)
 	if !p.n.Cfg.Plain {
+		more |= ackGroups
+	}
+	if more != 0 {
 		b[6] |= ackMore
-		b = append(b, ackGroups)
+		b = append(b, more)
 	}
 	b = p.ackTurn(f, b)
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
@@ -505,6 +520,8 @@ func (p *port) kick() {
 		again = true
 	case t.answer && p.lost > 0 && p.lost <= 2 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second:
 		gap = p.n.jitter(50, 300)
+	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && p.n.besideTo(p.besideFor(t)):
+		gap = p.besideRetry(p.besideFor(t), p.lost)
 	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next) && !(t.f.Type == THello && t.f.Next == p.n.home):
 		// (Not so for a call to our cloud: others may hear it and not us.)
 		// Only the two of us are about, so an unanswered frame met either
@@ -563,6 +580,12 @@ func (p *port) kick() {
 	c := p.crowd(t)
 	if p.spread = c > 0 || again; c > 0 {
 		gap += p.n.jitter(0, crowdGap*c)
+	}
+	p.left = false
+	if d, first := p.besideGap(t); first {
+		gap = min(gap, d)
+	} else if d > 0 {
+		gap, p.left = max(gap, d+p.n.jitter(0, 200)), true
 	}
 	p.tryTm = p.n.after(gap, p.attempt)
 }
@@ -673,6 +696,10 @@ func (p *port) attempt() {
 		p.tryTm = p.n.after(d, p.attempt)
 		return
 	}
+	if p.besideWaits(t) {
+		p.tryTm = p.n.after(p.n.jitter(100, 200), p.attempt)
+		return
+	}
 	if d := p.chatWaits(t); d > 0 {
 		p.tryTm = p.n.after(d, p.attempt)
 		return
@@ -704,7 +731,7 @@ func (p *port) attempt() {
 		c := p.crowd(t)
 		p.spread = c > 0
 		gap := p.n.jitter(400, 4000<<min(t.tries, 2)+crowdGap*c)
-		if t.prio == prioAck || t.duo || p.floorOurs(t) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
+		if t.prio == prioAck || t.duo || p.floorOurs(t) || p.n.besideTo(p.theirs) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
 			gap = p.n.jitter(60, 200)
 		} else if t.quick && t.tries == 0 && t.looks < 8 {
 			// The channel was handed to this station, and what it hears is
@@ -735,6 +762,9 @@ func (p *port) attempt() {
 		return
 	}
 	t.turnAt = time.Time{}
+	if o := p.besideCarrier(t); o != nil {
+		t = o // the line goes along with that
+	}
 	if p.rideBefore(t) {
 		return // and then this one follows at once
 	}
@@ -905,6 +935,8 @@ func (p *port) transmit(t *txItem) {
 		p.trace("sent", t.f, len(data))
 		p.sending = false
 		p.lastAir, p.refID = n.L.Now(), t.f.ID
+		p.sentAt, p.over = p.lastAir, p.lastAir
+		p.watchOver(p.sentAt)
 		if t.f.Type == TGroup {
 			p.lastGroup = p.lastAir // the others count from its end
 		}
@@ -1054,6 +1086,7 @@ func (p *port) noAnswer(t *txItem, checks int) {
 	}
 	p.trace("unanswered", t.f, t.tries)
 	p.waiting = nil
+	defer p.rodeLost(t)
 	if lk := p.n.link(p, t.f.Next); lk != nil && lk.away {
 		lk.need = lk.want
 	}

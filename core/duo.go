@@ -24,6 +24,7 @@ const (
 type chatDuo struct {
 	out    []*ChatLine // sent, and not known to have come
 	waitTm *Timer      // for the answer to them
+	rodeTm *Timer      // for the answer to what went along with mail
 	sendTm *Timer
 	going  bool // a frame with lines is on its way out
 	met    int  // times in a row that no answer came
@@ -88,6 +89,8 @@ func (n *Node) duoIn(d time.Duration) {
 			n.ct.net.queued = true
 			n.ct.owedTm.Stop()
 			n.netFlush(p, n.L.Now())
+		case len(n.ct.owed) > 0 && n.besideAnswers():
+			n.duoIn(150 * time.Millisecond)
 		case len(n.ct.owed) > 0:
 			n.chatGive()
 		}
@@ -130,6 +133,10 @@ func (n *Node) duoSilent() {
 	if (n.Cfg.Call.String() < o.String()) == (d.met%2 == 0) {
 		wait = duoLater
 	}
+	if n.isBeside(o) {
+		n.duoIn(p.besideRetry(o, d.met))
+		return
+	}
 	n.duoIn(wait + n.jitter(0, 200))
 }
 
@@ -143,12 +150,16 @@ func (n *Node) duoAgain() {
 		if len(l.Heard) > 0 || l.net != netSent {
 			continue
 		}
-		if _, ok := n.duo(); !ok || n.netMail(n.netPort()) {
+		if _, ok := n.duo(); !ok || n.besideMail(n.netPort()) {
 			l.net = 0 // others have come, or mail: it goes their way
 			n.chatCheck(l, false)
 			continue
 		}
-		if l.tries >= duoTries || n.L.Now().Sub(l.wrote) > chatLate {
+		most := duoTries
+		if _, ok := n.beside(); ok {
+			most = besideTries
+		}
+		if l.tries >= most || n.L.Now().Sub(l.wrote) > chatLate {
 			for _, w := range c.who {
 				w.missed++
 			}
@@ -171,7 +182,8 @@ func (n *Node) duoHeard(f *Frame) {
 	d.waitTm = nil
 	d.met = 0
 	n.duoAgain()
-	if len(n.ct.net.pend) == 0 && len(n.ct.owed) == 0 || n.netMail(n.netPort()) {
+	n.duoNew(o)
+	if len(n.ct.net.pend) == 0 && len(n.ct.owed) == 0 || n.besideMail(n.netPort()) {
 		return
 	}
 	n.ct.owedTm.Stop()

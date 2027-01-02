@@ -10,7 +10,7 @@ import (
 // What an acknowledgement carries at its end: a list of lines of chat that have
 // come, then the second byte of flags, then whose turn it is. Version 0.3.29
 // does not know the byte between them, and has to read the other two.
-const ackWithAll = "000000072900ef01" + "00000643393300" + "00000009" + "01"
+const ackWithAll = "000000072900ef01" + "00000643393300" + "00000009" + "03"
 
 func readAckWithAll(t *testing.T, n *Node) *Frame {
 	b, _ := hex.DecodeString(ackWithAll)

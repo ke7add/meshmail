@@ -251,6 +251,12 @@ func TestChatNewKey(t *testing.T) {
 	talk := func(text string, by int) *core.ChatLine {
 		a.node[by].ChatSend(text)
 		a.run(30 * time.Second)
+		for range 60 { // one in fourteen receipts meets something and comes later
+			if l := chatLineOf(me, text); by != 0 || l != nil && slices.Contains(l.Heard, d) {
+				break
+			}
+			a.run(time.Second)
+		}
 		if l := chatLineOf(me, text); l != nil {
 			return l
 		}

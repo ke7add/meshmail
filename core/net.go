@@ -349,7 +349,7 @@ func (n *Node) netNewHost() {
 // netOwn takes a line of our own. It says whether it did.
 func (n *Node) netOwn(l *ChatLine) bool {
 	k, now := &n.ct.net, n.L.Now()
-	if !n.netAble() || !k.leading && n.netMail(n.netPort()) { // beside mail each line goes by itself
+	if !n.netAble() || !k.leading && n.besideMail(n.netPort()) { // beside mail each line goes by itself
 		return false
 	}
 	if slices.ContainsFunc(k.pend, func(r *packRec) bool { return r.l == l }) {
@@ -412,10 +412,9 @@ func (n *Node) netBare(l *ChatLine, self uint32) bool {
 // chatBare is how long the frame of a line is that carries nothing else.
 func chatBare(text string) int { return HeaderSize + 7 + len(text) + sigPlain }
 
-// netBuild makes one transmission of what is waiting. turns is nil for a
-// station that leads nobody.
-func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
-	c, k, now := &n.ct, &n.ct.net, n.L.Now()
+// netDrop drops what has waited too long.
+func (n *Node) netDrop(leading bool) {
+	k, now := &n.ct.net, n.L.Now()
 	k.pend = slices.DeleteFunc(k.pend, func(r *packRec) bool {
 		old := now.Sub(r.at) > chatStale || r.named && !leading
 		if old && r.l != nil && r.l.Status == "waiting" {
@@ -424,6 +423,13 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 		}
 		return old
 	})
+}
+
+// netBuild makes one transmission of what is waiting. turns is nil for a
+// station that leads nobody.
+func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
+	c, k, now := &n.ct, &n.ct.net, n.L.Now()
+	n.netDrop(leading)
 	room := packRoom - HeaderSize - 3 - len(turns)
 	var take []*packRec
 	var body []byte
@@ -522,6 +528,9 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 // netSeal signs a line of our own, with what we have of the leader's packs.
 func (n *Node) netSeal(l *ChatLine, first, more bool) *Frame {
 	c, k := &n.ct, &n.ct.net
+	if first && !n.netFollows() {
+		n.takeBackAll()
+	}
 	b := n.chatHead(chatLine, c.cfg.Hops)
 	b = binary.BigEndian.AppendUint32(b, l.Num)
 	self := n.netSelf(more)
@@ -745,22 +754,38 @@ func (n *Node) netFlush(p *port, since time.Time) {
 	}
 	hold := func() bool {
 		w := n.L.Now().Sub(since)
+		if o, ok := n.beside(); ok {
+			return w > chatStale || w < besideRide && n.ct.duo.met == 0 && n.besideOpen(p, o) && p.besideNext(o) < 0
+		}
 		return w > chatStale || n.netFollows() && n.L.Now().Before(k.until.Add(netOpen)) || n.netMail(p) && (prio == prioBulk || own && w < chatPatient)
 	}
 	again := func() {
-		if n.netMail(p) && !k.leading {
+		if n.besideMail(p) && !k.leading {
 			k.queued = false
 			n.netScatter()
 			return
 		}
 		if n.L.Now().Sub(since) > chatStale {
 			k.queued = false
-			n.netBuild(nil, false, false) // drops what is stale
+			n.netDrop(false)
+			if len(k.pend) > 0 {
+				n.netFlushIn(n.jitter(300, 800)) // what has come since has its own time
+			}
 			return
 		}
-		n.after(n.jitter(2000, 5000), func() { n.netFlush(p, since) })
+		d := n.jitter(2000, 5000)
+		if _, ok := n.beside(); ok {
+			d = n.jitter(200, 400)
+		}
+		n.after(d, func() {
+			if len(k.pend) == 0 {
+				k.queued = false // all of it has gone along with mail
+				return
+			}
+			n.netFlush(p, since)
+		})
 	}
-	if n.netMail(p) && !k.leading {
+	if n.besideMail(p) && !k.leading {
 		k.queued = false
 		n.netScatter()
 		return
@@ -1402,7 +1427,7 @@ func (n *Node) netTellIn(d time.Duration) {
 
 // netGot is a receipt by itself.
 func (n *Node) netGot() *Frame {
-	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1|n.saysBrief(gotBrief)|n.chatIdle(), n.chatWord())}
+	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1|n.besideWord()|n.saysBrief(gotBrief)|n.chatIdle(), n.chatWord())}
 	n.sealWith(f, false)
 	n.ct.net.owe, n.ct.net.telling, n.ct.net.lacks = false, false, false
 	return f

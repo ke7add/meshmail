@@ -78,6 +78,7 @@ type Neighbor struct {
 	Addr       Addr
 	Role       Role
 	Caps       byte
+	beside     bool // it chats beside mail by the rules for two: see beside.go
 	rides      bool // it takes chat in front of an answer: see ride.go
 	turns      bool // it reads what is said about turns for mail: see floor.go
 	deaf       bool // and does not hear everyone around it
@@ -168,12 +169,13 @@ type LogLine struct {
 
 // Node is one station. Every method must be called on the Loop.
 type Node struct {
-	noFloor bool // for tests: no turns for mail
-	L       *Loop
-	Cfg     Config
-	Store   *Store
-	kept    time.Time // when the neighbours were last written down
-	Log     []LogLine
+	noFloor  bool // for tests: no turns for mail
+	noBeside bool // see BesideAsBefore
+	L        *Loop
+	Cfg      Config
+	Store    *Store
+	kept     time.Time // when the neighbours were last written down
+	Log      []LogLine
 
 	// OnMail is called when a message for this station has been saved.
 	OnMail func(*Item)
@@ -1058,6 +1060,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		n.metTheirs(p, f.Src)
 	}
 	p.sawMail(f)
+	p.noteTheirs(f)
 	if nb := n.nb[f.Prev]; nb != nil {
 		if lk := nb.Links[p.i]; lk != nil {
 			lk.Heard, lk.silent = now, 0
@@ -1089,8 +1092,12 @@ func (n *Node) receive(p *port, rx Rx) {
 	p.noteRides(f)
 	n.readGot(f)
 	p.groupTalk(f)
+	defer p.ourWord()
 	defer n.unsaid(f) // once the gap that it begins is known
 	p.overheard(f)
+	if f.Type == TData || f.Type == TGroup {
+		n.heardMail(p, f)
+	}
 	p.floorStir(f, true)
 	p.notePair(f)
 	if f.Next != Everyone && f.Next != n.Cfg.Call {

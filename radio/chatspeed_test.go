@@ -131,7 +131,9 @@ func (a *trio) haveLine(text string) (n int) {
 	return n
 }
 
-// A line that has to go again goes the sturdy way, and after two of them all do.
+// Between two, a line that has to go again most likely met a frame of the other
+// one, so its second try may be quick as well. A third goes the sturdy way, and
+// after two such lines all do.
 func TestChatRepeatSturdy(t *testing.T) {
 	a := newTrio(t, 3, 1200*time.Millisecond, "QK1AAA", "QK2BBB")
 	for _, n := range a.node {
@@ -159,9 +161,9 @@ func TestChatRepeatSturdy(t *testing.T) {
 				return false
 			}
 			sent++
-			return sent == 1
+			return sent <= 2
 		}
-		if q, all := say(0, m); q > 1 || !all || sent < 2 {
+		if q, all := say(0, m); q > 2 || !all || sent < 3 {
 			t.Errorf("line %d: sent %d times, %d of them quick, arrived %v", m, sent, q, all)
 		}
 	}
