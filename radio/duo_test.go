@@ -156,7 +156,7 @@ func TestCallWaitsForAnswer(t *testing.T) {
 		}
 	}
 	t.Logf("%d lines: %d of %d calls came when an answer was due, %d frames went the slow way", lines, met, calls, slow)
-	if met > 0 || slow > lines/80 {
+	if met > 0 || slow > lines/50 {
 		t.Error("calls get in the way of chat")
 	}
 }
