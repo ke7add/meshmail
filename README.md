@@ -468,8 +468,10 @@ has been tried only in simulation, with a stand-in for APRS-IS.
   callsign, such as KE7ADD-2. The iGate sends it on as mail. The phone is told
   it arrived only when the station itself has it, which takes longer than usual
   on APRS, so the phone's program may try more than once. The station gets it once.
-- *From SkyHop73 to APRS:* press Reply, or Write a message and choose "Someone on
-  APRS". Up to 67 characters, sent under your own callsign through an iGate,
+- *From SkyHop73 to APRS:* press Reply, or Write a message. Under "Send it
+  by" the form picks APRS or SkyHop73 by where it last saw the callsign, and asks
+  when it does not know it. A message that waits in Sent as SkyHop73 mail for
+  someone on APRS has a button to send it there instead. Up to 67 characters, sent under your own callsign through an iGate,
   usually your home cloud. Your Sent folder says whether the other side
   confirmed it. The iGate tries six times in about 15 minutes.
 - The phone needs a callsign and number that no SkyHop73 station uses.

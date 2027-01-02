@@ -300,7 +300,7 @@ function drawTalk(ps) {
   if (c && !chips.some(x => x[0] === c)) chips.push([c, 0]);
   set(D.chips, [chips, c], () => chips.map(([n, f]) => h("button", { type: "button", class: "b mono", "aria-pressed": String(n === c), onclick: () => choosePeer(n) }, n + (f ? " " + f + " new" : ""))));
   const me = S.map.here ? S.map : null;
-  const who = !c ? null : [c, p ? [p.comment, p.secret ? "(position for the mesh only)" : ""].filter(Boolean).join(" ") : "", p ? [p.placed && me ? far(me, p) + " of you" : "", "last heard " + ago(p.ago)].filter(Boolean).join(", ") : onAPRS(c) ? "Through the iGate " + (aprsVia() || "of your choice") + ". Messages from APRS are not verified." : "Not heard lately. Clouds will look for it.",
+  const who = !c ? null : [c, p ? [p.comment, p.secret ? "(position for the mesh only)" : ""].filter(Boolean).join(" ") : "", p ? [p.placed && me ? far(me, p) + " of you" : "", "last heard " + ago(p.ago)].filter(Boolean).join(", ") : onAPRS(c) ? "Through the iGate " + (aprsVia() || "of your choice") + ". Messages from APRS are not verified." : guessKind(c) === "aprs" ? "Last seen on APRS. To write to it there, press " + c + " on APRS above." : "Not heard lately. Clouds will look for it.",
     !p ? "" : p.down ? "Not answering now" : p.hops > 1 ? "Reached through " + p.via : "Direct: you hear it at " + Math.round(p.db) + " dB" + (p.their != null ? ", it hears you at " + Math.round(p.their) + " dB" : "")];
   if (p && p.hops === 1 && p.db == null) who[3] = "Heard directly";
   set(D.who, who, () => who ? [h("div", {}, h("span", { class: "mono" }, who[0]), " " + who[1]), h("div", {}, who[2]), who[3] ? h("div", {}, who[3]) : null] : "Choose a station on the map or in the list to write to it.");
