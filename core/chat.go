@@ -1,7 +1,6 @@
 package core
 
 import (
-	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
 	"slices"
@@ -85,11 +84,12 @@ type ChatLine struct {
 	At     time.Time `json:"at"` // when it was written or came in, by this computer's clock
 	Text   string    `json:"text"`
 	Mine   bool      `json:"mine"`
-	Status string    `json:"status"`         // for our own: waiting, sent, again (sent a second time), failed
-	Passed Addr      `json:"passed"`         // the cloud first heard passing it on
-	Heard  []Addr    `json:"heard"`          // who has said they got it
-	Idle   []Addr    `json:"idle,omitempty"` // and of those, the ones with nobody at the screen
-	Key    string    `json:"key"`            // empty: signed with the key known for its sender; new: that key is not known yet; changed: it is another
+	Status string    `json:"status"`           // for our own: waiting, sent, again (sent a second time), failed
+	Passed Addr      `json:"passed"`           // the cloud first heard passing it on
+	Heard  []Addr    `json:"heard"`            // who has said they got it
+	Idle   []Addr    `json:"idle,omitempty"`   // and of those, the ones with nobody at the screen
+	NewKey []Addr    `json:"newKey,omitempty"` // and the ones whose word for it came under a key that is not accepted
+	Key    string    `json:"key"`              // empty: signed with the key known for its sender; new: that key is not known yet; changed: it is another
 
 	wrote  time.Time // on the loop's clock
 	tries  int       // times it has gone out
@@ -100,6 +100,7 @@ type ChatLine struct {
 	id     uint32    // of the frame it last went in
 	went   time.Time // when it last went out beside mail
 	due    bool      // it is waiting to go again
+	named  bool      // the leader has it and does not pass it on, see netName
 	rode   bool      // it last went along with mail, where it can meet nothing
 }
 
@@ -798,26 +799,27 @@ func (n *Node) onChat(p *port, f *Frame) {
 	c, now := &n.ct, n.L.Now()
 	g := *f // the signature comes off the copy; the frame is passed on whole
 	why, key := n.unseal(&g), ""
-	switch why {
-	case "":
-	case whyNoKey, whyOtherKey:
-		// Shown, but marked. A live chat is no use if the first line of a
-		// stranger is dropped, and the reader can judge.
-		body, k, stamp, sig, bad := openSeal(f)
-		key = "new"
-		if why == whyOtherKey {
-			key = "changed"
+	if why == whyNoKey || why == whyOtherKey || why == whyWrong {
+		if body, ok := n.otherKey(f); ok && n.Store.State.Contacts[f.Src.String()] != nil {
+			// Shown, but marked, and the reader can judge.
+			why, key, g.Payload = "", "changed", body
+		} else if k := n.newKeys[f.Src]; ok && k != nil {
+			// It came without its key, which an earlier frame has brought.
+			n.learnKey(f.Src, k.key, k.stamp)
+			why, g.Payload = "", body
+		} else if body, k, _, _, bad := openSeal(f); why == whyNoKey && bad == "" && k == nil {
+			// A live chat is no use if the first line of a stranger is dropped.
+			why, key, g.Payload = "", "new", body
 		}
-		if bad != "" || k != nil && !ed25519.Verify(k, sigText("frame", f.Type, f.Src, f.Dst, f.ID, body, stamp), sig) {
-			return
-		}
-		g.Payload = body
-	default:
+	}
+	if why != "" {
 		n.Unproven++
 		n.distrust(f.Src, "Ignored chat from "+f.Src.String()+": "+why)
 		return
 	}
-	passing := key == "" && n.chatPassOn(f)
+	// Its receipts count when it is known, and with a new key for one thing.
+	counts := key == "" || key == "changed" && n.newKeyGot(f.Src)
+	passing := key == "" && n.chatPassOn(f) || key == "changed" && counts && n.netName(f)
 	// Our own cloud's line, or one it has just passed on, needs no room: nobody
 	// else is going to send it again for us.
 	// One that came along with mail makes room for nothing either.
@@ -874,10 +876,10 @@ func (n *Node) onChat(p *port, f *Frame) {
 	if kind == chatLine || kind == chatGot {
 		for i := int(r.u8()); i > 0 && !r.bad; i-- {
 			a, k := r.addr(), r.u32()
-			if !r.bad && key == "" && n.netReceipt(p, f, a, k) {
+			if !r.bad && counts && n.netReceipt(p, f, a, k) {
 				continue
 			}
-			if !r.bad && a == n.Cfg.Call && key == "" {
+			if !r.bad && a == n.Cfg.Call && counts {
 				n.chatTaken(f.Src, k)
 			}
 			if kind == chatGot && !r.bad && a != n.Cfg.Call && k < markSelf && !slices.ContainsFunc(c.lines, func(l *ChatLine) bool { return l.From == a && l.Num == k }) {
@@ -891,7 +893,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 	if kind == chatGot {
 		c.net.reads(f.Src, len(r.b) > 0 && r.b[0]&1 != 0)
 		n.readsBrief(f.Src, len(r.b) > 0 && r.b[0]&gotBrief != 0)
-		if len(r.b) > 0 && r.b[0]&gotIdle != 0 && key == "" {
+		if len(r.b) > 0 && r.b[0]&gotIdle != 0 && counts {
 			for _, l := range c.lines {
 				if l.Mine && slices.Contains(l.Heard, f.Src) && !slices.Contains(had, l) {
 					l.Idle = append(l.Idle, f.Src)
@@ -899,7 +901,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 				}
 			}
 		}
-		if len(r.b) > 1 && key == "" {
+		if len(r.b) > 1 && counts {
 			n.readWord(p, f.Src, r.b[1])
 		}
 	}
@@ -912,7 +914,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		if flags&1 == 0 && !c.speed.calledAt.IsZero() && now.Sub(c.speed.calledAt) < 20*time.Second {
 			w.knows = true // it answers our own call
 		}
-		if b := r.u8(); !r.bad && key == "" {
+		if b := r.u8(); !r.bad && counts {
 			n.readWord(p, f.Src, b)
 		}
 		if others := len(n.chatOthers()); flags&1 != 0 && n.chatAttended() && now.Sub(c.hereAt) > time.Minute && n.rng.Intn(max(others, 1)) < chatFew {
@@ -963,6 +965,9 @@ func (n *Node) chatTaken(a Addr, num uint32) {
 	for _, l := range n.ct.lines {
 		if l.Mine && l.Num == num && !slices.Contains(l.Heard, a) {
 			l.Heard = append(l.Heard, a)
+			if n.unaccepted(a) {
+				l.NewKey = append(l.NewKey, a)
+			}
 			n.chatProved(a, l)
 			n.chatSave()
 		}
@@ -1061,19 +1066,28 @@ type ChatView struct {
 }
 
 type ChatWho struct {
-	Call Addr `json:"call"`
-	Ago  int  `json:"ago"`
+	Call Addr   `json:"call"`
+	Ago  int    `json:"ago"`
+	Key  string `json:"key,omitempty"` // changed: it signs with a key that is not accepted; two: and the one on file is in use as well
 }
 
 func (n *Node) Chat() ChatView {
 	n.chatLoad()
 	v := ChatView{In: n.ct.in, Who: []ChatWho{}, Lines: []*ChatLine{}, Most: MaxChat}
 	for _, a := range n.chatOthers() {
-		v.Who = append(v.Who, ChatWho{a, int(n.L.Now().Sub(n.ct.who[a].at).Seconds())})
+		w := ChatWho{Call: a, Ago: int(n.L.Now().Sub(n.ct.who[a].at).Seconds())}
+		if k := n.newKeys[a]; k != nil && n.Store.State.Contacts[a.String()] != nil && n.L.Now().Sub(k.last) < chatGone {
+			w.Key = "changed"
+			if n.twoKeys(a) {
+				w.Key = "two"
+			}
+		}
+		v.Who = append(v.Who, w)
 	}
 	for _, l := range n.ct.lines {
 		k := *l // the screens read it while the station goes on
 		k.Heard = append([]Addr{}, l.Heard...)
+		k.NewKey = append([]Addr(nil), l.NewKey...)
 		v.Lines = append(v.Lines, &k)
 	}
 	for _, p := range n.ports {

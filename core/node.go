@@ -259,6 +259,8 @@ type Node struct {
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
 	KeyChanged    map[Addr]time.Time // stations heard signing with a different key than the one on file
+	newKeys       map[Addr]*newKey   // and that key, see newkey.go
+	provenAt      map[Addr]time.Time // when each station last signed with the key on file
 }
 
 func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
@@ -276,6 +278,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, hasKey: map[Addr]bool{}, wantsKey: map[Addr]bool{}, tell: map[Addr]bool{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}, brief: map[Addr]bool{}}
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
+	n.newKeys, n.provenAt = map[Addr]*newKey{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
 	n.loadCopies()
 	for i, p := range ports {
@@ -635,10 +638,15 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		}
 	}
 	proven, drop := n.checkIntro(f.Prev, f.Payload[:len(f.Payload)-len(r.b)], r.b)
+	now := n.L.Now()
 	if drop {
+		// One with a new key is not believed, but when it asks us by name for
+		// our signature it gets it. Else it asks every few minutes, for good.
+		if k := n.newKeys[f.Prev]; k != nil && k.last.Equal(now) && caps&capAsk != 0 && f.Next == n.Cfg.Call {
+			n.answer(p, f.Prev, true)
+		}
 		return
 	}
-	now := n.L.Now()
 	nb := n.nb[f.Prev]
 	fresh := nb == nil
 	if fresh {
