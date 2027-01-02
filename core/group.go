@@ -1093,12 +1093,14 @@ func (n *Node) onGroupAnswer(p *port, f *Frame, r reader) {
 		if own != 0 && !n.groupSigned(f.Src, g, own, r.b) {
 			return
 		}
-		for i := 0; i < MaxGroup; i++ {
-			if held&(1<<i) != 0 {
-				n.groupHeld(f.Src, memberID(g, i))
-			}
-		}
 		if t != nil {
+			// Only of what it was given: this word is not signed, and a cloud
+			// lets go of a message on the strength of it.
+			for _, it := range t.items {
+				if i := it.Group.I; held&(1<<i) != 0 {
+					n.groupHeld(f.Src, it.Mail.ID)
+				}
+			}
 			t.done, t.took = true, true
 		}
 	default:

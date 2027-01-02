@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.29
+# SkyHop73 0.3.30
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.29_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.29_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.30_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.30_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -244,9 +244,25 @@ From 0.3.29:
 - Two people who type at the same time no longer lose lines. Each answers the
   other at once, and several lines go together in one transmission.
 - When stations cannot hear each other, a cloud says whose mail goes next.
-- Each writer's lines are shown in the order they were written, and the map is on
-  the Dashboard only.
+- Each writer's lines are shown in the order they were written.
 - The map is on the Dashboard only, no longer on the Stations page as well.
+
+From 0.3.30:
+
+- One message can go to up to 10 stations at once, and a list of callsigns can
+  be saved under a name, such as Net: see "One message for several stations" below.
+- "Write a message" picks APRS or SkyHop73 by where it last saw the callsign,
+  and asks when it does not know it.
+- Mail text takes about a third fewer bytes again between two stations that have
+  this version.
+- A bulletin comes straight after the question, with no wait in between.
+- On HF, chat and short mail take less time on the air. **This has run only in
+  software.**
+- After someone sets SkyHop73 up again and so has a new key, a group chat stays
+  quick. The Chat page says that the key is new and asks you to check it.
+- When a line of chat has come but nobody has the page open at the other end, its
+  writer is told so, and it does not go again and again.
+- A call ("hello") no longer runs into the answer to a line of chat.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.

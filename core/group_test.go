@@ -79,3 +79,21 @@ func TestGroupNoise(t *testing.T) {
 		}
 	}
 }
+
+// A station that was given nothing cannot make another let go of a message by
+// saying that it keeps it.
+func TestGroupHeldByStranger(t *testing.T) {
+	n := ackNode("KA1AAA")
+	its, err := n.ComposeGroup([]Addr{MustAddr("KB1BBB"), MustAddr("KC1CCC")}, "", "Hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	its[1].Box = Held
+	b := append([]byte{groupAnswer}, its[0].Group.ID[:]...)
+	b = append(b, stAccepted, 0, 0, 0, 0, 3)
+	who := MustAddr("KD1DDD")
+	n.onGroup(n.ports[0], &Frame{Type: TGroup, Hops: 1, Prev: who, Src: who, Next: n.Cfg.Call, Dst: n.Cfg.Call, ID: 7, Payload: b})
+	if its[0].Status == AtMailbox || n.Store.Items[its[1].Mail.ID] == nil {
+		t.Error("a stranger's word was taken")
+	}
+}
