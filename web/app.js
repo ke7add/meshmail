@@ -319,6 +319,8 @@ function reader(m) {
   return h("article", { class: "stack" }, h("h2", {}, A ? "APRS message" : m.subject || (m.kind ? "Receipt" : "(no subject)")),
     A && A.from ? h("p", { class: "box" }, h("strong", {}, "Not verified. "), "This came from APRS by internet, where anyone can use any callsign. The iGate ", mono(m.from), " passed it on and signed it. ", mono(A.call), " did not.") : null,
     A && !A.from ? h("p", { class: "note" }, status(m, "sent") || null) : null,
+    astray(m) ? h("div", { class: "box stack" }, h("p", {}, h("strong", {}, "This did not go to APRS. "), "It was written to a SkyHop73 station with the callsign ", mono(m.to), ", but ", mono(m.to), " was last seen on APRS."),
+      P.files.length ? null : h("div", { class: "row" }, btn("Send it on APRS instead", () => { const old = m.id, text = P.text || m.subject; writeAPRS(m.to); Object.assign(draft, { body: text, instead: old }); }, { main: true }))) : null,
     h("p", { class: "note" }, "From ", mono(fromWho(m)), " to ", mono(toWho(m)), A && m.from !== m.to ? " through the iGate " + (A.from ? m.from : m.to) : "", ", " + new Date(m.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
     P.text ? h("p", { class: "body" }, P.text) : null,
     P.files.length ? h("div", { class: "box" }, h("h3", {}, P.files.length > 1 ? "Files sent with this message" : "File sent with this message"), h("div", { class: "row" }, P.files.map(fileLink)), h("p", { class: "note" }, "SkyHop73 cannot tell what is in a file. Open it only if you trust ", mono(m.from), ".")) : null, key && (!A || m.keyState === "changed") ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
@@ -332,8 +334,27 @@ function reader(m) {
 }
 let arm = null;
 function confirmOnce(id) { if (arm === id) { arm = null; return true; } arm = id; draw(true); return false; }
-function write(to, subject) { if (whose) { leave(); folder = "inbox"; open = null; } page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) (to ? f.querySelector("textarea") : f.querySelector("input")).focus(); }); }
-function writeAPRS(call, via) { write(call, ""); Object.assign(draft, { aprs: true, via: via || "" }); }
+function write(to, subject) { if (whose) { leave(); folder = "inbox"; open = null; } page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "", kind: to ? "mesh" : "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) (to ? f.querySelector("textarea") : f.querySelector("input")).focus(); }); }
+function writeAPRS(call, via) { write(call, ""); Object.assign(draft, { kind: "aprs", via: via || "" }); }
+// lastSeen is when a callsign was last known to be on APRS and when as a
+// SkyHop73 station, in seconds, 0 for never. Only what came from it counts: a
+// message of ours that nobody took says nothing. The same callsign can move
+// from one to the other, so the newer of the two is the better guess.
+function lastSeen(c) {
+  const t = { aprs: 0, mesh: 0 }, note = (k, at) => { t[k] = Math.max(t[k], at); };
+  for (const m of S.mail.inbox) if (m.aprs ? m.aprs.call === c : m.from === c) note(m.aprs ? "aprs" : "mesh", m.time);
+  for (const m of S.mail.sent) if (m.aprs ? m.aprs.call === c && m.aprs.state === "confirmed" : m.to === c && m.status === "delivered") note(m.aprs ? "aprs" : "mesh", m.time);
+  for (const p of around()) if (p.call === c) note("mesh", S.now - p.ago);
+  for (const x of S.sites || []) if (x.call === c) note("mesh", S.now);
+  return t;
+}
+function guessKind(c) {
+  const t = lastSeen(c);
+  return t.aprs > t.mesh ? "aprs" : t.mesh || S.settings.mode !== "radio" ? "mesh" : "";
+}
+// astray says whether a message waits here as SkyHop73 mail for a callsign
+// that is on APRS.
+const astray = m => !m.aprs && !m.kind && !whose && folder === "sent" && m.status !== "delivered" && guessKind(m.to) === "aprs";
 function known() {
   const all = new Set();
   for (const m of [...S.mail.inbox.filter(m => !m.aprs).map(m => m.from), ...S.mail.sent.filter(m => !m.aprs).map(m => m.to)]) all.add(m);
@@ -348,15 +369,20 @@ function compose() {
   const f = h("form", { id: "compose", class: "stack", "data-id": draft.id, onsubmit: async e => {
     e.preventDefault(); go.disabled = true; err.hidden = true;
     try {
-      const r = await call("/api/send", kind.value ? { aprs: true, to: to.value, via: via.value, body: plain(body.value) } : { to: to.value, subject: subj.value, body: whole() });
-      draft = null; f.remove(); folder = "sent"; open = r.id; await refresh();
+      const r = await call("/api/send", kind.value === "aprs" ? { aprs: true, to: to.value, via: via.value, body: plain(body.value) } : { to: to.value, subject: subj.value, body: whole() });
+      const instead = draft.instead;
+      draft = null; f.remove(); folder = "sent"; open = r.id;
+      if (instead) await call("/api/mail", { action: "delete", id: instead }).catch(fail); // it would go on calling for a station that is not there
+      await refresh();
     } catch (x) { err.textContent = x.message; err.hidden = false; go.disabled = false; }
   } }, h("h2", {}, "New message"));
-  const kind = h("select", { onchange: () => turn() }, h("option", { value: "" }, "A SkyHop73 station"), h("option", { value: "aprs" }, "Someone on APRS, by internet")); kind.value = draft.aprs ? "aprs" : "";
+  const kind = h("select", { name: "kind", required: true, onchange: () => { picked = true; turn(); } }, h("option", { value: "" }, "Choose one"), h("option", { value: "mesh" }, "SkyHop73, by radio"), h("option", { value: "aprs" }, "APRS, by internet")); kind.value = draft.kind;
+  let picked = !!draft.kind; // by the writer, or by what was pressed to get here
+  const why = h("span", { class: "more" });
   const via = h("input", { value: draft.via || aprsVia(), autocomplete: "off", spellcheck: "false", maxlength: 12 });
   const to = h("input", { value: draft.to, list: "calls", autocomplete: "off", spellcheck: "false", maxlength: 12, required: true });
   const subj = h("input", { value: draft.subject, maxlength: 60 });
-  const body = h("textarea", { rows: 7 });
+  const body = h("textarea", { rows: 7, value: draft.body || "" });
   const go = h("button", { type: "submit", class: "b main" }, "Send");
   let att = []; // files to go with the message: { name, b64, size }
   const block = a => "\n----- file: " + a.name + " (" + a.size + " bytes), base64 -----\n" + a.b64 + "\n----- end of file -----";
@@ -380,10 +406,15 @@ function compose() {
     reading--; count();
   });
   const count = () => {
-    if (kind.value) {
+    if (!kind.value) {
+      size.textContent = to.value.trim() ? "Choose where " + callOf() + " is first. SkyHop73 has not heard of this callsign yet." : "";
+      go.disabled = true;
+      return;
+    }
+    if (kind.value === "aprs") {
       const n = bytes(plain(body.value)), bad = /[|~{]/.test(body.value);
-      size.textContent = bad ? "APRS cannot carry the characters | ~ and {." : n > 67 ? "Too long: " + n + " of 67 characters." : n + " of 67 characters. This goes on the internet, where anyone can read it and it may be kept for years.";
-      go.disabled = bad || n > 67 || !n;
+      size.textContent = bad ? "APRS cannot carry the characters | ~ and {." : att.length ? "APRS cannot carry files. Remove them, or choose SkyHop73." : n > 67 ? "Too long: " + n + " of 67 characters." : n + " of 67 characters." + (subj.value.trim() && !draft.to ? " APRS has no subject, so the one you typed is left out." : "") + " This goes on the internet, where anyone can read it and it may be kept for years.";
+      go.disabled = bad || n > 67 || !n || att.length > 0;
       return;
     }
     files.replaceChildren(...att.map((a, i) => h("div", { class: "row" }, h("span", {}, a.name + " (" + a.size.toLocaleString() + " bytes)"), btn("Remove", () => { att.splice(i, 1); count(); }))));
@@ -400,19 +431,22 @@ function compose() {
     size.textContent = over ? (att.length ? "Too big: the message and its files can be 60,000 characters in all, which is about 44,000 bytes of file. This is " + all.toLocaleString() + "." : "Too long: 60,000 characters is the most.") : `About ${time} of airtime${how}.${sec > 120 ? " Others on the channel will mostly have to wait." : ""} Anyone listening can read this: messages are signed, not hidden.`;
     go.disabled = over || reading > 0;
   };
-  to.addEventListener("input", count); subj.addEventListener("input", count); body.addEventListener("input", count);
+  const callOf = () => to.value.trim().toUpperCase();
+  to.addEventListener("input", () => { if (!picked) kind.value = callOf().length > 2 ? guessKind(callOf()) : ""; turn(); }); subj.addEventListener("input", count); body.addEventListener("input", count);
   const list = h("datalist", { id: "calls" });
   const mesh = [h("label", { class: "f" }, "Subject", subj), h("label", { class: "f" }, "Attach small files (about 44,000 bytes in all)", pickFile), files];
   const aprs = [h("label", { class: "f" }, h("span", {}, "Through the iGate", h("span", { class: "more" }, "A SkyHop73 station with internet whose owner passes messages on. Yours is usually your home cloud.")), via)];
   const turn = () => {
-    const on = !!kind.value;
+    const on = kind.value === "aprs", t = lastSeen(callOf());
+    why.textContent = on && t.mesh > t.aprs ? callOf() + " was last heard as a SkyHop73 station." : kind.value === "mesh" && t.aprs > t.mesh ? callOf() + " was last seen on APRS. Sent this way, it probably will not arrive." : on && t.aprs ? callOf() + " was last seen on APRS." : "";
+    why.className = kind.value === "mesh" && why.textContent ? "more err" : "more";
     for (const e of mesh) e.hidden = on;
     for (const e of aprs) e.hidden = !on;
     via.required = on;
-    list.replaceChildren(...(on ? [...new Set([...S.mail.inbox, ...S.mail.sent].filter(m => m.aprs).map(m => m.aprs.call))].sort() : known()).map(c => h("option", { value: c })));
+    list.replaceChildren(...[...new Set([...(picked && !on ? [] : [...S.mail.inbox, ...S.mail.sent].filter(m => m.aprs).map(m => m.aprs.call)), ...(picked && on ? [] : known())])].sort().map(c => h("option", { value: c })));
     count();
   };
-  f.append(h("label", { class: "f" }, "To", kind), h("label", { class: "f" }, "Callsign", to), list, mesh[0], h("label", { class: "f" }, "Message", body), mesh[1], files, aprs[0], size, err,
+  f.append(h("label", { class: "f" }, "To (callsign)", to), list, h("label", { class: "f" }, h("span", {}, "Send it by", why), kind), mesh[0], h("label", { class: "f" }, "Message", body), mesh[1], files, aprs[0], size, err,
     h("div", { class: "row" }, go, btn("Cancel", () => { draft = null; f.remove(); draw(true); })));
   turn();
   return f;
