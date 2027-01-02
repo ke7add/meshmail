@@ -936,7 +936,9 @@ func (p *port) noAnswer(t *txItem, checks int) {
 				down = true
 			}
 		}
-		if down && p.n.rung(p, t.f.Next) == 0 {
+		if down && p.n.rung(p, t.f.Next) == 0 && !p.longRange() {
+			// On HF a piece of either speed is of one size, so there it goes
+			// again as it is. Given up here, the whole message began anew.
 			if t.done != nil {
 				t.done(false)
 			}
@@ -1203,7 +1205,9 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 		return n.rung(p, to) // already left alone
 	}
 	first, most := 20*time.Second, 5*time.Minute
-	if r, ok := p.m.(Rated); ok && step == r.Steps() {
+	if p.longRange() {
+		first, most = hfHold, 16*hfHold
+	} else if r, ok := p.m.(Rated); ok && step == r.Steps() {
 		first, most = topHold, 24*time.Hour
 	}
 	hold := first
@@ -1303,6 +1307,11 @@ func (n *Node) metTheirs(p *port, a Addr) {
 // 2026 it lost 9 pieces of 14, the step below 3 of 36. Trying it again every
 // few minutes cost more than it can ever give.
 const topHold = time.Hour
+
+// hfHold is the same on HF, which has one fast step. It halves the time a
+// piece takes, and the signal changes within minutes, so there it is worth
+// another try far sooner.
+const hfHold = 2 * time.Minute
 
 // climbSlack is how far below the table's figure for a step, in dB, the far
 // station's report may be for that step still to be tried.
