@@ -296,6 +296,16 @@ func (a *App) routes() http.Handler {
 		}
 		return nil, a.Mail(q.Action, q.ID)
 	})
+	post("/api/group", func(b []byte) (any, error) {
+		var q struct {
+			Was, Name string
+			Calls     []string
+		}
+		if json.Unmarshal(b, &q) != nil {
+			return nil, errors.New("That could not be read.")
+		}
+		return nil, a.SaveGroup(q.Was, q.Name, q.Calls)
+	})
 	post("/api/chat", func(b []byte) (any, error) {
 		var q struct{ Action, Text string }
 		if json.Unmarshal(b, &q) != nil {

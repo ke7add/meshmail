@@ -55,6 +55,7 @@ type Item struct {
 	Withdrawn bool      `json:"withdrawn,omitempty"` // a bulletin its author has taken back
 	N         uint64    `json:"n,omitempty"`         // order of arrival here, whatever any clock says
 	Outside   *OutState `json:"outside,omitempty"`   // to or from APRS, see outside.go
+	Group     *GroupRef `json:"group,omitempty"`     // one of several with the same text, see group.go
 	retry     *Timer
 	form      map[Addr]byte // how it has gone to each station so far: see squeeze.go
 	lastTry   time.Time
@@ -127,6 +128,7 @@ func (n *Node) postItem(m *Mail, out *OutState) (*Item, error) {
 }
 
 func (n *Node) resumeMail() {
+	n.groupResume()
 	for _, it := range n.Store.Items {
 		if it.pending() {
 			it.Status = Waiting
@@ -285,7 +287,7 @@ func (x *xfer) stumbles(nb *Neighbor) int {
 }
 
 func (n *Node) start(it *Item) {
-	if !it.pending() || n.xfers[it.Mail.ID] != nil || n.Store.Items[it.Mail.ID] != it {
+	if !it.pending() || n.gr.busy[it.Mail.ID] || n.xfers[it.Mail.ID] != nil || n.Store.Items[it.Mail.ID] != it {
 		return
 	}
 	if d := n.Cfg.MailFrom.Sub(n.L.Now()); d > 0 {
@@ -301,7 +303,7 @@ func (n *Node) start(it *Item) {
 	for _, p := range n.ports {
 		load = max(load, p.load())
 	}
-	if len(n.xfers) >= maxTransfers || load > 0.4 && it.Box == Held {
+	if len(n.xfers)+len(n.gr.plans) >= maxTransfers || load > 0.4 && it.Box == Held {
 		n.startIn(it, n.jitter(8000, 20000))
 		return
 	}
@@ -310,6 +312,9 @@ func (n *Node) start(it *Item) {
 		n.step(it, "Waiting for a cloud (repeater) to answer")
 		n.startIn(it, 15*time.Second)
 		return
+	}
+	if n.groupStart(it) {
+		return // it goes together with the others it belongs to
 	}
 	it.Status = Sending
 	it.lastTry = n.L.Now()
@@ -795,6 +800,10 @@ func receiptText(id MailID, by Addr) []byte {
 }
 
 func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
+	if n.gr.take != nil {
+		*n.gr.take = code // it came in a copy for several, which is answered as a whole
+		return
+	}
 	b := append(append([]byte(nil), id[:]...), code)
 	b = append(b, rest...)
 	// The answer may have no way back yet: mail can arrive from a station
@@ -1245,7 +1254,7 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 		}
 		it := &Item{Mail: m, Box: Held, Status: Waiting, Trail: append(trail, n.Cfg.Call), Since: n.L.Stamp()}
 		n.step(it, "Accepted from "+from.String())
-		if held >= maxHeld || same >= maxHeldFor || len(trail) >= maxMailboxes || n.Store.Save(it) != nil {
+		if held >= maxHeld || same >= maxHeldFor || len(trail) >= n.mostTrail() || n.Store.Save(it) != nil {
 			n.sendStatus(from, id, stNoRoom, nil)
 			return
 		}
@@ -1275,6 +1284,10 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 		if n.OnMail != nil {
 			n.OnMail(it)
 		}
+	case KindReceipts:
+		n.Store.markDone(id, now)
+		n.accept(from, id)
+		n.onReceipts(m)
 	case KindReceipt, KindBounce:
 		n.Store.markDone(id, now)
 		n.accept(from, id)
@@ -1308,7 +1321,7 @@ func (n *Node) complete(from Addr, id MailID, blob []byte) {
 // receipt tells the author by separate message when a mailbox, not the author,
 // handed us the mail and so got our answer.
 func (n *Node) receipt(it *Item, from Addr) {
-	if it == nil || it.Mail.To != n.Cfg.Call || it.Mail.Kind != KindMail || it.Receipted || from == it.Mail.From {
+	if n.gr.take != nil || it == nil || it.Mail.To != n.Cfg.Call || it.Mail.Kind != KindMail || it.Receipted || from == it.Mail.From {
 		return
 	}
 	it.Receipted = true
@@ -1426,7 +1439,7 @@ func Cost(subject, body string) (frames int, air time.Duration) {
 }
 
 // Sending reports whether a message is on its way right now.
-func (n *Node) Sending() bool { return len(n.xfers) > 0 }
+func (n *Node) Sending() bool { return len(n.xfers) > 0 || n.groupMoving() }
 
 // CheckModem asks every modem for its state, without transmitting.
 func (n *Node) CheckModem() error {

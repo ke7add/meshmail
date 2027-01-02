@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"meshmail/aprs"
@@ -45,9 +46,10 @@ type Settings struct {
 	Radio      radio.Config     `json:"radio"`                // for mode radio: the first one
 	More       []radio.Config   `json:"moreRadios,omitempty"` // and any others
 	APRS       aprsSettings     `json:"aprs"`
-	Board      core.BoardConfig `json:"board"` // the bulletin board, if this station is a cloud
-	Chat       core.ChatConfig  `json:"chat"`  // live chat
-	Guide      bool             `json:"guide"` // the first setup is still going on, so the dashboard shows what is next
+	Board      core.BoardConfig `json:"board"`            // the bulletin board, if this station is a cloud
+	Chat       core.ChatConfig  `json:"chat"`             // live chat
+	Groups     []callGroup      `json:"groups,omitempty"` // callsigns to write to together: see SaveGroup
+	Guide      bool             `json:"guide"`            // the first setup is still going on, so the dashboard shows what is next
 }
 
 type practiceStation struct {
@@ -413,10 +415,11 @@ func (a *App) Change(b []byte) error {
 	for k, v := range a.set.Off {
 		next.Off[k] = v
 	}
-	next.More = nil // or the new list would be read into the old one's entries
+	next.More, next.Groups = nil, nil // or the new list would be read into the old one's entries
 	if err := json.Unmarshal(b, &next); err != nil {
 		return errors.New("Those settings could not be read.")
 	}
+	next.Groups = a.set.Groups // only SaveGroup changes them
 	if next.More == nil {
 		next.More = a.set.More
 	} else if len(next.More) == 0 {
@@ -607,25 +610,35 @@ func (a *App) SetTesting(on bool) error {
 	return nil
 }
 
+// callsigns takes apart what was typed as the addressee: one callsign, or
+// several with commas, semicolons or spaces between them.
+func callsigns(to string) []string {
+	return strings.FieldsFunc(to, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) })
+}
+
 func (a *App) Send(to, subject, body string) (string, error) {
-	addr, err := core.ParseAddr(to)
-	if err != nil {
-		return "", fmt.Errorf("Check the callsign: %w.", err)
+	var addrs []core.Addr
+	for _, c := range callsigns(to) {
+		addr, err := core.ParseAddr(c)
+		if err != nil {
+			return "", fmt.Errorf("Check the callsign %.20q: %w.", c, err)
+		}
+		addrs = append(addrs, addr)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	id := ""
-	err = a.do(func(e *engine) error {
-		it, err := e.node.Compose(addr, subject, body)
+	err := a.do(func(e *engine) error {
+		its, err := e.node.ComposeGroup(addrs, subject, body)
 		if err == nil {
-			id = it.Mail.ID.String()
+			id = its[0].Mail.ID.String()
 		}
 		return err
 	})
 	return id, err
 }
 
-// SendAPRS sends a message to somebody on APRS, through an iGate.
+// SendAPRS sends a message to one or more callsigns on APRS, through an iGate.
 func (a *App) SendAPRS(to, via, text string) (string, error) {
 	addr, err := core.ParseAddr(via)
 	if err != nil {
@@ -635,9 +648,9 @@ func (a *App) SendAPRS(to, via, text string) (string, error) {
 	defer a.mu.Unlock()
 	id := ""
 	err = a.do(func(e *engine) error {
-		it, err := e.node.ComposeOutside(addr, to, text)
+		its, err := e.node.ComposeOutsideGroup(addr, callsigns(to), text)
 		if err == nil {
-			id = it.Mail.ID.String()
+			id = its[0].Mail.ID.String()
 		}
 		return err
 	})
@@ -682,7 +695,8 @@ type mailView struct {
 	Read     bool        `json:"read"`
 	KeyState string      `json:"keyState"`
 	Steps    []core.Step `json:"steps"`
-	APRS     *aprsMail   `json:"aprs,omitempty"` // it is to or from somebody on APRS
+	APRS     *aprsMail   `json:"aprs,omitempty"`  // it is to or from somebody on APRS
+	Group    string      `json:"group,omitempty"` // the same for all that were sent as one message for several
 }
 
 // aprsMail is what the screens show of a message to or from APRS, in place of

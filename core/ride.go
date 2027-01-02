@@ -70,6 +70,7 @@ func (p *port) noteRides(f *Frame) {
 		p.n.readsBrief(f.Prev, true)
 	}
 	if f.Type == TAck {
+		p.n.noteGroups(f)
 		p.n.readsBrief(f.Prev, len(f.Payload) >= 7 && f.Payload[6]&ackBrief != 0)
 		if nb := p.n.nb[f.Prev]; nb != nil {
 			nb.rides = len(f.Payload) >= 7 && f.Payload[6]&ackRides != 0

@@ -25,6 +25,7 @@ type State struct {
 	Refused  map[string]int64  `json:"refused"`           // messages the operator removed
 	Squeeze  map[string]bool   `json:"squeeze,omitempty"` // stations that read squeezed mail: see squeeze.go
 	Mixed    map[string]bool   `json:"mixed,omitempty"`   // and those that read the second method too
+	Groups   map[string]int64  `json:"groups,omitempty"`  // when a station showed that it reads messages for several, or below 0 that it does not
 }
 
 // Store keeps messages and state in a folder, or only in memory if dir is "".

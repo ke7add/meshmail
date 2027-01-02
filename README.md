@@ -64,8 +64,9 @@ list of things to check, such as what your licence covers.
    mailbox, then switch QK7SAM on under Practice region.
 3. Switch off QB2MID, the middle mountain top, and write to QK7PAL again.
    After a delay the backbone finds the way round through QB4STH.
-
-4. Open Chat, join, and say hello. QK7ANN, a made-up station near the west
+4. Write to QK7ANN, QK7JOE and QR1VAL in one message, and see under Sent how it
+   gets to each.
+5. Open Chat, join, and say hello. QK7ANN, a made-up station near the west
    valley, answers, and you see under your line who got it.
 
 Under Practice region you can run time up to 20 times faster.
@@ -552,6 +553,30 @@ Going on a real radio from practice switches both off. Practice stations never
 reach the internet. Versions up to 0.3.22 ignore position reports and do not
 pass them on, so the cloud between two stations has to be updated too.
 
+## One message for several stations
+
+From 0.3.30 you can write to up to 10 stations at once. Put commas between the
+callsigns under "To". **One copy goes on the air, all of them hear it, and each
+answers in a moment of its own**, so their answers do not run into each other. A
+piece that somebody missed is sent once more, for everyone who missed it.
+
+- *Under Sent* you see one message, and for each station whether it was
+  delivered.
+- *A station too far away* is reached through a cloud. The cloud gets one copy
+  too, and sends one on to all it can reach. For this, the clouds on the way
+  need 0.3.30 as well.
+- *A station with an older version*, or one that does not answer, gets its own
+  copy by itself, the way mail always went.
+- *Everyone sees who else has it*: the message begins with "To:" and the
+  callsigns. "Reply to all" answers all of them.
+- *On APRS* it works too. One copy goes to the iGate, which writes to each
+  callsign, and you see who confirmed it. One message goes to APRS or to
+  SkyHop73 stations, not to both.
+
+**Saved groups.** If you often write to the same stations, press "Save these as a
+group" under "To" and give it a name, such as Net. From then on, press its
+button or type its name. The groups are kept on your computer only.
+
 ## Bulletins
 
 A cloud (a repeater) can keep a bulletin board that any station may read, like
@@ -752,6 +777,7 @@ lost, everyone has to install the next version by hand.
 - `core/routing.go` routes between backbone clouds and what a hop costs,
   `core/tables.go` on which radio route tables go out and how often,
   `core/keeproutes.go` what is kept over a restart (`routes.json`).
+- `core/group.go` one message for several stations, `groups.go` saved groups.
 - `core/board.go`, `board.go` the bulletin board.
 - `core/chat.go`, `chat.go`, `web/chat.js` live chat; `core/ride.go` chat that
   goes along with mail.

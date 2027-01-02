@@ -17,6 +17,7 @@ type bench struct {
 	r    map[string][]*Radio
 	st   map[string]*core.Store
 	cfg  map[string]func() *core.Node
+	old  bool // those added now send and read mail as an older version
 	seed int64
 }
 
@@ -24,12 +25,13 @@ var t0 = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func newBench(t *testing.T, seed int64) *bench {
 	l := core.NewLoop(t0)
-	return &bench{t, l, NewAir(l, seed), map[string]*core.Node{}, map[string][]*Radio{}, map[string]*core.Store{}, map[string]func() *core.Node{}, seed}
+	return &bench{t, l, NewAir(l, seed), map[string]*core.Node{}, map[string][]*Radio{}, map[string]*core.Store{}, map[string]func() *core.Node{}, false, seed}
 }
 
 func (b *bench) add(call string, role core.Role, x, y float64, bands ...string) *core.Node {
 	b.st[call], _ = core.OpenStore("")
 	seed := int64(len(b.st))*7919 + b.seed*104729
+	old := b.old
 	b.cfg[call] = func() *core.Node {
 		var ps []core.Port
 		b.r[call] = nil
@@ -39,7 +41,7 @@ func (b *bench) add(call string, role core.Role, x, y float64, bands ...string) 
 			ps = append(ps, core.Port{Name: bd, Modem: r})
 		}
 		seed++
-		n := core.NewNode(b.l, core.Config{Call: core.MustAddr(call), Role: role, Wide: true, Mailbox: role != core.Client, HopLimit: 8}, b.st[call], ps, seed)
+		n := core.NewNode(b.l, core.Config{Call: core.MustAddr(call), Role: role, Wide: true, Mailbox: role != core.Client, HopLimit: 8, Plain: old}, b.st[call], ps, seed)
 		n.Start()
 		return n
 	}

@@ -58,6 +58,7 @@ type txItem struct {
 	hold      func() bool   // for a board frame, says whether it must wait
 	rodes     int           // chat frames sent ahead of it
 	rode      bool          // chat has just gone ahead of it in the same transmission
+	groupStep int           // the speed step of a copy for several stations
 	make      func() *Frame // settles what goes only as it leaves, or nil for nothing after all
 }
 
@@ -443,6 +444,10 @@ func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
 	b = append(b, p.heardAs(f.Prev)...)
 	b = p.n.ackGot(append(b, p.n.ackFlags()))
+	if !p.n.Cfg.Plain {
+		b[6] |= ackMore
+		b = append(b, ackGroups)
+	}
 	b = p.ackTurn(f, b)
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
@@ -837,6 +842,9 @@ func (p *port) transmit(t *txItem) {
 			send = func(done func()) { r.SendStep(data, step, false, done) }
 		}
 	}
+	if r, ok := p.m.(Rated); ok && t.f.Type == TGroup && t.f.Next == Everyone {
+		send = func(done func()) { r.SendStep(data, t.groupStep, t.f.NoAck, done) }
+	}
 	if t.wide6 {
 		send = func(done func()) { p.m.(Wide6er).Send6(data, t.six, done) }
 	}
@@ -930,18 +938,7 @@ func (p *port) overheard(f *Frame) {
 		lk.Their6, lk.Their6At = byteSNR(report6), p.n.L.Now()
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && report != 0 {
-		now := p.n.L.Now()
-		said := byteSNR(report)
-		lk.Their, lk.said = said, now
-		p.takeWord(t.f.Next, said)
-		if !t.trial {
-			if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
-				lk.theirAvg = said
-			} else {
-				lk.theirAvg += (said - lk.theirAvg) * 0.5
-			}
-			lk.TheirAt = now
-		}
+		p.hearsSo(t.f.Next, byteSNR(report), !t.trial)
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && t.big {
 		lk.fastFails = 0
@@ -961,6 +958,26 @@ func (p *port) overheard(f *Frame) {
 	}
 	p.n.listComes = false
 	p.kick()
+}
+
+// hearsSo takes a station's word on how well it hears us. counts is false for
+// a test whose reading is not how the link is.
+func (p *port) hearsSo(a Addr, said float64, counts bool) {
+	lk, now := p.n.link(p, a), p.n.L.Now()
+	if lk == nil {
+		return
+	}
+	lk.Their, lk.said = said, now
+	p.takeWord(a, said)
+	if !counts {
+		return
+	}
+	if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
+		lk.theirAvg = said
+	} else {
+		lk.theirAvg += (said - lk.theirAvg) * 0.5
+	}
+	lk.TheirAt = now
 }
 
 func (p *port) noAnswer(t *txItem, checks int) {
@@ -1152,7 +1169,7 @@ func (p *port) used(d time.Duration) {
 }
 
 func (p *port) sawMail(f *Frame) {
-	if f.Type == TData || f.Type == TStatus || f.Type == TProbe {
+	if f.Type == TData || f.Type == TStatus || f.Type == TProbe || f.Type == TGroup {
 		p.lastMail = p.n.L.Now()
 		if p.mailEnd = (time.Time{}); f.Type == TStatus && len(f.Payload) > 8 && f.Payload[8] != stPartial {
 			p.mailEnd = p.lastMail
@@ -1477,6 +1494,9 @@ func (n *Node) mailMoving(p *port) bool {
 // its last one has just ended, nothing of it will follow.
 func (n *Node) mailOpen() bool {
 	now := n.L.Now()
+	if n.groupMoving() {
+		return true
+	}
 	for _, x := range n.xfers {
 		if !x.over && !x.began.IsZero() && now.Sub(x.began) < 3*time.Minute {
 			return true

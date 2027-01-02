@@ -17,7 +17,8 @@ follows", so a type must be below 64.
 | 13 | TBoard | questions to a bulletin board, and its short answers | bulletin board, from 0.3.24 |
 | 14 | TChat | live chat to everyone, always signed, passed on by clouds | keyboard chat, from 0.3.26 |
 | 15 | TTurn | whose mail goes next, or a question for a turn; to everyone, one hop | turns for mail, from 0.3.29 |
-| 16-63 | - | | free |
+| 16 | TGroup | one mail message for several stations, and their answers; one hop | messages to several, from 0.3.30 |
+| 17-63 | - | | free |
 
 From 0.3.28 chat may leave in one transmission with mail, just ahead of a
 piece or of an answer. It is then marked `0x40` like a piece of a run.
@@ -48,6 +49,7 @@ a new frame type needs none if older stations can simply ignore it.
 | 3 | bulletin; Ref holds the thread (byte 0) and days to keep it (byte 1) | bulletin board, from 0.3.24 |
 | 4 | list of titles, from a cloud to a station that asked; the body is not text | bulletin board, from 0.3.24 |
 | 5 | an author takes back bulletin Ref | bulletin board, from 0.3.24 |
+| 6 | receipts that a cloud has gathered for one message to several stations | messages to several, from 0.3.30 |
 
 Attached files are text blocks in an ordinary message and use no number.
 
@@ -71,7 +73,7 @@ line feed between them. The `aprs` may become the name of another network later.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
-| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header", 64 "reads squeezed mail by the second method too" | flag 128 |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header", 64 "reads squeezed mail by the second method too", 128 "a second byte of flags follows", after the lines of chat and before a word about turns: 1 "reads one message for several stations" | second byte: 2, 4, 8, 16, 32, 64, 128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | TBoard question (first byte 1 or 2), after the number | from 0.3.30: a byte of flags: 1 "the answer may come in place of the acknowledgement, under the question's frame number with every bit turned over"; then how well the asker hears the cloud, as in a TAck, 0 if not lately. Older clouds read past both | flags 2-128 |
@@ -449,6 +451,78 @@ acknowledged, and is sent again if its piece comes again.
 
 Turns are not signed, as acknowledgements are not. A forged one can delay mail
 by some seconds.
+
+## One message for several stations
+
+From 0.3.30 a message can be for up to 10 stations. One copy of it goes on the
+air, all of them take what they need from it, and each answers in a moment of
+its own. Pieces that somebody missed go once more, for everyone who missed them.
+
+**Each station gets an ordinary message**, kind 0, with a number (ID) and a
+signature of its own, and gives an ordinary signed receipt for it. So whoever
+can not take part gets it the way mail has always gone: a station with an older
+version, or one that is hard to reach. The text begins with a line such as
+`To: KA1AAA, KB1BBB, KC1CCC` and an empty line, so that every version shows who
+else has it. The number for addressee `i`, counted from 0, is the first 8 bytes
+of the SHA-256 of `group `, the message's common number (8 random bytes) and
+`i` in one byte.
+
+**The shared copy** is cut into pieces as mail is:
+
+| Bytes | What |
+|---|---|
+| 1, then 7 each | the clouds that have kept it on its way |
+| 1 | `G` |
+| 1 | how the rest is squeezed: 1, the first method, or 2, the second (see "Squeezed mail") |
+| 1 | how many addressees it has in it |
+| 32 | the author's key |
+| 64 each | the author's signature of the message to each of them |
+| 4 | the length of what follows once it is not squeezed |
+| then, squeezed | the author (7), Unix time (4), 1 if it is for APRS or 0, for each addressee `i` (1), callsign (7) and for APRS the length and the callsign there; the length of the subject (1), the subject, the text |
+
+For APRS the addressee is the iGate each time, and the text of each message is
+`@aprs`, a space, the callsign, a line feed and the common text.
+
+**Frames of type 16** go one hop and begin with a 1 or a 2, then the common
+number (8 bytes). A 1 is a piece, to everyone:
+
+| Bytes | What |
+|---|---|
+| 1 | which piece this is |
+| 1 | how many there are |
+| 1 | how many stations are asked to answer, mostly 0 until the last piece |
+| 3, if any are | when the first answer may begin after the end of this frame, the length of a short slot and that of a long one, all in tenths of a second |
+| 9 each | a station, and two bytes that say for which addressees it is to answer, lowest bit first. The top bit (`0x8000`) asks for its key and gives it a long slot |
+| then | the piece, or nothing if this only asks |
+
+The slots follow each other in the order of the list. Everyone else leaves them
+free. A station that could not begin within half a second of its slot says
+nothing, and is asked again. At most 6 are asked at once.
+
+A 2 is an answer, to the station that asked, not acknowledged:
+
+| Bytes | What |
+|---|---|
+| 1 | as in TStatus: 0 if pieces are missing, or 1 if all of it is here |
+| 1 | how well it hears the sender, as in an acknowledgement |
+| then, pieces missing | how many there are, and a bit for each that has come |
+| then, all here | which of the addressees it has the message for as itself (2), and for which it keeps it to pass it on (2). If the first is not 0: its key (32) if that was asked for, and its signature (64) of `delivered group`, the common number, those first two bytes and its callsign (7) |
+
+That signature stands for the receipt of each message it names.
+
+**Clouds.** A station that is not in direct reach is answered for by the cloud
+on the way to it. That cloud then does the same: it sends one copy on to all the
+stations it took it for, or to the next cloud, up to 8 clouds in a row. When it
+sends its copy, its sender hears that and takes it as the answer. It keeps the
+receipts that come in, and sends them to the author together in one message of
+kind 6, whose Ref is the common number. Its body has for each: the station (7),
+the two bytes that say which addressees it signed for, its key (32) and its
+signature (64). All of that is written as text in base 64, without `=` at the
+end, because mailboxes with an older version only keep mail that is text.
+
+**Who reads this** shows in the second byte of flags of an acknowledgement. A
+station not heard from yet is asked with a link test first. Stations with an
+older version ignore type 16, and read an acknowledgement with that byte in it.
 
 ## Reading the sender's callsign
 

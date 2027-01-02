@@ -76,6 +76,10 @@ type station struct {
 // test can stop it and start it again as the same station.
 var storeDir = map[string]string{}
 
+// How a station differs from the others, by its callsign: it takes part in all
+// that is new, or is on HF. Set before any test of the kind runs beside others.
+var whole, onHF = map[string]bool{}, map[string]bool{}
+
 func newStation(t *testing.T, w interface{ Addr() string }, call string, bin string) *station {
 	s := &station{loop: core.NewLoop(time.Now())}
 	rc := Config{Call: call, Audio: w.Addr(), TxDelay: 250}
@@ -85,6 +89,9 @@ func newStation(t *testing.T, w interface{ Addr() string }, call string, bin str
 	if v := os.Getenv("TEST_VOX"); v != "" && strings.HasSuffix(call, "-1") {
 		rc.PTT = "vox"
 		fmt.Sscanf(v, "%d,%d", &rc.VoxLead, &rc.VoxTail)
+	}
+	if onHF[call] {
+		rc.Band = "hf"
 	}
 	rc.FastAt, _ = strconv.Atoi(os.Getenv("FAST_AT"))
 	// TEST_SENSE=1 holds off on any sound from the receiver; TEST_TXDELAY sets the key-up delay.
@@ -114,8 +121,8 @@ func newStation(t *testing.T, w interface{ Addr() string }, call string, bin str
 	if roles[call] != core.Client {
 		cfg.Role, cfg.Mailbox = roles[call], true
 	}
-	cfg.Wide = os.Getenv("TEST_STURDY") == ""   // TEST_STURDY=1 keeps every piece at the sturdy size, as a weak link does
-	cfg.Plain = os.Getenv("TEST_SQUEEZE") == "" // these tests are about long messages, and most of their text squeezes to nothing
+	cfg.Wide = os.Getenv("TEST_STURDY") == ""                   // TEST_STURDY=1 keeps every piece at the sturdy size, as a weak link does
+	cfg.Plain = os.Getenv("TEST_SQUEEZE") == "" && !whole[call] // these tests are about long messages, and most of their text squeezes to nothing
 	cfg.Trace = func(step string, f *core.Frame, n int) { traced(call, step, f, n) }
 	s.node = core.NewNode(s.loop, cfg, st, []core.Port{{Name: "radio", Modem: s.link}}, time.Now().UnixNano())
 	up := false

@@ -256,6 +256,8 @@ type Node struct {
 
 	brief map[Addr]bool // stations that showed that they read the brief header, see brief.go
 
+	gr groups // messages for several stations, see group.go
+
 	out outside // messages to and from APRS, see outside.go
 
 	Sent, Relayed int
@@ -279,6 +281,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{}, straight: map[Addr]time.Time{}, wanted: map[Addr]uint32{},
 		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, hasKey: map[Addr]bool{}, wantsKey: map[Addr]bool{}, tell: map[Addr]bool{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}, brief: map[Addr]bool{}}
 	n.nextID = n.rng.Uint32()
+	n.groupInit()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
 	n.newKeys, n.provenAt = map[Addr]*newKey{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
@@ -963,6 +966,7 @@ func (n *Node) housekeep() {
 	}
 	n.chooseHome()
 	n.expireMail()
+	n.expireGroups()
 	n.expirePositions()
 	n.expireBoard()
 	n.expireChat()
@@ -1086,7 +1090,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	k := seenKey(f.Src, f.ID)
 	_, dup := n.seen[k]
 	n.seen[k] = now
-	if f.NoAck && f.Type != TStatus {
+	if f.NoAck && f.Type != TStatus && (f.Type != TGroup || f.Next == Everyone) {
 		// One of a run of pieces to this station: the next follows at once,
 		// so nothing of ours goes out for a moment.
 		if hold := now.Add(1500 * time.Millisecond); hold.After(p.quiet) {
@@ -1095,7 +1099,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	}
 	if f.Next == n.Cfg.Call && f.NoAck {
 		// One of a run of pieces. Nothing is sent back until the last one.
-		if !dup && f.Dst == n.Cfg.Call && (f.Type == TData || f.Type == TStatus) {
+		if !dup && f.Dst == n.Cfg.Call && (f.Type == TData || f.Type == TStatus || f.Type == TGroup) {
 			n.handle(p, f, rx.SNR)
 		}
 		return
@@ -1179,6 +1183,8 @@ func (n *Node) handle(p *port, f *Frame, snr float64) {
 		n.onUnreach(f)
 	case TBoard:
 		n.onBoard(f)
+	case TGroup:
+		n.onGroup(p, f)
 	}
 }
 
