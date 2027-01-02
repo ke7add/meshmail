@@ -185,6 +185,13 @@ func (p *port) mailWaiting() (k int) {
 			k++
 		}
 	}
+	for _, pl := range p.n.gr.plans {
+		for _, s := range pl.outs {
+			if s.p == p && !s.over && len(s.asked) == 0 {
+				k++
+			}
+		}
+	}
 	return k
 }
 
@@ -254,13 +261,17 @@ func (p *port) floorWaits(t *txItem) time.Duration {
 	switch t.f.Type {
 	case TAck, TStatus, TTurn:
 		return 0
+	case TGroup:
+		if t.f.Next != Everyone {
+			return 0 // an answer, which has a slot
+		}
 	case TChat:
 		if t.prio != prioAck && (p.floorLed() && now.Before(k.taken) || p.floorLeads() && k.on && k.to != n.Cfg.Call) {
 			return look
 		}
 		return 0
 	}
-	mail := t.f.Type == TData && t.f.Src == n.Cfg.Call
+	mail := (t.f.Type == TData || t.f.Type == TGroup) && t.f.Src == n.Cfg.Call
 	if p.floorLeads() {
 		if !mail {
 			if k.on {
@@ -440,7 +451,7 @@ func (p *port) floorStir(f *Frame, heard bool) {
 	if f.Type == TChat {
 		k.chatAt = now
 	}
-	if f.Type == TData || f.Type == TStatus || f.Type == TTurn {
+	if f.Type == TData || f.Type == TStatus || f.Type == TTurn || f.Type == TGroup {
 		k.mailAt = now
 	}
 	if !k.on || f.Type == TChat || f.Type == THello || f.Type == TTurn {

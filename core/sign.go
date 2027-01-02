@@ -101,6 +101,7 @@ func (n *Node) proven(f *Frame) bool {
 const (
 	whyNoKey    = "its sender has not introduced itself"
 	whyOtherKey = "it is signed with a different key than before"
+	whyWrong    = "the signature is wrong"
 )
 
 // openSeal takes a signed frame's contents apart without judging them. key is
@@ -141,7 +142,7 @@ func (n *Node) unseal(f *Frame) string {
 		return whyOtherKey
 	}
 	if !ed25519.Verify(key, sigText("frame", f.Type, f.Src, f.Dst, f.ID, body, stamp), sig) {
-		return "the signature is wrong"
+		return whyWrong
 	}
 	if stamp+stampSlack <= n.Store.State.Stamps[f.Src.String()] {
 		return "it is an old frame sent again"
@@ -155,6 +156,11 @@ func (n *Node) unseal(f *Frame) string {
 func (n *Node) learnKey(a Addr, key []byte, stamp uint32) {
 	st, c := &n.Store.State, a.String()
 	save := false
+	n.provenAt[a] = n.L.Now()
+	if k := n.newKeys[a]; k != nil && string(k.key) == string(key) {
+		delete(n.newKeys, a) // accepted
+		delete(n.KeyChanged, a)
+	}
 	if st.Contacts[c] == nil {
 		st.Contacts[c] = append([]byte(nil), key...)
 		save = true
@@ -219,10 +225,10 @@ func (n *Node) checkIntro(from Addr, body, rest []byte) (proven, drop bool) {
 	why := ""
 	switch known := n.Store.State.Contacts[c]; {
 	case !ed25519.Verify(key, sigText("hello", THello, from, None, 0, signed, stamp), sig):
-		why = "the signature is wrong"
+		why = whyWrong
 	case known != nil && string(known) != string(key):
 		why = "it is signed with a different key than before. If that station was set up again, accept its new key"
-		n.KeyChanged[from] = n.L.Stamp()
+		n.noteKey(from, key, stamp)
 	case stamp <= n.Store.State.Stamps[c]:
 		// The same hello heard twice, or an old one played back. Either
 		// way it says nothing new.
@@ -247,6 +253,7 @@ func (n *Node) AcceptKey(a Addr) {
 	delete(n.Store.State.Stamps, c)
 	delete(n.KeyChanged, a)
 	delete(n.distrusted, a)
+	delete(n.provenAt, a)
 	n.Store.SaveState()
 	n.logf("The operator accepted a new key for %s", c)
 }

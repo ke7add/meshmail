@@ -34,6 +34,7 @@ const (
 
 	packRoom = 510 // the sturdy full-size frame
 	recHead  = 7 + 4 + 1 + 2
+	recNamed = 1 // in place of the hop limit of a line that only its name goes of: the leader does not pass it on, so who hears its writer asks that one
 
 	netLong  = 4200 * time.Millisecond // a slot for one who is known to have a line
 	netShort = 2300 * time.Millisecond // and for one who may have: a receipt fits, and a line that starts is heard by the next
@@ -44,6 +45,7 @@ const (
 	netFirst = 6 * time.Second         // what the leader is given to answer a line before receipts of the old kind
 	netAsk   = 12 * time.Second        // and for this long, for the leader to ask for them where not all hear each other
 	netSure  = netIdle + 4*time.Second // by now one of the others has said that the leader's own line came
+	netLost  = 20 * time.Second        // and by now somebody has, or it goes again beside mail
 	netMany  = 5                       // with more others than this nobody gives receipts in a pause
 	netTell  = 2100 * time.Millisecond // and they come this far apart
 	netEased = 3 * time.Minute         // one who led within this long still does
@@ -64,6 +66,7 @@ type packRec struct {
 	num   uint32 // of the line
 	line  bool
 	brief bool   // everyone should have it: only its name goes
+	named bool   // and never more than that: its writer has a new key that is not accepted here
 	packs []byte // in which it has gone
 	sent  int
 	at    time.Time
@@ -83,6 +86,7 @@ type chatNet struct {
 	known   map[Addr]bool // stations that showed that they do read them
 	led     map[Addr]bool // and that have handed out turns
 	alone   int           // rounds in a row that nobody at all was heard in
+	shifted bool          // this round begins later than it should, see netStep
 	rest    time.Time     // no leading before this
 	met     time.Time     // when lines last met, or nearly
 	old     map[Addr]bool // stations whose line or greeting showed that they do not read packs
@@ -170,7 +174,9 @@ func (n *Node) netPort() *port {
 
 // netMail says whether mail is moving, here or between two others: then there
 // are no turns, and chat goes along with it or in the gaps it leaves.
-func (n *Node) netMail(p *port) bool { return n.mailMoving(p) || p.rideSoon() || p.between() }
+func (n *Node) netMail(p *port) bool {
+	return n.mailMoving(p) || p.rideSoon() && !(n.chatRushed() && n.L.Now().Sub(p.lastMail) > 12*time.Second) || p.between()
+}
 
 // netAble says whether everyone in the chat reads packs.
 func (n *Node) netAble() bool {
@@ -306,6 +312,32 @@ func (n *Node) netPass(f *Frame) bool {
 	return true
 }
 
+// netName has the one who leads say that it has a line from a station with a
+// new key. Such a line is not passed on, but without that word its writer would
+// send it again and again. It says whether it did.
+func (n *Node) netName(f *Frame) bool {
+	k := &n.ct.net
+	lead, wait := n.netLeads() // not while mail moves
+	if !lead || len(f.Payload) < 6 || f.Payload[0] != chatLine {
+		return false
+	}
+	c, now := &n.ct, n.L.Now()
+	late := slices.DeleteFunc(c.passed[f.Src], func(t time.Time) bool { return now.Sub(t) > time.Minute })
+	if c.passed[f.Src] = late; len(late) >= chatRelays {
+		return false // it takes no more air time than one that is passed on
+	}
+	c.passed[f.Src] = append(late, now)
+	r := n.netRec(f)
+	r.brief, r.named = true, true
+	same := func(o *packRec) bool { return o.line && o.src == r.src && o.num == r.num }
+	if !slices.ContainsFunc(k.pend, same) {
+		k.recs = slices.DeleteFunc(k.recs, same) // sent again, with another ID
+		k.pend = append(k.pend, r)
+	}
+	n.netStepIn(n.jitter(150, 500) + wait)
+	return true
+}
+
 // netNewHost forgets what was counted by the last leader's numbers.
 func (n *Node) netNewHost() {
 	n.ct.net.have = map[byte]time.Time{}
@@ -385,7 +417,7 @@ func chatBare(text string) int { return HeaderSize + 7 + len(text) + sigPlain }
 func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 	c, k, now := &n.ct, &n.ct.net, n.L.Now()
 	k.pend = slices.DeleteFunc(k.pend, func(r *packRec) bool {
-		old := now.Sub(r.at) > chatStale
+		old := now.Sub(r.at) > chatStale || r.named && !leading
 		if old && r.l != nil && r.l.Status == "waiting" {
 			r.l.Status, r.l.net = "failed", 0
 			n.chatSave()
@@ -409,7 +441,9 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 		}
 		b = append(b, r.src[:]...)
 		b = binary.BigEndian.AppendUint32(b, r.id)
-		if r.brief {
+		if r.named {
+			b = append(b, recNamed, 0, 0)
+		} else if r.brief {
 			b = append(b, 0, 0, 0)
 		} else {
 			b = append(b, r.f.Hops)
@@ -452,6 +486,9 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 			c.hereAt = now
 			if leading {
 				l.net = netTaken
+				if l.tries == 1 {
+					n.after(netLost, func() { n.netOwnLost(l) })
+				}
 			} else {
 				k.out = append(k.out, r)
 			}
@@ -642,9 +679,58 @@ func (n *Node) netScatter() {
 		case r.l != nil:
 			r.l.net = 0
 			n.chatTransmit(r.l, r.l.tries > 0)
-		case r.line && n.L.Now().Sub(r.at) < chatStale:
+		case r.line && !r.named && n.L.Now().Sub(r.at) < chatStale && (n.isRepeater() || n.netSplit()):
+			// Where everyone hears everyone this is needed only with turns. Up
+			// to seven such lines stood ahead of a new one for a minute.
 			n.chatRelayAll(r.f)
 		}
+	}
+}
+
+// netLoosen takes a pack that waits in the queue apart again, so that what is
+// in it can go at once in a turn after a message for several stations.
+func (n *Node) netLoosen(p *port) {
+	k := &n.ct.net
+	if k.leading || !k.queued {
+		return
+	}
+	i := slices.IndexFunc(p.q, func(t *txItem) bool {
+		return t.f.Type == TChat && t.make != nil && t.done != nil && t.prio != prioAck
+	})
+	if i < 0 {
+		return
+	}
+	p.q = slices.Delete(p.q, i, i+1)
+	k.queued = false
+	n.netScatter()
+}
+
+// netGather takes lines of our own that wait in the queue one by one, as they
+// do beside mail, into what goes with the turns. The turns keep the queue shut,
+// so that such a line waited until the chat paused.
+func (n *Node) netGather(p *port) {
+	k := &n.ct.net
+	mine := func(t *txItem) *ChatLine {
+		if t.f.Type != TChat || t.make != nil || t.turn || t.prio == prioAck || t.f.Src != n.Cfg.Call || len(t.f.Payload) < 6 || t.f.Payload[0] != chatLine {
+			return nil
+		}
+		for _, l := range n.ct.lines {
+			if l.Mine && l.Num == binary.BigEndian.Uint32(t.f.Payload[2:]) && l.net == 0 {
+				return l
+			}
+		}
+		return nil
+	}
+	for _, q := range [2]*[]*txItem{&p.rides, &p.q} {
+		*q = slices.DeleteFunc(*q, func(t *txItem) bool {
+			l := mine(t)
+			if l == nil {
+				return false
+			}
+			l.net, l.due = netWaits, false
+			k.pend = append(k.pend, &packRec{l: l, src: n.Cfg.Call, line: true, at: n.L.Now()})
+			return true
+		})
 	}
 }
 
@@ -737,6 +823,7 @@ func (n *Node) netSentOpen(p *port, hops byte, lines []*ChatLine) {
 		p.hold = t
 	}
 	for _, l := range lines {
+		l.went = now
 		n.after(d, func() { n.chatCheck(l, l.tries > 1) })
 	}
 }
@@ -796,12 +883,23 @@ func (n *Node) netStep() {
 			}
 			return
 		}
+		if !k.shifted && len(k.spoke) > 0 && !n.netReached() {
+			// Somebody spoke, and nobody has our last turns. Most likely
+			// another leads at the very same moments and the rounds are of one
+			// length, so that they would go on meeting (with the real modem,
+			// 2 Jan 2027: three rounds running). One of us must be heard.
+			k.shifted = true
+			k.stepTm = n.after(n.jitter(200, 4000), n.netStep)
+			return
+		}
+		k.shifted = false
 	}
 	if !k.leading {
 		for a := range k.silent {
 			delete(k.silent, a)
 		}
 	}
+	n.netGather(p)
 	n.netMissing()
 	over := len(k.pend) == 0
 	calm := n.netCalm()
@@ -816,10 +914,11 @@ func (n *Node) netStep() {
 		n.netNewHost()
 		k.recs, k.acked = nil, map[Addr]map[byte]time.Time{}
 	}
+	first := !k.leading
 	k.leading, k.host, k.hostAt = true, n.Cfg.Call, now
 	var slots []netSlot
 	start := now
-	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioAck, again: func() {
+	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioAck, first: first, again: func() {
 		n.netStepIn(500 * time.Millisecond)
 	}, hold: func() bool {
 		// Another may have taken the lead while this waited. Its numbers are
@@ -828,7 +927,7 @@ func (n *Node) netStep() {
 	}, make: func() *Frame {
 		if n.netAll() {
 			for _, r := range k.pend {
-				r.brief = r.l == nil && r.sent == 0
+				r.brief = r.named || r.l == nil && r.sent == 0
 			}
 		}
 		k.mine++ // never a number of ours again, whoever has led meanwhile
@@ -897,6 +996,17 @@ func (n *Node) netStep() {
 	}})
 }
 
+// netReached says whether anybody has the last turns that we gave out.
+func (n *Node) netReached() bool {
+	k := &n.ct.net
+	for _, got := range k.acked {
+		if n.netFresh(got[k.num]) {
+			return true
+		}
+	}
+	return false
+}
+
 // netTells says whether the chat is small enough for receipts in a pause.
 func (n *Node) netTells() bool {
 	o := len(n.chatOthers())
@@ -930,6 +1040,22 @@ func (n *Node) netSureOf(num byte, sent time.Time, looks int) {
 	r.brief = false
 	k.pend = append(k.pend, r)
 	n.netStepIn(0)
+}
+
+// netOwnLost looks after a line of the leader's own when mail has begun
+// meanwhile: then there are no more turns in which someone would say what is
+// missing, and it goes again as any other line does beside mail.
+func (n *Node) netOwnLost(l *ChatLine) {
+	p := n.netPort()
+	if p == nil || l.net != netTaken || len(l.Heard) > 0 || l.Passed != None || n.L.Now().Sub(l.wrote) > chatStale {
+		return
+	}
+	if n.ct.net.leading || !n.netMail(p) {
+		n.after(netLost/2, func() { n.netOwnLost(l) })
+		return
+	}
+	l.net = 0
+	n.chatTransmit(l, true)
 }
 
 // netCalm says whether people speak one at a time, as in most chats. Turns
@@ -1025,7 +1151,7 @@ func (n *Node) netMissing() {
 	k.recs = slices.DeleteFunc(k.recs, func(r *packRec) bool { return now.Sub(r.at) > chatLate || r.sent >= 5 })
 	quiet := map[Addr]bool{}
 	for _, r := range k.recs {
-		if slices.Contains(k.pend, r) {
+		if r.named || slices.Contains(k.pend, r) {
 			continue
 		}
 		missing := false
@@ -1081,6 +1207,7 @@ func (n *Node) netReceipt(p *port, f *Frame, a Addr, v uint32) bool {
 	if a != n.Cfg.Call && v&1 != 0 && !n.netFresh(k.have[num]) {
 		n.chatUnheard()
 	}
+	n.netMissed(f.Src, a, num, uint16(v))
 	for i := 0; i < 16; i++ {
 		if v&(1<<i) == 0 {
 			continue
@@ -1097,7 +1224,7 @@ func (n *Node) netReceipt(p *port, f *Frame, a Addr, v uint32) bool {
 		k.silent[f.Src] = 0
 		if !k.leading && k.host == a && v&0xFFFF != 0 {
 			for _, r := range k.recs { // what it misses goes again
-				if r.src != f.Src && r.sent < 4 && !slices.Contains(k.pend, r) && !slices.ContainsFunc(r.packs, func(p byte) bool { return num-p > 15 || n.netFresh(k.acked[f.Src][p]) }) {
+				if !r.named && r.src != f.Src && r.sent < 4 && !slices.Contains(k.pend, r) && !slices.ContainsFunc(r.packs, func(p byte) bool { return num-p > 15 || n.netFresh(k.acked[f.Src][p]) }) {
 					r.brief = false
 					k.pend = append(k.pend, r)
 				}
@@ -1110,6 +1237,30 @@ func (n *Node) netReceipt(p *port, f *Frame, a Addr, v uint32) bool {
 	return true
 }
 
+// netMissed sends a line of our own again that the leader only named, when one
+// who hears us has missed it. Any other the leader would send.
+func (n *Node) netMissed(who, host Addr, num byte, have uint16) {
+	k, now := &n.ct.net, n.L.Now()
+	if host != k.host || host == n.Cfg.Call || n.ct.who[who] == nil || !n.netHears(who) {
+		return
+	}
+	for _, l := range n.ct.lines {
+		if !l.Mine || !l.named || l.net != netTaken || l.tries >= 3 || len(l.packs) == 0 || now.Sub(l.wrote) > chatLate || slices.Contains(l.Heard, who) {
+			continue
+		}
+		if i := num - l.packs[len(l.packs)-1]; i > 15 || have&(1<<i) != 0 {
+			continue
+		}
+		l.net = netWaits
+		k.pend = append(k.pend, &packRec{l: l, src: n.Cfg.Call, line: true, at: now})
+		if now.Before(k.until.Add(netOpen)) {
+			n.netOpenIn()
+		} else {
+			n.netFlushIn(n.jitter(300, 1500))
+		}
+	}
+}
+
 // netTold notes that a station has a pack of the leader's, and so a line of ours in it.
 func (n *Node) netTold(who, host Addr, num byte) {
 	if who == n.Cfg.Call || host != n.ct.net.host {
@@ -1117,6 +1268,9 @@ func (n *Node) netTold(who, host Addr, num byte) {
 	}
 	for _, l := range n.ct.lines {
 		if l.Mine && slices.Contains(l.packs, num) && n.L.Now().Sub(l.wrote) < chatLate {
+			if l.named && !n.netHears(who) {
+				continue // it was told of the line, which the leader does not pass on, and cannot have heard it
+			}
 			n.chatTaken(who, l.Num)
 		}
 	}
@@ -1214,7 +1368,7 @@ func (n *Node) netTellIn(d time.Duration) {
 			d += netTell
 		}
 	}
-	looks := 0
+	looks, late := 0, 0
 	var tell func()
 	tell = func() {
 		p, now := n.netPort(), n.L.Now()
@@ -1230,7 +1384,15 @@ func (n *Node) netTellIn(d time.Duration) {
 		// Someone may have begun to speak just before, unheard as yet: then
 		// this waits for the next pause, and leaves the leader its answer.
 		k.telling = pause
-		p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioBulk, again: func() {},
+		mine := k.tellTm
+		p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioBulk, again: func() {
+			// It waited too long behind another frame, such as a call (with the
+			// real modem, 2 Jan 2027: the writer never heard that the line had
+			// come). It is tried again, but not for ever.
+			if late++; late <= 2 && k.owe && k.tellTm == mine && !mine.dead && !(pause && k.talkAt.After(now)) {
+				k.tellTm = n.after(n.jitter(300, 1500), tell)
+			}
+		},
 			hold: func() bool {
 				return !k.owe || n.L.Now().Sub(now) > 4*time.Second || pause && k.talkAt.After(now)
 			}, make: n.netGot})
@@ -1240,13 +1402,13 @@ func (n *Node) netTellIn(d time.Duration) {
 
 // netGot is a receipt by itself.
 func (n *Node) netGot() *Frame {
-	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1, n.chatWord())}
+	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1|n.saysBrief(gotBrief)|n.chatIdle(), n.chatWord())}
 	n.sealWith(f, false)
 	n.ct.net.owe, n.ct.net.telling, n.ct.net.lacks = false, false, false
 	return f
 }
 
-func (n *Node) netListens() bool { return n.chatAttended() || n.isRepeater() }
+func (n *Node) netListens() bool { return n.chatSays() || n.isRepeater() }
 
 // netOpenIn speaks without a turn when the leader has given none: it has
 // closed the net, or has gone.
@@ -1321,7 +1483,7 @@ func (n *Node) onPack(p *port, f *Frame) {
 		names[g.ID] = true
 		if g.Src != n.Cfg.Call {
 			others = others || len(g.Payload) == 0 || g.Payload[0] == chatLine
-			if _, ok := k.got[g.ID]; !ok && len(g.Payload) == 0 {
+			if _, ok := k.got[g.ID]; !ok && len(g.Payload) == 0 && (g.Hops != recNamed || n.netHears(g.Src)) {
 				whole = false
 			}
 		}
@@ -1363,12 +1525,16 @@ func (n *Node) onPack(p *port, f *Frame) {
 				if len(x.g.Payload) >= 6 && (x.g.Payload[0] != chatLine || binary.BigEndian.Uint32(x.g.Payload[2:]) != l.Num) {
 					continue
 				}
+				named := len(x.g.Payload) == 0 && x.g.Hops == recNamed
 				if lead {
 					l.net = netTaken
+					if l.named = named; named {
+						l.packs = nil // it may have gone again since, for someone who missed it
+					}
 					l.packs = append(l.packs, num)
 					k.pend = slices.DeleteFunc(k.pend, func(r *packRec) bool { return r.l == l })
 				}
-				if l.Passed == None {
+				if l.Passed == None && !named {
 					l.Passed, c.noRelay = f.Prev, 0
 				}
 				if c.who[f.Prev] != nil {
@@ -1401,8 +1567,14 @@ func (n *Node) onPack(p *port, f *Frame) {
 		}
 	}
 	k.out = nil
+	n.netGather(p)
 	for _, l := range c.lines {
-		if l.Mine && l.net == 0 && l.Status == "sent" && now.Sub(l.wrote) < 20*time.Second && len(l.packs) == 0 && l.Passed == None {
+		if !l.Mine || l.due || len(l.packs) > 0 || l.Passed != None {
+			continue
+		}
+		unheard := (l.net == 0 || l.net == netSent) && l.tries > 0 && l.tries < 5 && len(l.Heard) == 0 && p.lastGroup.After(l.wrote) && now.Sub(l.wrote) < chatStale &&
+			!slices.ContainsFunc(k.pend, func(r *packRec) bool { return r.l == l }) // it met another each time, when a message for several had ended
+		if unheard || l.net == 0 && l.Status == "sent" && now.Sub(l.wrote) < 20*time.Second {
 			l.net = netWaits
 			k.pend = append(k.pend, &packRec{l: l, src: n.Cfg.Call, line: true, at: l.wrote})
 		}

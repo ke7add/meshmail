@@ -17,7 +17,8 @@ follows", so a type must be below 64.
 | 13 | TBoard | questions to a bulletin board, and its short answers | bulletin board, from 0.3.24 |
 | 14 | TChat | live chat to everyone, always signed, passed on by clouds | keyboard chat, from 0.3.26 |
 | 15 | TTurn | whose mail goes next, or a question for a turn; to everyone, one hop | turns for mail, from 0.3.29 |
-| 16-63 | - | | free |
+| 16 | TGroup | one mail message for several stations, and their answers; one hop | messages to several, from 0.3.30 |
+| 17-63 | - | | free |
 
 From 0.3.28 chat may leave in one transmission with mail, just ahead of a
 piece or of an answer. It is then marked `0x40` like a piece of a run.
@@ -48,6 +49,7 @@ a new frame type needs none if older stations can simply ignore it.
 | 3 | bulletin; Ref holds the thread (byte 0) and days to keep it (byte 1) | bulletin board, from 0.3.24 |
 | 4 | list of titles, from a cloud to a station that asked; the body is not text | bulletin board, from 0.3.24 |
 | 5 | an author takes back bulletin Ref | bulletin board, from 0.3.24 |
+| 6 | receipts that a cloud has gathered for one message to several stations | messages to several, from 0.3.30 |
 
 Attached files are text blocks in an ordinary message and use no number.
 
@@ -71,15 +73,16 @@ line feed between them. The `aprs` may become the name of another network later.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
-| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4) | flags 32-128 (32 is spoken for) |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header", 64 "reads squeezed mail by the second method too", 128 "a second byte of flags follows", after the lines of chat and before a word about turns: 1 "reads one message for several stations" | second byte: 2, 4, 8, 16, 32, 64, 128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
+| TBoard question (first byte 1 or 2), after the number | from 0.3.30: a byte of flags: 1 "the answer may come in place of the acknowledgement, under the question's frame number with every bit turned over"; then how well the asker hears the cloud, as in a TAck, 0 if not lately. Older clouds read past both | flags 2-128 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
 | TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
-| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others | 8, 16, 32, 64, 128 |
-| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes") | 2, 4, 8, 16, 32, 64, 128 |
+| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others; from 0.3.30: 8 reads the brief header | 16, 32, 64, 128 |
+| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes"); from 0.3.30: 4 reads the brief header, 8 the lines have come, but nobody has had the page open for ten minutes (said only when one other is in the chat) | 2, 16, 32, 64, 128 |
 | TChat line number in a receipt | up to `0xFDFFFFFF` a line; from 0.3.28: top byte `0xFF` the packs held, `0xFE` what the sender is (see "A busy chat") | |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
@@ -104,6 +107,12 @@ end first.
 A line of length 0 is only named: all should have heard it, and one that has
 not says so by leaving the pack out of its receipt. Receipts alone (kind 2) can
 stand in a pack too.
+
+From 0.3.30 a hop limit of 1 in a line of length 0 means that its writer signs
+with a key other than the one the leader has on file. The leader says so that
+it has the line, and never sends it in full. A station that has missed it leaves
+the pack out of its receipt only if it hears the writer. The writer then sends
+the line again itself, three times in all at most.
 
 **Turns.** They follow one another from the end of the pack, 50 ms after it. A
 station starts only within its own turn and when the channel is clear. In a
@@ -152,6 +161,15 @@ The turns and who has what are not signed, as the link's acknowledgements are
 not. A forged one can waste time or show a wrong "got by", but it cannot put a
 word in anyone's mouth.
 
+**A new key.** A station that was set up again signs with a new key. Until the
+operator accepts it, lines under it are shown and marked, and nobody passes them
+on. From 0.3.30 its receipts, and what it says there of how well it hears, count
+in the chat for one thing: whether and how a line goes again. Each has to fit the
+new key that the station showed in a call or an earlier frame, and a stamp that
+only goes up. They do not count within 3 minutes of hearing the key on file, or
+within 30 minutes once both keys, or two new ones, have been heard. A call to one
+station that asks for its signature is answered even if it comes under a new key.
+
 Where just two are in the chat and hear each other, nobody leads. From 0.3.29
 each of them answers a frame of chat a quarter of a second after it ends, with
 its own waiting lines in one frame if it has any and with receipts alone if it
@@ -161,6 +179,17 @@ same moment. Then one sends again at once and the other 3 s later, and the next
 time the other way round, so that they do not meet again. A cloud that is one of
 the two gives a receipt instead of passing the line on. Nothing in the frames is
 new, and a station of an older version is written to in the old way.
+
+Beside mail between two stations nobody hands out turns. While lines come thick
+and fast, or one has just been sent again, those who wait each have their own
+moment to start: 1.6 s apart, counted from when the last transmission ended. The
+number of the last frame heard says who is first. Each callsign's seven bytes
+give a CRC-32; that times (twice the number plus 1), in 32 bits, without its
+lowest 8 bits, puts them in order, the smallest first. The two who exchange the
+mail are left out. Those who start mail or have had no answer to it wait until
+two could have started. Several waiting lines of one station go in one frame of
+kind 5. An acknowledgement of mail names the chat lines that have come, and a
+line that the next one does not name goes again, up to five times in all.
 
 ## How quick a line goes
 
@@ -185,6 +214,31 @@ first and 18 for the second, by that station's own account from the last 15 minu
   quick lines that had to go again, all do for ten minutes.
 - A station that reads along says "I am here" once more if it sees receipts for
   lines it never got and has itself sent nothing for a minute.
+
+## Questions to a bulletin board
+
+A question (TBoard 1 or 2) is a byte saying which, the board's number (4) and a
+number (4). From 0.3.30 two bytes follow: flags, and how well the asker hears the
+cloud (as in a TAck; 0 is not said), so that a cloud which does not know need not
+test the link before a long answer. Older clouds do not look at them.
+
+With flag 1 the answer may go in place of the acknowledgement: the first piece of a
+list or a bulletin (TData), or a short answer (TBoard 3 to 5). It is sent at once, as
+an acknowledgement is, and its frame number is that of the question with all 32 bits
+turned over. A cloud does so only for a question that came straight from the station
+that asks, and only if nothing else waits to be sent. Otherwise it acknowledges
+the question and answers when the channel is free, as before 0.3.30.
+
+- An asker that noticed something on the channel after its question, but read nothing,
+  waits about five seconds longer before it asks again. The cloud, which has no receipt,
+  sends the answer again in that time.
+- The same question come again while the cloud waits for the receipt means that the
+  answer was not heard. The cloud sends it again, and no acknowledgement.
+- Another piece of mail from the cloud, without that number, leaves the question open.
+  It goes again only if that mail was not the answer.
+- A question may follow the last answer without the usual 4.5 seconds of silence when
+  nobody else has been heard for 15 minutes, or when the questions and answers before it
+  took less than 7 seconds together.
 
 ## Squeezed mail
 
@@ -286,6 +340,66 @@ be able to there is there are they are you are we are I am this is which is that
 have been , and , but . The . This . It . We . I . If . There
 ```
 
+### The second method
+
+From 0.3.30. It takes about a third fewer bytes again. A station says that it reads it
+with flag 64 next to flag 2, in its acknowledgements and in the three bytes after a receipt
+(`Z`, 66, 0). A station that says only 2 gets the first method. A receipt sent in place of an acknowledgement
+(TStatus 1 under the piece's own number) has the same three bytes after how well the piece was heard, but only when it goes to a
+station that has said it reads this method and still sends its mail another way: older ones would misread the receipt. It hides nothing either: what follows is all it takes, and
+[unsqueeze.py](unsqueeze.py) is a reader written from it that needs nothing else of SkyHop73 than the word list.
+
+| Bytes | What |
+|---|---|
+| 1 | `Z` |
+| 1 | 2: this method and its word list |
+| 1 | the kind of mail (0-15), and flags: 16 the author's key is left out, 32 the author is the station that sends these pieces (Src of the frames), 64 it is for the station they are sent to (Dst). 128 is refused |
+| 64 | the author's signature |
+| 32 | the author's key, without flag 16 |
+| 4 | the time |
+| 7 | the author, without flag 32 |
+| 7 | the addressee, without flag 64 |
+| 8 | the message it is about, if the kind is not 0 |
+| 1, 2 | the length in bytes of the subject and of the text |
+| the rest | the subject and the text, one after the other, squeezed |
+
+The number of the message is not in it, because every piece begins with it. The plain
+message is put together again from all this, and its signature is checked as always. The key is left
+out only when flag 32 is set and the receiver has acknowledged a signed hello or a message that carried it. If it
+has no key on file, or another, it answers that the message was damaged and the message goes again with the key; after
+that, plain.
+
+**How the text is squeezed.** All numbers are whole, divisions drop the fraction, and `>>` rounds down.
+Unsigned 32-bit numbers wrap. Text is taken bit by bit, each byte from its highest bit. For
+each bit both ends work out `p`, the chance in 1/4096 that it is a 1.
+
+- *Coder.* `lo` = 0, `hi` = 2^32-1. `mid = lo + ((hi-lo) * p >> 12)`. A 1 sets `hi = mid`, a 0 sets `lo = mid+1`. While
+  the highest bytes of both are the same, that byte is sent, and `lo` takes in a byte of 0 and `hi` one of 255. At the end come the fewest
+  bytes that, followed by zeros, lie from `lo` to `hi`. The reader takes a 1 where its four bytes are at most `mid`.
+- *Hash.* `H(a,b)`: `h = a*0x2F0B4C47 + b*0x9E3779B1 + 0x01234567`, then `h xor (h>>15)`.
+- *Squash and stretch.* `squash(x)` for x from -2047 to 2047 lies on straight lines between the 33 values
+  1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094
+  at -2048, -1920, and so on by 128, with 64 added before the division by 128. `stretch(p)` is the lowest x with `squash(x) >= p`, or 2047.
+- *Contexts.* After each byte, ten: 0 is always 0; 1 to 6 are `h = H(h+o, c+1)` for o from 1 to 6, starting from h = 0, where c is the o-th byte back (0 if there is none);
+  7 is `H(w0, 77)`; 8 is `H(w0, w1+99)`; 9 is `H(w1, w2 + H(w0, 5))`. `w0` is the word under way: `w0 = H(w0, c)` for each letter (made small), apostrophe and byte from 128.
+  Any other byte after a word moves w1 to w2 and w0 to w1 and sets w0 to 0.
+- *Places.* Each context has a memory of 2^17 places with a chance (of 65536, at first 32768), a count and a check byte, both at first 0. With `c0` a 1 followed by the bits so far of this byte,
+  `h = H(context + i*0x3D4D51CB, c0)`; the place is `h>>15` and the check is the low byte of h. For contexts 2 to 9, if the check is another, the place with its lowest bit turned over is tried;
+  if that is another's too, the one of the two seen less often (the first if equal) is emptied and taken.
+- *Opinions.* Two from each place, 0 if its count is 0: `stretch(P)` and `(P-2048) * min(count,16) / 16`, with P its chance `>>4`. Two from the repeat (below). Last, 256.
+- *Repeat.* A table of 2^16 holds where each run of five bytes last ended (run `H(h,b)` over them from h = 0, `>>16`). When no repeat is held, the place found is compared backwards, to 60 bytes at most, and held if 4 or more are the same.
+  It says that the next bit is the one that stood there, as long as the bits of this byte agree. `T` is its trust (at first 32768, one for each length below 16 and then for each 4 more, to 31), `>>4`: the opinions are `max(stretch(T),0)` and `T-2048`, turned negative for a 0.
+  After the bit, trust gains `(65535-trust)>>6` if it was right and loses `trust>>6` if not, and then the repeat is over.
+- *Weighing.* Three sets of 23 weights, at first 10000, are chosen by c0, by the last byte, and by `(L*3+R)*8 + bits so far`, where L is the highest of contexts 1 to 6 whose place has a count, and R is 0 without a repeat, 1, or 2 if it is longer than 15.
+  Each gives x = the sum of weight times opinion, `>>16`, kept within 2047 either way. `p = squash((x1+x2+x3)/3)`, kept from 1 to 4095.
+- *Learning.* With y the bit, each weight gains `(opinion * (y*4096 - squash(x)) * 6 + 8192) >> 14`. Each place's chance gains `(y*65535 - chance) * (655360/(10*count+13)) >> 16`, and its count goes up by one, to 60 at most.
+
+Before a message both ends take in the word list `core/words2.txt` in the same way, without coding it. It is 39,284 bytes long and may never change. Its SHA-256 is
+`e0c0366d41db4f33645b1603be6b3108eb4fcfa9414fd582422cd38f9c98192a`. It holds the words of the first list, sentences of the kind hams send, and phrases that at least eight
+different people used on public mailing lists.
+
+A receiver refuses a text longer than 64 times its squeezed bytes and 64 more, so that a short frame from a stranger can not keep it busy. A sender uses the first method for such a message, and wherever that is shorter.
+
 ## Turns for mail
 
 From 0.3.29 a cloud can hand out turns for mail, when stations around it do not
@@ -338,6 +452,93 @@ acknowledged, and is sent again if its piece comes again.
 Turns are not signed, as acknowledgements are not. A forged one can delay mail
 by some seconds.
 
+## One message for several stations
+
+From 0.3.30 a message can be for up to 10 stations. One copy of it goes on the
+air, all of them take what they need from it, and each answers in a moment of
+its own. Pieces that somebody missed go once more, for everyone who missed them.
+
+**Each station gets an ordinary message**, kind 0, with a number (ID) and a
+signature of its own, and gives an ordinary signed receipt for it. So whoever
+can not take part gets it the way mail has always gone: a station with an older
+version, or one that is hard to reach. The text begins with a line such as
+`To: KA1AAA, KB1BBB, KC1CCC` and an empty line, so that every version shows who
+else has it. The number for addressee `i`, counted from 0, is the first 8 bytes
+of the SHA-256 of `group `, the message's common number (8 random bytes) and
+`i` in one byte.
+
+**The shared copy** is cut into pieces as mail is:
+
+| Bytes | What |
+|---|---|
+| 1, then 7 each | the clouds that have kept it on its way |
+| 1 | `G` |
+| 1 | how the rest is squeezed: 1, the first method, or 2, the second (see "Squeezed mail") |
+| 1 | how many addressees it has in it |
+| 32 | the author's key |
+| 64 each | the author's signature of the message to each of them |
+| 4 | the length of what follows once it is not squeezed |
+| then, squeezed | the author (7), Unix time (4), 1 if it is for APRS or 0, for each addressee `i` (1), callsign (7) and for APRS the length and the callsign there; the length of the subject (1), the subject, the text |
+
+For APRS the addressee is the iGate each time, and the text of each message is
+`@aprs`, a space, the callsign, a line feed and the common text.
+
+**Frames of type 16** go one hop and begin with a 1 or a 2, then the common
+number (8 bytes). A 1 is a piece, to everyone:
+
+| Bytes | What |
+|---|---|
+| 1 | which piece this is |
+| 1 | how many there are |
+| 1 | how many stations are asked to answer, mostly 0 until the last piece. With `0x80` the sender leaves others a moment to start after the answers |
+| 3, if any are | when the first answer may begin after the end of this frame, the length of a short slot and that of a long one, all in tenths of a second |
+| 9 each | a station, and two bytes that say for which addressees it is to answer, lowest bit first. The top bit (`0x8000`) asks for its key and gives it a long slot |
+| 1 and 2 each, if any are | lines of chat that have come to the sender: how many, with `0x80` if there are more, and a mark for each (below) |
+| then | the piece, or nothing if this only asks |
+
+The slots follow each other in the order of the list. Everyone else leaves them
+free. A station that could not begin within half a second of its slot says
+nothing, and is asked again. At most 6 are asked at once.
+
+A 2 is an answer, to the station that asked, not acknowledged:
+
+| Bytes | What |
+|---|---|
+| 1 | as in TStatus: 0 if pieces are missing, or 1 if all of it is here |
+| 1 | how well it hears the sender, as in an acknowledgement |
+| 1 | how long a turn it needs for a line of chat that it has waiting, in tenths of a second, or 0 |
+| 1 and 2 each | lines of chat that have come to it, as above |
+| then, pieces missing | how many there are, and a bit for each that has come |
+| then, all here | which of the addressees it has the message for as itself (2), and for which it keeps it to pass it on (2). If the first is not 0: its key (32) if that was asked for, and its signature (64) of `delivered group`, the common number, those first two bytes and its callsign (7) |
+
+That signature stands for the receipt of each message it names.
+
+**Chat after the answers.** All who hear the answers know who has a line, and
+how long it takes. When the last slot is over those stations send it in the
+order of their answers, each when the turns before its own are over, and
+everybody else waits. So no two start together. A station that is late by half a
+second keeps its line for the next time. Only then does the sender go on, or
+leave the moment for others that it spoke of.
+
+The mark of a line is the last 16 bits of the CRC-32 of its author's callsign
+(7) and its number (4). Only its author looks for it, among the lines it wrote
+in the last three minutes, and whoever does not find a line of its own in an
+answer that names all sends it again.
+
+**Clouds.** A station that is not in direct reach is answered for by the cloud
+on the way to it. That cloud then does the same: it sends one copy on to all the
+stations it took it for, or to the next cloud, up to 8 clouds in a row. When it
+sends its copy, its sender hears that and takes it as the answer. It keeps the
+receipts that come in, and sends them to the author together in one message of
+kind 6, whose Ref is the common number. Its body has for each: the station (7),
+the two bytes that say which addressees it signed for, its key (32) and its
+signature (64). All of that is written as text in base 64, without `=` at the
+end, because mailboxes with an older version only keep mail that is text.
+
+**Who reads this** shows in the second byte of flags of an acknowledgement. A
+station not heard from yet is asked with a link test first. Stations with an
+older version ignore type 16, and read an acknowledgement with that byte in it.
+
 ## Reading the sender's callsign
 
 Nothing SkyHop73 sends is encrypted, and every transmission says who sends it,
@@ -368,7 +569,7 @@ The bytes the modem hands over (also on its KISS port) begin like this:
 
 | Byte | What |
 |---|---|
-| 0 | 1, the version of the format |
+| 0 | 1, the version of the format; 2 on HF for some chat, from 0.3.30 (see below) |
 | 1 | the type of frame, see above |
 | 2 | how many more times it may be sent on |
 | 3-9 | **the station transmitting now** |
@@ -378,6 +579,18 @@ The bytes the modem hands over (also on its KISS port) begin like this:
 | 31-34 | a number that tells frames apart |
 | 35-36 | the length of what follows |
 | then | the contents, and a CRC-32 of everything before it |
+
+With 2 in byte 0 the header is shorter ("brief", from 0.3.30). Only chat frames to
+everyone on HF have it. Bytes 1 and 3-9 are as above, so **the station
+transmitting now** stands in the same place. Byte 2 has `0x80` added when that
+station also wrote the frame. If it did not, the station that wrote it follows
+(7 bytes). Then come the frame's number (4), the contents, and a CRC-32 of
+everything before it. What is signed is the same as with the full header, which
+a cloud puts back when it passes the frame on by another radio. A station uses
+it only where it saves time on the air, and only while every station in the
+chat and every neighbour on that radio has shown that it reads it: by flag 32
+of a TAck, flag 8 of "I am here", bit 4 after receipts alone, or by using it. A
+line not answered after two tries goes with the full header.
 
 A callsign takes 7 bytes. The first 6 are one number, most significant byte
 first. Divide it by 40 again and again until nothing is left. Each remainder is

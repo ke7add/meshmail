@@ -20,10 +20,12 @@ function newTalk() {
 // What became of a line of our own.
 function lineStatus(l) {
   const by = l.passed ? "passed on by " + l.passed : "";
-  if (l.heard.length) return "Got by " + l.heard.join(", ") + (by ? ", " + by : "");
+  const named = cs => cs.map(c => (l.newKey || []).includes(c) ? c + " (new key, not accepted)" : c).join(", ");
+  const idle = l.idle || [], read = l.heard.filter(c => !idle.includes(c));
+  if (l.heard.length) return [read.length ? "Got by " + named(read) : "", idle.length ? (read.length ? "reached " : "Reached ") + named(idle) + ", where nobody has the page open" : "", by].filter(Boolean).join(", ");
   if (l.status === "waiting") return S.chat.busy ? "Waiting for mail on the channel" : "Waiting for the channel";
   if (l.status === "failed") return "Not sent";
-  return (l.status === "again" ? "Sent twice" : "Sent") + (by ? ", " + by : "") + (by ? "" : ". Nobody has said they got it" + (l.status === "again" ? "" : " yet"));
+  return (l.status === "again" ? "Sent more than once" : "Sent") + (by ? ", " + by : "") + (by ? "" : ". Nobody has said they got it" + (l.status === "again" ? "" : " yet"));
 }
 
 // A line that had to be sent again can come after the writer's next one. Within
@@ -61,9 +63,10 @@ function buildChat() {
   C.form = h("form", { class: "stack tight", onsubmit: e => { e.preventDefault(); chatSay(); } },
     h("label", { class: "f" }, "Say something to everyone in reach", C.text),
     h("div", { class: "row between nowrap" }, C.count, C.send), C.err);
+  C.keys = h("div", { class: "stack" });
   C.who = h("div", { class: "stack" });
   C.set = h("div", { class: "stack" });
-  C.el = [C.top, h("div", { class: "cols" }, h("section", { class: "wide stack", "aria-label": "Lines" }, C.lines, C.form), h("div", { class: "stack" }, C.who, C.set))];
+  C.el = [C.top, C.keys, h("div", { class: "cols" }, h("section", { class: "wide stack", "aria-label": "Lines" }, C.lines, C.form), h("div", { class: "stack" }, C.who, C.set))];
   chatCount();
 }
 // put redraws a part only when what it shows has changed.
@@ -80,7 +83,12 @@ show.chat = {
       h("p", {}, "Type to everyone at once, like a net or a round table. Lines go out as soon as the channel is free, and clouds (repeaters) pass them on. Nothing is kept for someone who is not there: for that, write a message."),
       h("p", { class: "note" }, "Anyone listening can read this. Lines are signed with your callsign, never hidden." + (v.in ? "" : " You can read along without joining. Joining tells the others that you are here, and then your station says which lines it has got.")),
       real && c.txOff ? h("p", { class: "box" }, "Transmit is off, so you can only read along. Switch it on in Setup, Radio to take part.") : null]);
-    put(C.who, v.who.map(w => [w.call, Math.floor(w.ago / 60)]), () => [h("h2", {}, "Who is here"),
+    const odd = v.who.filter(w => w.key);
+    put(C.keys, odd.map(w => [w.call, w.key]), () => odd.map(w => h("div", { class: "box stack tight", role: "status" },
+      h("p", { class: w.key === "two" ? "err" : "" }, w.key === "two" ? "Two different keys have been in use for " + w.call + " in the last half hour. Two stations may be using the callsign, and one of them may not be who it says." : w.call + " has a new key. That is normal after setting SkyHop73 up again or on a new computer, but it could also be someone else using the callsign."),
+      h("p", { class: "note" }, w.key === "two" ? "If you find out which is the right one, you can accept a new key on the Stations page." : "Ask its owner by phone or in person. Until you accept the key, its lines are marked and your station does not pass them on."),
+      w.key === "two" ? null : h("div", {}, btn("Accept the new key for " + w.call, () => call("/api/key/accept", { call: w.call }).then(refresh))))));
+    put(C.who, v.who.map(w => [w.call, w.key, Math.floor(w.ago / 60)]), () => [h("h2", {}, "Who is here"),
       v.who.length ? h("div", { class: "present" }, v.who.map(w => h("div", { class: "row between" }, h("span", {}, mono(w.call), " ", h("span", { class: "note" }, "heard " + ago(w.ago))), btn("Message", () => write(w.call))))) :
         h("p", { class: "note" }, "Nobody else is in the chat as far as this station knows. Say hello: someone may be reading along.")]);
     put(C.set, [c.chat, v.hasHF, c.role, v.lines.length > 0, arm === "chat"], () => {

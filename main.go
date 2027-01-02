@@ -26,7 +26,7 @@ import (
 	"meshmail/release"
 )
 
-var version = "0.3.29" // a test build may set another
+var version = "0.3.30" // a test build may set another
 
 //go:embed web
 var web embed.FS
@@ -295,6 +295,16 @@ func (a *App) routes() http.Handler {
 			return nil, nil
 		}
 		return nil, a.Mail(q.Action, q.ID)
+	})
+	post("/api/group", func(b []byte) (any, error) {
+		var q struct {
+			Was, Name string
+			Calls     []string
+		}
+		if json.Unmarshal(b, &q) != nil {
+			return nil, errors.New("That could not be read.")
+		}
+		return nil, a.SaveGroup(q.Was, q.Name, q.Calls)
 	})
 	post("/api/chat", func(b []byte) (any, error) {
 		var q struct{ Action, Text string }

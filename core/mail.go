@@ -38,6 +38,8 @@ const (
 	KindBulletin  = 3 // Ref holds the thread and how many days to keep it
 	KindBoardList = 4 // titles, from a cloud to a station that asked
 	KindWithdraw  = 5 // the author takes back bulletin Ref
+
+	KindReceipts = 6 // receipts that a cloud has gathered for group Ref, see group.go
 )
 
 const MaxSubject = 60

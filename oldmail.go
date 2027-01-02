@@ -63,8 +63,12 @@ func mailViews(s *core.Store) map[string][]*mailView {
 					out.State, out.Note = it.Outside.State, it.Outside.Note
 				}
 			}
+			group := ""
+			if it.Group != nil && box != core.Held {
+				group = it.Group.ID.String()
+			}
 			l = append(l, &mailView{m.ID.String(), m.Kind, m.From, m.To, m.Time, m.Subject, body,
-				it.Status, it.HeldAt, it.Read, it.KeyState, append([]core.Step(nil), it.Steps...), out})
+				it.Status, it.HeldAt, it.Read, it.KeyState, append([]core.Step(nil), it.Steps...), out, group})
 		}
 		out[string(box)] = l
 	}

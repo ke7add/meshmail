@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/ed25519"
 	"testing"
 	"time"
 )
@@ -110,5 +111,60 @@ func TestSignedHello(t *testing.T) {
 	bd, in = split(evil)
 	if proven, drop := b.checkIntro(a.Cfg.Call, bd, in); !proven || drop {
 		t.Error("the accepted new key was not believed")
+	}
+}
+
+// A new key in place of the one on file: what is signed with it is known from
+// what is not, with the key along or without it, and an old frame is refused.
+// It settles whether a line of chat goes again only while it is the only one.
+func TestNewKey(t *testing.T) {
+	real, b, other := signNode(t, "QK1AAA"), signNode(t, "QK2BBB"), signNode(t, "QK1AAA")
+	a := real.Cfg.Call
+	mk := func(n *Node, key bool) *Frame {
+		f := &Frame{Type: TChat, Hops: 1, Src: a, Dst: Everyone, ID: n.newID(), Payload: []byte("line")}
+		n.sealWith(f, key)
+		return f
+	}
+	pass := func(d time.Duration) {
+		for _, n := range []*Node{real, b, other} {
+			n.L.RunUntil(n.L.Now().Add(d))
+		}
+	}
+	if b.unseal(mk(real, true)) != "" {
+		t.Fatal("the first key was refused")
+	}
+	pass(time.Minute)
+	if _, ok := b.otherKey(mk(other, false)); ok {
+		t.Error("a frame without its key was taken before that key was known")
+	}
+	old := mk(other, true)
+	if body, ok := b.otherKey(old); !ok || string(body) != "line" || b.newKeyGot(a) {
+		t.Error("a good frame under a new key was refused, or counts while the key on file was heard a minute ago")
+	}
+	pass(5 * time.Minute)
+	if _, ok := b.otherKey(mk(other, false)); !ok || !b.newKeyGot(a) || !b.unaccepted(a) {
+		t.Error("the new key does not count after a while with no other")
+	}
+	if _, ok := b.otherKey(old); ok {
+		t.Error("an old frame sent again was taken")
+	}
+	if b.unseal(mk(other, true)) != whyOtherKey || string(b.Store.State.Contacts[a.String()]) != string(real.Store.Key().Public().(ed25519.PublicKey)) {
+		t.Error("the new key is believed")
+	}
+	pass(time.Second)
+	if b.unseal(mk(real, false)) != "" || b.newKeyGot(a) || !b.twoKeys(a) || b.unaccepted(a) {
+		t.Error("the new key still counts after the one on file was heard again")
+	}
+	pass(10 * time.Minute)
+	if b.otherKey(mk(other, false)); b.newKeyGot(a) {
+		t.Error("the new key counts while both are in use")
+	}
+	pass(40 * time.Minute)
+	b.otherKey(mk(signNode(t, "QK1AAA"), true))
+	third := signNode(t, "QK1AAA")
+	third.L.RunUntil(b.L.Now())
+	b.otherKey(mk(third, true))
+	if b.otherKey(mk(other, true)); b.newKeyGot(a) {
+		t.Error("one of two new keys counts")
 	}
 }

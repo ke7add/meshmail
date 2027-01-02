@@ -48,6 +48,7 @@ type NeighborView struct {
 	Wide    bool    `json:"wide"`
 	Mailbox bool    `json:"mailbox"`
 	Squeeze bool    `json:"squeeze"` // it reads squeezed mail
+	Mixed   bool    `json:"mixed"`   // and by the second method too
 	Signed  bool    `json:"signed"`  // what it says of itself is under its signature
 	Home    Addr    `json:"home"`
 	Lat     float64 `json:"lat"`
@@ -88,7 +89,7 @@ func (n *Node) Snapshot() Snapshot {
 			}
 			piece, air := n.pieceTo(p, nb.Addr)
 			s.Neighbors = append(s.Neighbors, NeighborView{Call: nb.Addr, Role: nb.Role.String(), Band: p.name, SNR: lk.SNR, Their: lk.Their, Their6: their6(lk, n.L.Now()), Step6: n.wide6(p, nb.Addr), Steps: steps(p), Mode: stepName(p, n.rung(p, nb.Addr)), Said: !lk.said.IsZero(), Rate: n.rung(p, nb.Addr),
-				Piece: piece, Secs: air.Seconds(), Squeeze: n.Store.State.Squeeze[nb.Addr.String()],
+				Piece: piece, Secs: air.Seconds(), Squeeze: n.Store.State.Squeeze[nb.Addr.String()], Mixed: n.Store.State.Mixed[nb.Addr.String()],
 				Quality: lk.Quality, Ago: ago(lk.Heard), Use: p == use, Down: now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry,
 				Wide: nb.Caps&capWide != 0, Mailbox: nb.Caps&capMailbox != 0, Signed: nb.proved != nil && !nb.doubt, Home: nb.Home, Lat: nb.Lat, Lon: nb.Lon})
 		}

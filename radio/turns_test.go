@@ -52,7 +52,7 @@ func TestTurnsHidden(t *testing.T) {
 func TestTurnsCloudGone(t *testing.T) {
 	deaf := map[[2]int]bool{{0, 2}: true}
 	var ds []time.Duration
-	for seed := int64(1); seed <= 20; seed++ {
+	for seed := int64(1); seed <= 60; seed++ {
 		a := newParty(t, seed, 350*time.Millisecond, deaf, "QK1AAA", "QR2BBB-1", "QK3CCC", "QK4DDD")
 		for _, k := range []int{0, 2, 3} {
 			a.mail(t, 1, 7500, k)
@@ -72,7 +72,7 @@ func TestTurnsCloudGone(t *testing.T) {
 	}
 	slices.Sort(ds)
 	t.Logf("after the cloud has gone: %s", spread(ds))
-	if ds[10] > 4*time.Minute || ds[18] > 8*time.Minute {
-		t.Errorf("mail took %v, and %v in the slowest tenth", ds[10], ds[18])
+	if ds[30] > 4*time.Minute || ds[54] > 8*time.Minute {
+		t.Errorf("mail took %v, and %v in the slowest tenth", ds[30], ds[54])
 	}
 }

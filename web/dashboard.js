@@ -264,7 +264,7 @@ function drawStats(ps) {
     h("div", { class: "row tight" }, next ? btn("Go on", () => { gopen = null; go("guide"); }, { main: true }) : null, btn(next ? "Hide the guide" : "Close", () => change({ guide: false })))) : null);
   const c = S.settings, real = c.mode === "radio", rs = S.radios || [], a = c.aprs, g = (S.aprs && S.aprs.gate) || {}, home = S.me.home, hn = home && ps.find(p => p.call === home);
   const one = ps.filter(p => p.hops === 1).length, two = ps.length - one, unread = S.mail.inbox.filter(m => !m.read).length;
-  const waiting = S.mail.sent.filter(m => ["waiting", "sending", "held"].includes(m.status)).length, use = "Channel " + Math.round(S.me.load * 100) + "% in use";
+  const waiting = new Set(S.mail.sent.filter(m => ["waiting", "sending", "held"].includes(m.status)).map(m => m.group || m.id)).size, use = "Channel " + Math.round(S.me.load * 100) + "% in use";
   const tiles = [
     ["radio", rs.length > 1 ? "Radios" : "Radio", !real ? "Practice" : rs.every(x => x.off) ? "Switched off" : !S.linkOk ? "Not working" : c.txOff ? "Transmit is off" : rs.some(x => x.keyed) ? "Transmitting" : "Transmit is on", !real ? "Nothing goes on the air" : rs.every(x => x.off) ? "Other programs can use it" : !S.linkOk ? S.link || "The modem is not running" : (rs.length > 1 ? rs.filter(x => !x.off).map(x => x.name).join(" and ") + ". " : "") + use],
     ["routes", "Home cloud (repeater)", home || (c.role === 2 ? "Not needed" : "Looking"), hn && hn.db != null ? "You hear it at " + Math.round(hn.db) + " dB" + (hn.their != null ? ", it hears you at " + Math.round(hn.their) + " dB" : "") : home ? "" : c.role === 2 ? "This station is a backbone cloud" : "Nobody has answered yet"],
@@ -300,12 +300,12 @@ function drawTalk(ps) {
   if (c && !chips.some(x => x[0] === c)) chips.push([c, 0]);
   set(D.chips, [chips, c], () => chips.map(([n, f]) => h("button", { type: "button", class: "b mono", "aria-pressed": String(n === c), onclick: () => choosePeer(n) }, n + (f ? " " + f + " new" : ""))));
   const me = S.map.here ? S.map : null;
-  const who = !c ? null : [c, p ? [p.comment, p.secret ? "(position for the mesh only)" : ""].filter(Boolean).join(" ") : "", p ? [p.placed && me ? far(me, p) + " of you" : "", "last heard " + ago(p.ago)].filter(Boolean).join(", ") : onAPRS(c) ? "Through the iGate " + (aprsVia() || "of your choice") + ". Messages from APRS are not verified." : "Not heard lately. Clouds will look for it.",
+  const who = !c ? null : [c, p ? [p.comment, p.secret ? "(position for the mesh only)" : ""].filter(Boolean).join(" ") : "", p ? [p.placed && me ? far(me, p) + " of you" : "", "last heard " + ago(p.ago)].filter(Boolean).join(", ") : onAPRS(c) ? "Through the iGate " + (aprsVia() || "of your choice") + ". Messages from APRS are not verified." : guessKind(c) === "aprs" ? "Last seen on APRS. To write to it there, press " + c + " on APRS above." : "Not heard lately. Clouds will look for it.",
     !p ? "" : p.down ? "Not answering now" : p.hops > 1 ? "Reached through " + p.via : "Direct: you hear it at " + Math.round(p.db) + " dB" + (p.their != null ? ", it hears you at " + Math.round(p.their) + " dB" : "")];
   if (p && p.hops === 1 && p.db == null) who[3] = "Heard directly";
   set(D.who, who, () => who ? [h("div", {}, h("span", { class: "mono" }, who[0]), " " + who[1]), h("div", {}, who[2]), who[3] ? h("div", {}, who[3]) : null] : "Choose a station on the map or in the list to write to it.");
   const list = (t ? t.list : []).slice(-20).map(({ m, out }) => {
-    const x = parts(m.body), long = x.text.length > 240 || x.files.length > 0;
+    const x = parts(m.aprs ? m.body : textOf(m)), long = x.text.length > 240 || x.files.length > 0;
     return [m.id, out, m.aprs ? "" : m.subject, x.text.trim().slice(0, 240) + (x.text.trim().length > 240 ? "…" : ""), long, out ? status(m, "sent") : when(m.time) + (m.read ? "" : ", new") + (m.aprs ? ", not verified" : "") + (m.keyState === "changed" ? ". Warning: signed with a different key than before" : ""), out ? when(m.time) : ""];
   });
   const key = JSON.stringify(list);

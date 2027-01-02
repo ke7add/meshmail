@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.29
+# SkyHop73 0.3.30
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.29_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.29_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.30_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.30_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -64,8 +64,9 @@ list of things to check, such as what your licence covers.
    mailbox, then switch QK7SAM on under Practice region.
 3. Switch off QB2MID, the middle mountain top, and write to QK7PAL again.
    After a delay the backbone finds the way round through QB4STH.
-
-4. Open Chat, join, and say hello. QK7ANN, a made-up station near the west
+4. Write to QK7ANN, QK7JOE and QR1VAL in one message, and see under Sent how it
+   gets to each.
+5. Open Chat, join, and say hello. QK7ANN, a made-up station near the west
    valley, answers, and you see under your line who got it.
 
 Under Practice region you can run time up to 20 times faster.
@@ -243,9 +244,29 @@ From 0.3.29:
 - Two people who type at the same time no longer lose lines. Each answers the
   other at once, and several lines go together in one transmission.
 - When stations cannot hear each other, a cloud says whose mail goes next.
-- Each writer's lines are shown in the order they were written, and the map is on
-  the Dashboard only.
+- Each writer's lines are shown in the order they were written.
 - The map is on the Dashboard only, no longer on the Stations page as well.
+
+From 0.3.30:
+
+- One message can go to up to 10 stations at once, and a list of callsigns can
+  be saved under a name, such as Net: see "One message for several stations" below.
+- "Write a message" picks APRS or SkyHop73 by where it last saw the callsign,
+  and asks when it does not know it.
+- Mail text takes about a third fewer bytes again between two stations that have
+  this version.
+- A bulletin comes straight after the question, with no wait in between.
+- On HF, chat and short mail take less time on the air. **This has run only in
+  software.**
+- After someone sets SkyHop73 up again and so has a new key, a group chat stays
+  quick. The Chat page says that the key is new and asks you to check it.
+- When a line of chat has come but nobody has the page open at the other end, its
+  writer is told so, and it does not go again and again.
+- A call ("hello") no longer runs into the answer to a line of chat.
+- Stations that are switched on at about the same moment find each other much
+  sooner. In simulation five or six stations took up to half an hour, and now
+  mostly three minutes.
+- A busy cloud no longer stands still for an hour or more with calls in its queue.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
@@ -255,7 +276,7 @@ Routing traffic is signed, never encrypted. Mail was always signed. From
 route tables, directory records, answers to a search and "cannot be
 delivered" notices. A station's key is learned the first time it introduces
 itself; a different key later is refused until the operator accepts it on the
-Stations page. An unsigned call only shows that a station is there. Versions
+Stations or the Chat page. An unsigned call only shows that a station is there. Versions
 before 0.3.9 do not sign, so they can exchange mail directly with 0.3.9 but
 are not believed as repeaters or mailboxes: update every station together.
 
@@ -386,11 +407,12 @@ if the first radio only listened or was on HF.
 ### HF
 
 Set "What the radio is for" to HF. SkyHop73 then uses modem73's "robust" modes
-in place of the FM ones: RDM-600, and RDM-1200 to a station that reports 12 dB
-or more. They carry about 600 and 1,150 bits a second, are at most 2.6 kHz
-wide, and stand the fading of HF. Short messages take about 15 seconds with
-their receipt. **This has been tried only in software so far, not yet on the
-air.**
+in place of the FM ones: RDM-600, and RDM-1200 for mail to a station that
+reports 5 dB or more. They carry about 600 and 1,150 bits a second, are at
+most 2.6 kHz wide, and stand the fading of HF. Short messages take about 15
+seconds with their receipt, and a line of chat about 4 when everyone listening
+has 0.3.30 or later. **This has been tried only in software so far, not yet on
+the air.**
 
 You tune the radio, on upper sideband in its data mode (DATA-USB, USB-D), with
 the widest filter. All stations must be on the same dial frequency. A first
@@ -467,8 +489,10 @@ has been tried only in simulation, with a stand-in for APRS-IS.
   callsign, such as KE7ADD-2. The iGate sends it on as mail. The phone is told
   it arrived only when the station itself has it, which takes longer than usual
   on APRS, so the phone's program may try more than once. The station gets it once.
-- *From SkyHop73 to APRS:* press Reply, or Write a message and choose "Someone on
-  APRS". Up to 67 characters, sent under your own callsign through an iGate,
+- *From SkyHop73 to APRS:* press Reply, or Write a message. Under "Send it
+  by" the form picks APRS or SkyHop73 by where it last saw the callsign, and asks
+  when it does not know it. A message that waits in Sent as SkyHop73 mail for
+  someone on APRS has a button to send it there instead. Up to 67 characters, sent under your own callsign through an iGate,
   usually your home cloud. Your Sent folder says whether the other side
   confirmed it. The iGate tries six times in about 15 minutes.
 - The phone needs a callsign and number that no SkyHop73 station uses.
@@ -549,6 +573,30 @@ Going on a real radio from practice switches both off. Practice stations never
 reach the internet. Versions up to 0.3.22 ignore position reports and do not
 pass them on, so the cloud between two stations has to be updated too.
 
+## One message for several stations
+
+From 0.3.30 you can write to up to 10 stations at once. Put commas between the
+callsigns under "To". **One copy goes on the air, all of them hear it, and each
+answers in a moment of its own**, so their answers do not run into each other. A
+piece that somebody missed is sent once more, for everyone who missed it.
+
+- *Under Sent* you see one message, and for each station whether it was
+  delivered.
+- *A station too far away* is reached through a cloud. The cloud gets one copy
+  too, and sends one on to all it can reach. For this, the clouds on the way
+  need 0.3.30 as well.
+- *A station with an older version*, or one that does not answer, gets its own
+  copy by itself, the way mail always went.
+- *Everyone sees who else has it*: the message begins with "To:" and the
+  callsigns. "Reply to all" answers all of them.
+- *On APRS* it works too. One copy goes to the iGate, which writes to each
+  callsign, and you see who confirmed it. One message goes to APRS or to
+  SkyHop73 stations, not to both.
+
+**Saved groups.** If you often write to the same stations, press "Save these as a
+group" under "To" and give it a name, such as Net. From then on, press its
+button or type its name. The groups are kept on your computer only.
+
 ## Bulletins
 
 A cloud (a repeater) can keep a bulletin board that any station may read, like
@@ -558,7 +606,11 @@ Setup, Bulletin board. It has worked between two stations on the air.
 **Reading.** Pick a cloud and press "Get titles". Only titles you do not have
 yet are sent, and the text of a bulletin only when you fetch it. What you have
 fetched stays on your computer until it expires. Nothing is fetched unless you
-ask, and nothing about the board is sent on a timer.
+ask, and nothing about the board is sent on a timer. From 0.3.30 a bulletin comes
+straight after the question, with no acknowledgement and wait in between: a short
+one takes about 7 seconds in place of 14 through two real modems joined in
+software. Both stations need 0.3.30 for that. With older ones the board works as
+before.
 
 **Posting.** A bulletin has a title and up to 2,000 characters, no files, and
 stays up for 1 to 30 days as you choose. It travels like mail: it waits in a
@@ -658,6 +710,12 @@ radio keeps chat off HF until "Chat on HF too" is ticked, and so does a cloud
 with what it passes on. What a cloud hears on HF it does pass on to VHF. A
 station with HF alone uses it.
 
+**After a reinstall.** A station that is set up again without its old folder has a
+new key. The Chat screen says so and marks its lines until you accept the key,
+there or on the Stations page. Ask its owner first, by phone or in person: it
+could be someone else with that callsign. Chat stays as quick meanwhile, but
+clouds do not pass its lines on until their owners accept the key too.
+
 Lines are signed, never encrypted, and anyone can read them. One from a station
 whose key is not known yet is shown and marked. The last 200 lines are in
 `chat.json` in the station's folder until you clear them.
@@ -739,6 +797,7 @@ lost, everyone has to install the next version by hand.
 - `core/routing.go` routes between backbone clouds and what a hop costs,
   `core/tables.go` on which radio route tables go out and how often,
   `core/keeproutes.go` what is kept over a restart (`routes.json`).
+- `core/group.go` one message for several stations, `groups.go` saved groups.
 - `core/board.go`, `board.go` the bulletin board.
 - `core/chat.go`, `chat.go`, `web/chat.js` live chat; `core/ride.go` chat that
   goes along with mail.

@@ -1129,6 +1129,8 @@ func (k *Link) once(onUp func()) error {
 		stop := k.stopped || k.rested
 		k.mu.Unlock()
 		if stop {
+			kill(cmd)
+			cmd.Wait() // or what is left of it stays until SkyHop73 stops
 			return errors.New("stopped")
 		}
 		exited := make(chan struct{})

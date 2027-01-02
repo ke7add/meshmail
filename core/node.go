@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"time"
 )
@@ -106,6 +107,7 @@ type Link struct {
 	TheirAt    time.Time // when it said so about ordinary traffic; zero if it never has
 	latest     float64   // the last frame from it, where SNR is an average that lags behind
 	word       float64   // how well it hears us by its last word on that, in an acknowledgement or in chat
+	level      time.Time // when our own transmit audio last changed
 	wordAt     time.Time
 	wordSNR    float64 // how well it came in here at that time
 	unsaid     int     // quick lines of chat since it last said anything of that
@@ -206,6 +208,10 @@ type Node struct {
 	straight map[Addr]time.Time // stations HF is used for until then, because the way around it failed
 	lastDir  map[Addr]time.Time
 	xfers    map[MailID]*xfer
+	hasKey   map[Addr]bool // stations that have taken mail of ours, and so our key
+	opened   openedMail
+	tell     map[Addr]bool // stations to tell in the next receipt how we read mail
+	wantsKey map[Addr]bool // stations that could not read mail of ours without our key
 	rxs      map[rxKey]*rxMail
 
 	helloTimer *Timer
@@ -249,11 +255,20 @@ type Node struct {
 	bd board // the bulletin board, see board.go
 	ct chat  // live chat, see chat.go
 
+	brief map[Addr]bool // stations that showed that they read the brief header, see brief.go
+
+	gr groups // messages for several stations, see group.go
+
+	repeating bool // the next call is one of these
+	repeats   int  // calls since someone new was heard, see callAgain
+
 	out outside // messages to and from APRS, see outside.go
 
 	Sent, Relayed int
 	Unproven      int                // routing frames refused for want of a good signature
 	KeyChanged    map[Addr]time.Time // stations heard signing with a different key than the one on file
+	newKeys       map[Addr]*newKey   // and that key, see newkey.go
+	provenAt      map[Addr]time.Time // when each station last signed with the key on file
 }
 
 func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
@@ -268,9 +283,11 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{}, answered: map[Addr]time.Time{},
 		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
 		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{}, straight: map[Addr]time.Time{}, wanted: map[Addr]uint32{},
-		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}}
+		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, hasKey: map[Addr]bool{}, wantsKey: map[Addr]bool{}, tell: map[Addr]bool{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}, brief: map[Addr]bool{}}
 	n.nextID = n.rng.Uint32()
+	n.groupInit()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
+	n.newKeys, n.provenAt = map[Addr]*newKey{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp
 	n.loadCopies()
 	for i, p := range ports {
@@ -287,6 +304,9 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 
 func (n *Node) Start() {
 	n.started = n.L.Now()
+	if !n.Cfg.Plain {
+		go primed() // takes a moment on a small computer, and the first message should not wait for it
+	}
 	n.recall()
 	n.recallPositions()
 	n.recallRoutes()
@@ -380,7 +400,7 @@ func (n *Node) sendHelloIn(d time.Duration, ask bool) {
 		return
 	}
 	n.helloTimer.Stop()
-	n.helloAt = at
+	n.helloAt, n.repeating = at, false
 	n.helloTimer = n.after(d, func() { n.hello(ask) })
 }
 
@@ -438,10 +458,22 @@ func (n *Node) hello(ask bool) {
 	for _, p := range n.ports {
 		// Do not call into the middle of a message: wait until the channel
 		// has carried no mail for a little while.
-		if n.mailMoving(p) {
+		if n.mailMoving(p) || p.linesFirst() {
 			n.sendHelloIn(n.jitter(8000, 15000), ask)
 			return
 		}
+	}
+	repeat := n.repeating
+	if n.repeating = false; repeat && !n.introNext && n.trafficLately() {
+		// Whoever takes part is heard without it, and it would be in the way.
+		if ask { // a repeater is still to be found
+			n.lonely = max(3, min(n.lonely+1, 6))
+			ms := int(min(10*time.Second<<n.lonely, helloEvery) / time.Millisecond)
+			n.sendHelloIn(n.jitter(ms*6/10, ms*14/10), true)
+		} else {
+			n.sendHelloIn(helloEvery+n.jitter(-30000, 30000), false)
+		}
+		return
 	}
 	n.lastHello = n.L.Now()
 	// The first calls of a station just switched on stay short, so that
@@ -470,6 +502,9 @@ func (n *Node) hello(ask bool) {
 			}
 			p.asks++
 		}
+		if p.longRange() && !ask && !signed && !p.askedAt.IsZero() && n.lastHello.Sub(p.askedAt) < helloEvery-time.Minute {
+			continue // repeats are for a local channel too
+		}
 		p.askedAt = n.lastHello
 		f := &Frame{Type: THello, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: n.helloBytes(p, ask, signed)}
 		p.enqueue(&txItem{f: f, prio: prioControl})
@@ -486,6 +521,11 @@ func (n *Node) hello(ask bool) {
 		if !n.inReach() {
 			base = 5 * time.Second // nobody at all yet, and so no mail to get in the way of
 		}
+		if d := n.callAgain(); d > 0 && d < base<<n.lonely {
+			n.sendHelloIn(d, true)
+			n.repeating = true
+			return
+		}
 		if d := base << n.lonely; d < helloEvery {
 			// Spread widely: two stations switched on together would
 			// otherwise keep calling at the same moments, when neither
@@ -497,7 +537,35 @@ func (n *Node) hello(ask bool) {
 	} else {
 		n.lonely = 0
 	}
+	if d := n.callAgain(); d > 0 {
+		n.sendHelloIn(d, false)
+		n.repeating = true
+		return
+	}
 	n.sendHelloIn(helloEvery+n.jitter(-30000, 30000), false)
+}
+
+// trafficLately says whether there was chat or mail within the last minutes.
+func (n *Node) trafficLately() bool {
+	now := n.L.Now()
+	recent := func(t time.Time) bool { return !t.IsZero() && now.Sub(t) < 3*time.Minute }
+	return slices.ContainsFunc(n.ports, func(p *port) bool { return recent(p.lastMail) || recent(p.lastChat) })
+}
+
+// callAgain says when to call again after someone new was heard, or 0 for the
+// usual time. Stations that come on together (the power is back, a net opens)
+// all call at the same moments. A call that met another is missed by some, and
+// nobody can tell: the next one came ten minutes later, and six stations took
+// twenty minutes to find each other. So it is said again after half a minute,
+// then after one, two and four.
+func (n *Node) callAgain() time.Duration {
+	d := 30 * time.Second << n.repeats
+	if n.repeats > 3 || !n.inReach() {
+		return 0
+	}
+	n.repeats++
+	ms := int(d / time.Millisecond)
+	return n.jitter(ms*6/10, ms*14/10)
 }
 
 // helloTo greets one station and gets an acknowledgement for it.
@@ -515,6 +583,9 @@ func (n *Node) inReach() bool {
 }
 
 func (n *Node) helloTo(p *port, a Addr, ask bool) {
+	if p.hasCall(a, ask) {
+		return
+	}
 	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, ask, true)}
 	p.enqueue(&txItem{f: f, prio: prioControl, done: func(ok bool) { n.gotOurs(a, ok) }})
 }
@@ -630,10 +701,15 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		}
 	}
 	proven, drop := n.checkIntro(f.Prev, f.Payload[:len(f.Payload)-len(r.b)], r.b)
+	now := n.L.Now()
 	if drop {
+		// One with a new key is not believed, but when it asks us by name for
+		// our signature it gets it. Else it asks every few minutes, for good.
+		if k := n.newKeys[f.Prev]; k != nil && k.last.Equal(now) && caps&capAsk != 0 && f.Next == n.Cfg.Call {
+			n.answer(p, f.Prev, true)
+		}
 		return
 	}
-	now := n.L.Now()
 	nb := n.nb[f.Prev]
 	fresh := nb == nil
 	if fresh {
@@ -687,6 +763,7 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	if fresh {
 		n.logf("Heard %s (%s) on %s", f.Prev, role, p.name)
 		n.introNext = true // it does not have our signature yet
+		n.repeats = 0
 	}
 	// Answer someone who has just started, so they need not wait ten minutes.
 	if f.Next == n.Cfg.Call {
@@ -703,9 +780,12 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		// alone, so it need not wait for our next call. This holds for a
 		// station we already know too: it may have been restarted.
 		to := f.Prev
-		n.after(n.jitter(400, 2500), func() { n.answer(p, to, false) })
-		// That answer is short and unsigned, to be quick. The signed call
-		// follows when the channel is free of mail.
+		if len(n.nb) < 2 || p.longRange() {
+			n.after(n.jitter(400, 2500), func() { n.answer(p, to, false) })
+		}
+		// That answer is short and unsigned, to be quick. With more about, all
+		// of them would answer at once. The signed call follows when the
+		// channel is free of mail.
 		n.introSoft = true
 		n.sendHelloIn(n.jitter(7000, 14000), false)
 	}
@@ -945,6 +1025,7 @@ func (n *Node) housekeep() {
 	}
 	n.chooseHome()
 	n.expireMail()
+	n.expireGroups()
 	n.expirePositions()
 	n.expireBoard()
 	n.expireChat()
@@ -954,7 +1035,7 @@ func (n *Node) housekeep() {
 
 func (n *Node) receive(p *port, rx Rx) {
 	f, err := Decode(rx.Data)
-	if err != nil || f.Prev == n.Cfg.Call {
+	if err != nil || f.Prev == n.Cfg.Call || f.brief && n.ct.net.off {
 		return
 	}
 	now := n.L.Now()
@@ -1003,9 +1084,12 @@ func (n *Node) receive(p *port, rx Rx) {
 		}
 		n.stranger(p, f.Prev)
 	}
+	p.freeAt, p.refID = now, f.ID
 	word, said := p.readTurn(f)
 	p.noteRides(f)
 	n.readGot(f)
+	p.groupTalk(f)
+	defer n.unsaid(f) // once the gap that it begins is known
 	p.overheard(f)
 	p.floorStir(f, true)
 	p.notePair(f)
@@ -1032,20 +1116,22 @@ func (n *Node) receive(p *port, rx Rx) {
 			// turn. Whoever is waiting takes a turn now, at a well-spread
 			// time; the station that had the channel leaves room for that
 			// (see maxRun).
-			p.gap = now.Add(gapOpen)
+			p.openGap()
 			if t := p.next(); t != nil && p.tryTm != nil && t.prio != prioAck && p.waiting == nil {
 				p.tryTm.Stop()
 				most := 1500
 				if t.f.Type == TChat {
-					most = 100 + n.chatSpread()
 					p.nav = now // that was for the answer just heard
+					if most = 100 + n.chatSpread(); n.chatRushed() {
+						most = 110 // each has its own moment
+					}
 				}
 				p.tryTm = n.after(n.jitter(100, most), p.attempt)
 			}
 		case f.Prev == p.navFrom && f.Next == p.navTo:
 			// The sender has acknowledged a list of missing pieces instead of
 			// following it with one: it too leaves a moment now.
-			p.gap = now.Add(gapOpen)
+			p.openGap()
 		}
 	}
 	if said {
@@ -1064,7 +1150,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	k := seenKey(f.Src, f.ID)
 	_, dup := n.seen[k]
 	n.seen[k] = now
-	if f.NoAck && f.Type != TStatus {
+	if f.NoAck && f.Type != TStatus && (f.Type != TGroup || f.Next == Everyone) {
 		// One of a run of pieces to this station: the next follows at once,
 		// so nothing of ours goes out for a moment.
 		if hold := now.Add(1500 * time.Millisecond); hold.After(p.quiet) {
@@ -1073,7 +1159,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	}
 	if f.Next == n.Cfg.Call && f.NoAck {
 		// One of a run of pieces. Nothing is sent back until the last one.
-		if !dup && f.Dst == n.Cfg.Call && (f.Type == TData || f.Type == TStatus) {
+		if !dup && f.Dst == n.Cfg.Call && (f.Type == TData || f.Type == TStatus || f.Type == TGroup) {
 			n.handle(p, f, rx.SNR)
 		}
 		return
@@ -1100,6 +1186,9 @@ func (n *Node) receive(p *port, rx Rx) {
 			if !n.folded {
 				p.ack(f)
 			}
+			return
+		}
+		if n.boardQuestion(p, f, rx.SNR) {
 			return
 		}
 		if nb := n.nb[f.Prev]; f.Type == TStatus && f.Src == f.Prev && nb != nil && nb.Caps&capResend != 0 {
@@ -1154,6 +1243,8 @@ func (n *Node) handle(p *port, f *Frame, snr float64) {
 		n.onUnreach(f)
 	case TBoard:
 		n.onBoard(f)
+	case TGroup:
+		n.onGroup(p, f)
 	}
 }
 

@@ -187,8 +187,29 @@ function callsigns() {
 // there is shown as theirs but never as signed: see aprsMail in app.go.
 const outwho = m => m.aprs.call + " on APRS";
 const fromWho = m => m.aprs && m.aprs.from ? outwho(m) : m.from;
-const toWho = m => m.aprs && !m.aprs.from ? outwho(m) : m.to;
+const toWho = m => m.all ? names(m.all.map(x => x.aprs ? x.aprs.call : x.to)) + (m.aprs ? " on APRS" : "") : m.aprs && !m.aprs.from ? outwho(m) : m.to;
 const UNSURE = "Not verified: from APRS by internet";
+// A message for several stations is one message for each of them, which the
+// screens show as one. Its text begins with a line that says who else has it.
+const TO_ALL = /^To: ([A-Z0-9\/-]+(?:, [A-Z0-9\/-]+)+)\n\n/;
+const toAll = m => { const t = m.aprs ? null : TO_ALL.exec(m.body); return t ? t[1].split(", ") : []; };
+const textOf = m => toAll(m).length ? m.body.replace(TO_ALL, "") : m.body;
+const names = l => l.length < 2 ? l.join("") : l.slice(0, -1).join(", ") + " and " + l[l.length - 1];
+function folded(list) { // one row for each message to several; the one written first stands for all
+  const by = {}, out = [];
+  for (const m of list) {
+    if (!m.group) { out.push(m); continue; }
+    if (by[m.group]) { by[m.group].unshift(m); continue; }
+    out.push(by[m.group] = [m]);
+  }
+  return out.map(m => !Array.isArray(m) ? m : m.length < 2 ? m[0] : { ...m[0], all: m });
+}
+const idsOf = m => m.all ? m.all.map(x => x.id) : [m.id];
+function allStatus(m) { // for a message to several
+  const A = m.aprs, n = m.all.length, k = m.all.filter(x => A ? x.aprs.state === "confirmed" : x.status === "delivered").length, lost = m.all.filter(x => x.status === "expired" || A && x.aprs.state === "failed").length;
+  const word = A ? "Confirmed by " : "Delivered to ";
+  return k === n ? word + (n > 2 ? "all " + n : "both") : (k ? word + k + " of " + n : A ? "Not confirmed yet by any of " + n : "On its way to " + n + " stations") + (lost ? ". " + (A ? "Not confirmed: " : "Not delivered: ") + lost : "");
+}
 const subjectOf = m => m.aprs ? m.body.slice(0, 70) : m.subject || (m.kind ? "Receipt" : "(no subject)");
 function aprsVia() { // the iGate used last, this station if it is one, or the home cloud
   if (S.aprs && S.aprs.messages.on) return S.settings.call;
@@ -198,6 +219,7 @@ function aprsVia() { // the iGate used last, this station if it is one, or the h
 // plain turns the curly quotes and dashes that phones type into ones APRS can carry in one byte.
 const plain = t => t.replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, "-").replace(/\u2026/g, "...").replace(/\s+/g, " ").trim();
 function status(m, box = folder) {
+  if (m.all && box !== "trash") return allStatus(m);
   if (m.aprs && m.aprs.from) return box === "held" ? "For " + m.to + ". " + UNSURE : UNSURE;
   if (m.aprs && box === "sent" && m.status === "delivered") return { confirmed: "Confirmed by " + outwho(m), failed: "Not confirmed: " + m.aprs.note }[m.aprs.state] || (m.to === S.settings.call ? "Waiting for " : "The iGate " + m.to + " has it. Waiting for ") + m.aprs.call + " to confirm";
   if (box === "inbox") return m.keyState === "changed" ? "Warning: signed with a different key than before" : "";
@@ -231,7 +253,7 @@ function link(n) {
 }
 let sel = null; // the messages ticked, while choosing several; null when not choosing
 async function bulk(action) {
-  const ids = [...sel];
+  const ids = folded(box()[folder]).filter(m => sel.has(m.id)).flatMap(idsOf);
   if (!ids.length) return;
   if ((folder === "held" || folder === "trash") && action === "delete" && !confirmOnce("bulk")) return;
   sel = null; open = null;
@@ -242,7 +264,7 @@ show.mail = {
   key: () => [whose, S.boxes, box()[folder], S.mail.inbox.filter(m => !m.read).length, S.mail.held.length, new Date().getDate(), sel && [...sel].join(), arm],
   draw(root) {
     if (whose && !(S.boxes || []).includes(whose)) leave(); // the callsign was changed back
-    const list = box()[folder], cur = list.find(m => m.id === open);
+    const list = folded(box()[folder]), cur = list.find(m => idsOf(m).includes(open));
     const left = h("div", { class: "stack" },
       whose ? h("p", { class: "note" }, oldNotes[folder], mono(whose), ". You can read it here, and it stays as it is. Nothing here is sent. Messages you write go out as ", mono(S.settings.call), ".") : h("p", { class: "note" }, notes[folder]),
       list.length && !whose ? (sel ? h("div", { class: "row bulk" },
@@ -254,7 +276,7 @@ show.mail = {
         btn("Done", () => { sel = null; arm = null; draw(true); }),
         arm === "bulk" ? h("span", { class: "note" }, "This cannot be undone. Press again to remove them.") : null)
         : h("div", { class: "row bulk" }, btn("Choose several", () => { sel = new Set(); open = null; draw(true); }), h("span", { class: "note" }, "Ctrl-click and Shift-click work too"))) : null,
-      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || whose || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m.id === open), onclick: e => whose ? pick(m) : choose(e, m, list) },
+      list.length ? h("div", { class: "list" }, list.map(m => h("button", { type: "button", class: m.read || whose || folder !== "inbox" ? "" : "unread", "data-k": m.id, "aria-pressed": String(sel ? sel.has(m.id) : m === cur), onclick: e => whose ? pick(m) : choose(e, m, list) },
         h("span", { class: "top" }, mono((sel ? (sel.has(m.id) ? "\u2611 " : "\u2610 ") : "") + (folder === "sent" ? toWho(m) : fromWho(m))), h("span", {}, when(m.time))),
         h("span", { class: "subj" }, subjectOf(m)), status(m) ? h("span", { class: "st" }, status(m)) : null))) : h("p", {}, whose ? "Nothing here." : "Nothing here yet." + (folder === "inbox" && (S.boxes || []).length ? " Mail from before you changed your callsign is under “Mail under the callsign” above." : "")));
     let right = $("compose");
@@ -311,29 +333,55 @@ function fileLink(x) {
   });
   return a;
 }
-async function act(action, id) { try { await call("/api/mail", { action, id }); } catch (e) { fail(e); } await refresh(); }
+async function act(action, id) { try { await call("/api/mail", Array.isArray(id) ? { action, ids: id } : { action, id }); } catch (e) { fail(e); } await refresh(); }
 function pick(m) { open = m.id; draft = null; undo = null; if (folder === "inbox" && !m.read && !whose) act("read", m.id); draw(true); }
+const unfolded = new Set(); // whose steps are open, as the page is drawn again with each new one
 function reader(m) {
   const key = { first: "Signed. This is the first message seen from this callsign, so its key is now remembered.", same: "Signed with the same key as before.", changed: "Warning: this callsign used a different key before. Someone else may be using the callsign, or the sender set up a new computer." }[m.keyState];
-  const A = m.aprs, P = A ? { text: m.body, files: [] } : parts(m.body);
+  const A = m.aprs, P = A ? { text: m.body, files: [] } : parts(textOf(m)), T = toAll(m), me = S.settings.call;
   return h("article", { class: "stack" }, h("h2", {}, A ? "APRS message" : m.subject || (m.kind ? "Receipt" : "(no subject)")),
     A && A.from ? h("p", { class: "box" }, h("strong", {}, "Not verified. "), "This came from APRS by internet, where anyone can use any callsign. The iGate ", mono(m.from), " passed it on and signed it. ", mono(A.call), " did not.") : null,
-    A && !A.from ? h("p", { class: "note" }, status(m, "sent") || null) : null,
-    h("p", { class: "note" }, "From ", mono(fromWho(m)), " to ", mono(toWho(m)), A && m.from !== m.to ? " through the iGate " + (A.from ? m.from : m.to) : "", ", " + new Date(m.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
+    A && !A.from && !m.all ? h("p", { class: "note" }, status(m, "sent") || null) : null,
+    !m.all && astray(m) ? h("div", { class: "box stack" }, h("p", {}, h("strong", {}, "This did not go to APRS. "), "It was written to a SkyHop73 station with the callsign ", mono(m.to), ", but ", mono(m.to), " was last seen on APRS."),
+      P.files.length ? null : h("div", { class: "row" }, btn("Send it on APRS instead", () => { const old = m.id, text = P.text || m.subject; writeAPRS(m.to); Object.assign(draft, { body: text, instead: old }); }, { main: true }))) : null,
+    h("p", { class: "note" }, "From ", mono(fromWho(m)), " to ", mono(T.length && !m.all ? names(T) : toWho(m)), A && m.from !== m.to ? " through the iGate " + (A.from ? m.from : m.to) : "", ", " + new Date(m.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
     P.text ? h("p", { class: "body" }, P.text) : null,
     P.files.length ? h("div", { class: "box" }, h("h3", {}, P.files.length > 1 ? "Files sent with this message" : "File sent with this message"), h("div", { class: "row" }, P.files.map(fileLink)), h("p", { class: "note" }, "SkyHop73 cannot tell what is in a file. Open it only if you trust ", mono(m.from), ".")) : null, key && (!A || m.keyState === "changed") ? h("p", { class: m.keyState === "changed" ? "err" : "note" }, key) : null,
+    m.all ? h("div", { class: "box stack" }, h("h3", {}, allStatus(m)),
+      h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, A ? "On APRS" : "Station"), h("th", {}, "Where it is"))), h("tbody", {}, m.all.map(x => h("tr", {}, h("td", {}, mono(x.aprs ? x.aprs.call : x.to)), h("td", {}, status(x, "sent"))))))),
+      m.all.map(x => h("details", { open: unfolded.has(x.id), ontoggle: e => unfolded[e.target.open ? "add" : "delete"](x.id) }, h("summary", {}, "Steps to ", mono(x.aprs ? x.aprs.call : x.to)), h("ol", { class: "steps" }, x.steps.map(y => h("li", {}, y.text, h("time", {}, clock(y.at)))))))) :
     m.steps && m.steps.length ? h("div", { class: "box" }, h("h3", {}, folder === "inbox" ? "How it got here" : "Where this message is"), h("ol", { class: "steps", "aria-live": "polite" }, m.steps.map(x => h("li", {}, x.text, h("time", {}, clock(x.at)))))) : null,
     h("div", { class: "row" }, folder === "inbox" ? btn("Reply", () => A ? writeAPRS(A.call, m.from) : write(m.from, /^Re: /.test(m.subject) ? m.subject : [..."Re: " + m.subject].slice(0, 60).join("")), { main: true }) : null,
-      whose ? null : folder === "trash" ? btn("Put back", () => { open = null; act("restore", m.id); }) : null,
+      folder === "inbox" && T.length ? btn("Reply to all", () => write([m.from, ...T.filter(c => c !== me && c !== m.from)].join(", "), /^Re: /.test(m.subject) ? m.subject : [..."Re: " + m.subject].slice(0, 60).join(""))) : null,
+      whose ? null : folder === "trash" ? btn("Put back", () => { open = null; act("restore", idsOf(m)); }) : null,
       whose ? null : btn(folder === "held" ? "Remove from this mailbox" : folder === "trash" ? "Delete for good" : "Delete", () => {
         if (folder === "held" && !confirmOnce(m.id)) return;
-        open = null; if (folder === "inbox" || folder === "sent") undo = m.id; act("delete", m.id);
+        open = null; if (folder === "inbox" || folder === "sent") undo = idsOf(m); act("delete", idsOf(m));
       }), arm === m.id ? h("span", { class: "note" }, "This cannot be undone. Press again to remove it.") : null));
 }
 let arm = null;
 function confirmOnce(id) { if (arm === id) { arm = null; return true; } arm = id; draw(true); return false; }
-function write(to, subject) { if (whose) { leave(); folder = "inbox"; open = null; } page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) (to ? f.querySelector("textarea") : f.querySelector("input")).focus(); }); }
-function writeAPRS(call, via) { write(call, ""); Object.assign(draft, { aprs: true, via: via || "" }); }
+function write(to, subject) { if (whose) { leave(); folder = "inbox"; open = null; } page = "mail"; undo = null; draft = { id: Date.now(), to: to || "", subject: subject || "", kind: to ? "mesh" : "" }; if ($("compose")) $("compose").remove(); refresh().then(() => { const f = $("compose"); if (f) (to ? f.querySelector("textarea") : f.querySelector("input")).focus(); }); }
+function writeAPRS(call, via) { write(call, ""); Object.assign(draft, { kind: "aprs", via: via || "" }); }
+// lastSeen is when a callsign was last known to be on APRS and when as a
+// SkyHop73 station, in seconds, 0 for never. Only what came from it counts: a
+// message of ours that nobody took says nothing. The same callsign can move
+// from one to the other, so the newer of the two is the better guess.
+function lastSeen(c) {
+  const t = { aprs: 0, mesh: 0 }, note = (k, at) => { t[k] = Math.max(t[k], at); };
+  for (const m of S.mail.inbox) if (m.aprs ? m.aprs.call === c : m.from === c) note(m.aprs ? "aprs" : "mesh", m.time);
+  for (const m of S.mail.sent) if (m.aprs ? m.aprs.call === c && m.aprs.state === "confirmed" : m.to === c && m.status === "delivered") note(m.aprs ? "aprs" : "mesh", m.time);
+  for (const p of around()) if (p.call === c) note("mesh", S.now - p.ago);
+  for (const x of S.sites || []) if (x.call === c) note("mesh", S.now);
+  return t;
+}
+function guessKind(c) {
+  const t = lastSeen(c);
+  return t.aprs > t.mesh ? "aprs" : t.mesh || S.settings.mode !== "radio" ? "mesh" : "";
+}
+// astray says whether a message waits here as SkyHop73 mail for a callsign
+// that is on APRS.
+const astray = m => !m.aprs && !m.kind && !whose && folder === "sent" && m.status !== "delivered" && guessKind(m.to) === "aprs";
 function known() {
   const all = new Set();
   for (const m of [...S.mail.inbox.filter(m => !m.aprs).map(m => m.from), ...S.mail.sent.filter(m => !m.aprs).map(m => m.to)]) all.add(m);
@@ -342,21 +390,33 @@ function known() {
   all.delete(S.settings.call);
   return [...all].sort();
 }
+// Saved groups of callsigns. One's own is left out, as a list is often shared
+// by all who are in it.
+const groups = () => S.settings.groups || [];
+const callsIn = g => g.calls.filter(c => c !== S.settings.call);
+const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const sameCalls = (a, b) => a.length === b.length && a.every(c => b.includes(c));
 function compose() {
   const size = h("p", { class: "note" }), err = h("p", { class: "err", role: "alert", hidden: true });
   const bytes = t => new TextEncoder().encode(t).length;
   const f = h("form", { id: "compose", class: "stack", "data-id": draft.id, onsubmit: async e => {
     e.preventDefault(); go.disabled = true; err.hidden = true;
     try {
-      const r = await call("/api/send", kind.value ? { aprs: true, to: to.value, via: via.value, body: plain(body.value) } : { to: to.value, subject: subj.value, body: whole() });
-      draft = null; f.remove(); folder = "sent"; open = r.id; await refresh();
+      const r = await call("/api/send", kind.value === "aprs" ? { aprs: true, to: callsOf().join(", "), via: via.value, body: plain(body.value) } 
+        : { to: callsOf().join(", "), subject: subj.value, body: whole() });
+      const instead = draft.instead;
+      draft = null; f.remove(); folder = "sent"; open = r.id;
+      if (instead) await call("/api/mail", { action: "delete", id: instead }).catch(fail); // it would go on calling for a station that is not there
+      await refresh();
     } catch (x) { err.textContent = x.message; err.hidden = false; go.disabled = false; }
   } }, h("h2", {}, "New message"));
-  const kind = h("select", { onchange: () => turn() }, h("option", { value: "" }, "A SkyHop73 station"), h("option", { value: "aprs" }, "Someone on APRS, by internet")); kind.value = draft.aprs ? "aprs" : "";
+  const kind = h("select", { name: "kind", required: true, onchange: () => { picked = true; turn(); } }, h("option", { value: "" }, "Choose one"), h("option", { value: "mesh" }, "SkyHop73, by radio"), h("option", { value: "aprs" }, "APRS, by internet")); kind.value = draft.kind;
+  let picked = !!draft.kind; // by the writer, or by what was pressed to get here
+  const why = h("span", { class: "more" });
   const via = h("input", { value: draft.via || aprsVia(), autocomplete: "off", spellcheck: "false", maxlength: 12 });
-  const to = h("input", { value: draft.to, list: "calls", autocomplete: "off", spellcheck: "false", maxlength: 12, required: true });
+  const to = h("input", { value: draft.to, list: "calls", autocomplete: "off", spellcheck: "false", maxlength: 160, required: true });
   const subj = h("input", { value: draft.subject, maxlength: 60 });
-  const body = h("textarea", { rows: 7 });
+  const body = h("textarea", { rows: 7, value: draft.body || "" });
   const go = h("button", { type: "submit", class: "b main" }, "Send");
   let att = []; // files to go with the message: { name, b64, size }
   const block = a => "\n----- file: " + a.name + " (" + a.size + " bytes), base64 -----\n" + a.b64 + "\n----- end of file -----";
@@ -380,39 +440,93 @@ function compose() {
     reading--; count();
   });
   const count = () => {
-    if (kind.value) {
+    if (!kind.value) {
+      const ks = callsOf(), at = k => ks.filter(c => guessKind(c) === k), un = at("");
+      size.textContent = !ks.length ? "" : un.length ? "Choose where " + names(un) + (un.length > 1 ? " are first. SkyHop73 has not heard of these callsigns yet." : " is first. SkyHop73 has not heard of this callsign yet.") : names(at("aprs")) + (at("aprs").length > 1 ? " were" : " was") + " last seen on APRS, and " + names(at("mesh")) + " as SkyHop73. Write to them in two messages, or choose one way for all.";
+      go.disabled = true;
+      return;
+    }
+    if (kind.value === "aprs") {
       const n = bytes(plain(body.value)), bad = /[|~{]/.test(body.value);
-      size.textContent = bad ? "APRS cannot carry the characters | ~ and {." : n > 67 ? "Too long: " + n + " of 67 characters." : n + " of 67 characters. This goes on the internet, where anyone can read it and it may be kept for years.";
-      go.disabled = bad || n > 67 || !n;
+      size.textContent = bad ? "APRS cannot carry the characters | ~ and {." : att.length ? "APRS cannot carry files. Remove them, or choose SkyHop73." : n > 67 ? "Too long: " + n + " of 67 characters." : n + " of 67 characters." + (callsOf().length > 1 ? " One copy goes to the iGate, which writes to each of the " + callsOf().length + "." : "") + (subj.value.trim() && !draft.to ? " APRS has no subject, so the one you typed is left out." : "") + " This goes on the internet, where anyone can read it and it may be kept for years.";
+      if (callsOf().length > 10) size.textContent = "A message can go to 10 callsigns at most.";
+      go.disabled = bad || n > 67 || !n || att.length > 0 || callsOf().length > 10;
       return;
     }
     files.replaceChildren(...att.map((a, i) => h("div", { class: "row" }, h("span", {}, a.name + " (" + a.size.toLocaleString() + " bytes)"), btn("Remove", () => { att.splice(i, 1); count(); }))));
     const all = bytes(whole()), me = S.me, over = all > 60000;
     // From this station's own radio. A repeater answers every piece; a station
     // in reach answers once for a run of about twelve seconds of them.
-    const nb = me.neighbors.find(x => x.call === to.value.trim().toUpperCase() && !x.down);
+    const many = callsOf().length, nb = many > 1 ? null : me.neighbors.find(x => x.call === callOf() && !x.down);
     // A station that reads squeezed mail gets English text in under half the bytes, and a file in three quarters.
-    const text = bytes(body.value), n = 130 + bytes(subj.value) + (nb && nb.squeeze && all > 60 ? .45 * text + .77 * (all - text) : all), one = n <= 205;
+    // By the second method text takes about a third, and what the station knows already is left out.
+    const text = bytes(body.value), n = nb && nb.mixed ? 75 + .36 * (text + bytes(subj.value)) + .77 * (all - text) : 130 + bytes(subj.value) + (nb && nb.squeeze && all > 60 ? .45 * text + .77 * (all - text) : all), one = n <= 205;
     const run = nb ? Math.ceil(n / nb.piece) * nb.secs : 0;
+    if (many > 10) { size.textContent = "A message can go to 10 stations at most. This is for " + many + "."; go.disabled = true; return; }
+    if (many > 1) { // the text squeezed, a signature for each, and then their answers one after another
+      const k = 100 + 75 * many + .36 * text + .77 * (all - text), secs = Math.ceil(k / me.piece) * me.pieceSecs + many * (me.ackSecs + 1);
+      size.textContent = over ? "Too long: 60,000 characters is the most, files included." : "One copy goes out for " + (many > 2 ? "all " + many : "both") + ", and each answers in turn. About " + (secs < 90 ? secs.toFixed(0) + " seconds" : (secs / 60).toFixed(1) + " minutes") + " at the sturdy speed, less on good links. A cloud passes it on to those out of your reach. Older versions get their own copy. Anyone listening can read this: messages are signed, not hidden.";
+      go.disabled = over || reading > 0;
+      return;
+    }
     const sec = one ? me.shortSecs + me.ackSecs : nb ? run + Math.ceil(run / 12) * me.ackSecs : Math.ceil(n / me.piece) * (me.pieceSecs + me.ackSecs);
     const time = sec < 90 ? sec.toFixed(0) + " seconds" : (sec / 60).toFixed(sec < 600 ? 1 : 0) + " minutes";
     const how = one ? " for each hop" : nb ? " straight to " + nb.call + " at the speed it takes now" + (nb.rate ? "" : " (the sturdy one)") : " for each hop at the sturdy speed, less on a good link";
     size.textContent = over ? (att.length ? "Too big: the message and its files can be 60,000 characters in all, which is about 44,000 bytes of file. This is " + all.toLocaleString() + "." : "Too long: 60,000 characters is the most.") : `About ${time} of airtime${how}.${sec > 120 ? " Others on the channel will mostly have to wait." : ""} Anyone listening can read this: messages are signed, not hidden.`;
     go.disabled = over || reading > 0;
   };
-  to.addEventListener("input", count); subj.addEventListener("input", count); body.addEventListener("input", count);
+  // What is in "To": callsigns, and names of saved groups, which stand for theirs.
+  const callsOf = () => {
+    const l = [...new Set(to.value.split(/[,;]/).flatMap(p => { const g = groups().find(g => same(g.name, p)); return g ? callsIn(g) : p.toUpperCase().split(/\s+/).filter(Boolean); }))];
+    return l.length > 1 ? l.filter(c => c !== S.settings.call) : l; // one's own is left out
+  };
+  const callOf = () => names(callsOf());
+  // Where all of them were last seen, or "" if that differs or is not known of one.
+  const guessAll = () => { const k = new Set(callsOf().map(c => c.length > 2 ? guessKind(c) : "")); return k.size === 1 ? [...k][0] : ""; };
+  // ---- saved groups ----
+  const sets = h("div", { class: "stack tight" });
+  let from = null, naming = null, sure = false; // the group picked last; the name being typed, for a new one or a new name; Remove pressed once
+  const saveGroup = async (was, name, calls) => {
+    err.hidden = true;
+    try { await call("/api/group", { was, name, calls }); } catch (x) { err.textContent = x.message; err.hidden = false; return; }
+    from = name; naming = null; sure = false;
+    await refresh(); turn();
+  };
+  const drawSets = () => {
+    const cs = callsOf(), G = groups(), is = G.find(g => sameCalls(callsIn(g), cs)), was = G.find(g => g.name === from && callsIn(g).some(c => cs.includes(c)));
+    if (is) from = is.name;
+    const key = JSON.stringify([G, is && is.name, from, cs.length > 1 && cs.length < 11, naming && naming.was, sure]);
+    if (sets.dataset.k === key) return; // so that what is being typed keeps its place
+    sets.dataset.k = key;
+    const name = naming && h("input", { value: naming.was, maxlength: 24, autocomplete: "off", placeholder: "Net", "aria-label": "Name of the group", onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); keep(); } } });
+    const keep = () => { if (name.value.trim()) saveGroup(naming.was, name.value.trim(), naming.was ? G.find(g => g.name === naming.was).calls : callsOf()); else name.focus(); };
+    const link = (t, f) => h("button", { type: "button", class: "link", onclick: f }, t);
+    sets.replaceChildren(...[
+      G.length ? h("div", { class: "row tight", role: "group", "aria-label": "Saved groups" }, h("span", { class: "note" }, "Your groups:"), G.map(g => btn(g.name + " (" + callsIn(g).length + ")", () => { to.value = callsIn(g).join(", "); from = g.name; naming = null; sure = false; retype(); }, { on: is === g }))) : null,
+      naming ? h("div", { class: "row tight" }, name, btn(naming.was ? "Rename" : "Save group", keep), link("Cancel", () => { naming = null; drawSets(); })) :
+      is ? h("div", { class: "row note" }, link("Rename " + is.name, () => { naming = { was: is.name }; drawSets(); }), link(sure ? "Press again to remove " + is.name : "Remove " + is.name, () => { if (sure) saveGroup(is.name, "", []); else { sure = true; drawSets(); } }), h("span", {}, "To change who is in it, change the callsigns above.")) :
+      cs.length > 1 && cs.length < 11 ? h("div", { class: "row note" }, was ? link("Save the change to " + was.name, () => saveGroup(was.name, was.name, callsOf())) : null, link(was ? "Save as a new group" : "Save these as a group", () => { naming = { was: "" }; drawSets(); })) : null].filter(Boolean));
+    if (name) name.focus();
+  };
+  const retype = () => { sure = false; if (!picked) kind.value = guessAll(); turn(); };
+  to.addEventListener("change", () => { const t = callsOf().join(", "); if (to.value.split(/[,;]/).some(p => groups().some(g => same(g.name, p)))) { from = (groups().find(g => to.value.split(/[,;]/).some(p => same(g.name, p))) || {}).name; to.value = t; retype(); } });
+  to.addEventListener("input", () => { sure = false; if (!picked) kind.value = guessAll(); turn(); }); subj.addEventListener("input", count); body.addEventListener("input", count);
   const list = h("datalist", { id: "calls" });
   const mesh = [h("label", { class: "f" }, "Subject", subj), h("label", { class: "f" }, "Attach small files (about 44,000 bytes in all)", pickFile), files];
   const aprs = [h("label", { class: "f" }, h("span", {}, "Through the iGate", h("span", { class: "more" }, "A SkyHop73 station with internet whose owner passes messages on. Yours is usually your home cloud.")), via)];
   const turn = () => {
-    const on = !!kind.value;
+    const on = kind.value === "aprs", seen = callsOf().map(c => ({ c, ...lastSeen(c) })), A = seen.filter(t => t.aprs > t.mesh).map(t => t.c), M = seen.filter(t => t.mesh > t.aprs).map(t => t.c);
+    const was = l => names(l) + (l.length > 1 ? " were" : " was") + " last ";
+    why.textContent = on && M.length ? was(M) + "heard as SkyHop73." : kind.value === "mesh" && A.length ? was(A) + "seen on APRS. Sent this way, it probably will not arrive." : on && A.length ? was(A) + "seen on APRS." : "";
+    why.className = kind.value === "mesh" && why.textContent ? "more err" : "more";
     for (const e of mesh) e.hidden = on;
     for (const e of aprs) e.hidden = !on;
     via.required = on;
-    list.replaceChildren(...(on ? [...new Set([...S.mail.inbox, ...S.mail.sent].filter(m => m.aprs).map(m => m.aprs.call))].sort() : known()).map(c => h("option", { value: c })));
-    count();
+    const before = (/^.*[,;\s]/.exec(to.value) || [""])[0]; // a browser only offers what begins with all that is typed
+    list.replaceChildren(...[...new Set([...(picked && !on ? [] : [...S.mail.inbox, ...S.mail.sent].filter(m => m.aprs).map(m => m.aprs.call)), ...(picked && on ? [] : known())])].sort().filter(c => !before || !callsOf().includes(c)).map(c => h("option", { value: before + c })), ...groups().map(g => h("option", { value: before + g.name }, callsIn(g).join(", "))));
+    drawSets(); count();
   };
-  f.append(h("label", { class: "f" }, "To", kind), h("label", { class: "f" }, "Callsign", to), list, mesh[0], h("label", { class: "f" }, "Message", body), mesh[1], files, aprs[0], size, err,
+  f.append(h("label", { class: "f" }, h("span", {}, "To (callsign)", h("span", { class: "more" }, "For several, put commas between them, up to 10.")), to), list, sets, h("label", { class: "f" }, h("span", {}, "Send it by", why), kind), mesh[0], h("label", { class: "f" }, "Message", body), mesh[1], files, aprs[0], size, err,
     h("div", { class: "row" }, go, btn("Cancel", () => { draft = null; f.remove(); draw(true); })));
   turn();
   return f;

@@ -22,6 +22,36 @@ type Party struct {
 	stop  chan struct{}
 	runs  []Run
 	quiet []int // for how many steps each station has sent no sound
+	deaf  map[[2]int]bool
+	worse map[int]float64
+}
+
+// Hide makes two stations, by the order they connected, out of each other's
+// reach. Both still spoil what a third hears if they transmit at once.
+func (w *Party) Hide(a, b int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.deaf == nil {
+		w.deaf = map[[2]int]bool{}
+	}
+	w.deaf[[2]int{a, b}], w.deaf[[2]int{b, a}] = true, true
+}
+
+// SetNoiseAt gives one station a noise of its own.
+func (w *Party) SetNoiseAt(s int, noise float64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.worse == nil {
+		w.worse = map[int]float64{}
+	}
+	w.worse[s] = noise
+}
+
+// Here says how many stations have connected.
+func (w *Party) Here() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.conn)
 }
 
 // Run is one stretch of sound from one station, in the order they connected.
@@ -144,15 +174,18 @@ func NewParty(t testing.TB, noise float64) *Party {
 					if w.hiss > 0 {
 						noise = w.hiss
 						for s := range w.keyed {
-							if s != i && w.keyed[s] > 0 {
+							if s != i && w.keyed[s] > 0 && !w.deaf[[2]int{s, i}] {
 								noise = w.noise
 							}
 						}
 					}
+					if v, ok := w.worse[i]; ok {
+						noise = v
+					}
 					for j := 0; j < 480; j++ {
 						v := int(rng.NormFloat64() * noise)
 						for s := range chunk {
-							if s != i {
+							if s != i && !w.deaf[[2]int{s, i}] {
 								v += chunk[s][j]
 							}
 						}

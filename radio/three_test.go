@@ -146,19 +146,7 @@ func newTrio(t *testing.T, seed int64, blind time.Duration, calls ...string) *tr
 }
 
 func newParty(t *testing.T, seed int64, blind time.Duration, deaf map[[2]int]bool, calls ...string) *trio {
-	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
-	a := &trio{l: core.NewLoop(start), rng: rand.New(rand.NewSource(seed)), start: start, blind: blind, deaf: deaf, snr: 27.5}
-	for i, c := range calls {
-		st, _ := core.OpenStore(t.TempDir())
-		rc := Config{Call: c, TxDelay: 100, FastAt: 15}
-		cc := core.Config{Call: core.MustAddr(c), Role: core.Client, Wide: true, HopLimit: 8, Plain: true} // what it sends must be as long as it looks
-		if strings.Contains(c, "-") {
-			rc.PTT, rc.VoxLead, rc.VoxTail = "vox", 250, 150
-			cc.Role, cc.Mailbox = core.Area, true
-		}
-		a.ends = append(a.ends, &trioLink{Link: New(a.l, rc, ""), air: a, i: i})
-		a.node = append(a.node, core.NewNode(a.l, cc, st, []core.Port{{Name: "radio", Modem: a.ends[i]}}, seed*31+int64(i)))
-	}
+	a := newPartyOff(t, seed, blind, deaf, calls...)
 	for _, n := range a.node {
 		n.Start()
 	}
@@ -172,6 +160,24 @@ func newParty(t *testing.T, seed int64, blind time.Duration, deaf map[[2]int]boo
 		}
 	}
 	a.run(time.Duration(a.rng.Intn(60)) * time.Second)
+	return a
+}
+
+// newPartyOff makes the stations and leaves them off.
+func newPartyOff(t *testing.T, seed int64, blind time.Duration, deaf map[[2]int]bool, calls ...string) *trio {
+	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	a := &trio{l: core.NewLoop(start), rng: rand.New(rand.NewSource(seed)), start: start, blind: blind, deaf: deaf, snr: 27.5}
+	for i, c := range calls {
+		st, _ := core.OpenStore(t.TempDir())
+		rc := Config{Call: c, TxDelay: 100, FastAt: 15}
+		cc := core.Config{Call: core.MustAddr(c), Role: core.Client, Wide: true, HopLimit: 8, Plain: true} // what it sends must be as long as it looks
+		if strings.Contains(c, "-") {
+			rc.PTT, rc.VoxLead, rc.VoxTail = "vox", 250, 150
+			cc.Role, cc.Mailbox = core.Area, true
+		}
+		a.ends = append(a.ends, &trioLink{Link: New(a.l, rc, ""), air: a, i: i})
+		a.node = append(a.node, core.NewNode(a.l, cc, st, []core.Port{{Name: "radio", Modem: a.ends[i]}}, seed*31+int64(i)))
+	}
 	return a
 }
 

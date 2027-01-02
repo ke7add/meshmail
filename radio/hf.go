@@ -19,10 +19,15 @@ var (
 	hfFast  = mode{"RDM-1200", 0, 510, 0, 3650 * time.Millisecond}
 )
 
-// hfNeed is the report from the far station that RDM-1200 waits for. It takes
-// 3 dB more than RDM-600 on a steady path. On a fading one the reading is an
-// average over dips far below it.
-const hfNeed = 12
+// hfNeed is the report from the far station that RDM-1200 waits for. It was 12
+// until 0.3.29, a guess. In a simulation of five HF paths with the real modem
+// (Jan 2027) 5 made a long message 30 to 40 % quicker wherever the signal had
+// a few dB to spare, and slower nowhere. The modem's own reading takes care of
+// the paths that RDM-1200 does not stand: the more the signal fades and the
+// further apart its paths arrive, the further the reading falls below the
+// true average. At a true 12 dB it says 12 on a steady path, 9 on a fading
+// one and 4 where the paths are 7 ms apart.
+var hfNeed = 5.0 // a variable for the tests
 
 func (c *Config) hf() bool { return c.Band == "hf" && c.Kind == "builtin" }
 

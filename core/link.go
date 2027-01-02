@@ -40,8 +40,15 @@ type txItem struct {
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
 	duo       bool // chat between just two, which take turns
+	turn      bool // chat in its station's turn after a message for several
+	sturdy    bool // no quick mode for it: one was not heard
+	answer    bool // it goes in place of an acknowledgement, and whoever asked keeps quiet for it
+	came      bool // something came after this question, so its answer was most likely sent and not heard
+	gave      bool // and that has been waited for
+	first     bool // the first round of a station that begins to lead the chat
 	timed     bool // it starts at a time that was picked to follow the others
 	tries     int
+	putOff    int  // times this call has been put off
 	probe     bool // a link test: sent once, and no blame if it is not answered
 	trial     bool // a link test whose reading is not how the link is
 	big       bool // a full-size piece on a modem with speed steps
@@ -54,6 +61,7 @@ type txItem struct {
 	hold      func() bool   // for a board frame, says whether it must wait
 	rodes     int           // chat frames sent ahead of it
 	rode      bool          // chat has just gone ahead of it in the same transmission
+	groupStep int           // the speed step of a copy for several stations
 	make      func() *Frame // settles what goes only as it leaves, or nil for nothing after all
 }
 
@@ -64,20 +72,31 @@ type airUse struct {
 
 // port is one radio: it takes turns on the channel, repeats and acknowledges.
 type port struct {
-	n        *Node
-	i        int
-	name     string
-	m        Modem
-	q        []*txItem
-	rides    []*txItem // chat waiting to go along with mail: see ride.go
-	sending  bool
-	waiting  *txItem
-	waitTm   *Timer
-	tryTm    *Timer
+	n         *Node
+	i         int
+	name      string
+	m         Modem
+	q         []*txItem
+	rides     []*txItem // chat waiting to go along with mail: see ride.go
+	sending   bool
+	waiting   *txItem
+	calls     map[Addr]*txItem // calls to one station that wait outside the queue: see calls.go
+	waitTm    *Timer
+	tryTm     *Timer
+	spread    bool      // and that is a call's wide turn among many
+	lastGroup time.Time // when a frame of a message for several was last heard or sent
+	pause     *Timer    // until a message for several stations leaves others a moment: see groupPause
+	talkAt    time.Time // when the answers to it are over, and the lines of those who said that they have one
+	talkRoom  bool      // and whether others get a moment then
+
+	groupTill time.Time // until then this station may still be asked for an answer to one
+	groupNot  MailID    // the one that it has no more part in
+
 	hold     time.Time // no long frames before this
 	use      []airUse
 	mailEnd  time.Time // the same, if that answer ended a message
 	lastMail time.Time // mail or an answer to it was last on this channel
+	lastChat time.Time
 	rxSNR    float64   // signal of the frame now being handled
 	rxSix    bool      // and whether it came in the wide layout
 	quiet    time.Time // the station just heard is still letting go of its transmitter until then
@@ -85,6 +104,8 @@ type port struct {
 	otherAt  time.Time // when two other stations were last heard exchanging frames
 	pairAt   time.Time // when two others were last heard exchanging mail
 	gap      time.Time // two others who exchange mail leave room for a third to start until then
+	freeAt   time.Time // when the channel was last known to be taken
+	refID    uint32    // the last frame heard whole: it says whose turn is first
 	navFrom  Addr      // the station whose pieces were last overheard, and the one they were for
 	navTo    Addr
 	lost     int // frames in a row that went unanswered
@@ -398,10 +419,16 @@ func (p *port) enqueue(t *txItem) {
 		// that was waiting for the channel once kept it back for seconds.
 		i--
 	}
+	if own := func(t *txItem) bool { return t.f.Src == p.n.Cfg.Call }; t.f.Type == TChat && t.make == nil && own(t) {
+		for i > 0 && p.q[i-1].prio == t.prio && p.q[i-1].f.Type == TChat && p.q[i-1].make == nil && !own(p.q[i-1]) {
+			i-- // a line of our own goes ahead of those we pass on
+		}
+	}
 	p.q = append(p.q, nil)
 	copy(p.q[i+1:], p.q[i:])
 	p.q[i] = t
-	if i == 0 {
+	if i == 0 || p.spread && t.f.Type != THello {
+		// Nothing else waits for the wide turn that a call takes: see crowd.
 		p.tryTm.Stop()
 		p.tryTm = nil
 	}
@@ -437,6 +464,10 @@ func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
 	b = append(b, p.heardAs(f.Prev)...)
 	b = p.n.ackGot(append(b, p.n.ackFlags()))
+	if !p.n.Cfg.Plain {
+		b[6] |= ackMore
+		b = append(b, ackGroups)
+	}
 	b = p.ackTurn(f, b)
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
@@ -460,10 +491,22 @@ func (p *port) kick() {
 		return
 	}
 	var gap time.Duration
+	again := false // a call that went unanswered
 	switch {
 	case t.prio == prioAck || t.rode:
 		gap = 50 * time.Millisecond
-	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next):
+	case t.f.Type == THello && t.tries > 0 && p.onlyCalls() && !p.n.trafficLately() && !p.n.Sending():
+		// A call can wait. Stations that hear a cloud and not each other each
+		// think that only two are about, and would go again almost at once:
+		// three of them met each other so for minutes. With mail to send it
+		// may be the test of a link that the mail waits for, and during mail
+		// or chat it must not hang about.
+		gap = p.n.jitter(50, 4000<<min(t.tries, 3))
+		again = true
+	case t.answer && p.lost > 0 && p.lost <= 2 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second:
+		gap = p.n.jitter(50, 300)
+	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next) && !(t.f.Type == THello && t.f.Next == p.n.home):
+		// (Not so for a call to our cloud: others may hear it and not us.)
 		// Only the two of us are about, so an unanswered frame met either
 		// noise or a frame that the other station sent at the same moment.
 		// Then its frame went unanswered too, at about the same time as
@@ -517,6 +560,10 @@ func (p *port) kick() {
 	if t.prio == prioBulk && !t.quick {
 		gap += max(0, p.hold.Sub(p.n.L.Now()))
 	}
+	c := p.crowd(t)
+	if p.spread = c > 0 || again; c > 0 {
+		gap += p.n.jitter(0, crowdGap*c)
+	}
 	p.tryTm = p.n.after(gap, p.attempt)
 }
 
@@ -530,6 +577,33 @@ func (p *port) turn() int {
 		}
 	}
 	return min(k, 3)
+}
+
+// crowdGap is how far, in ms, a call's turn is spread for each station that may
+// want to call at the same moment.
+const crowdGap = 4000
+
+// crowd is how many others than the one it is for may want to call at the
+// moment this call goes. One greeting is answered by everyone who heard it, and
+// for about a second a station cannot tell that another has started: with six
+// about, more than half of all calls met another. Nothing is slower for two,
+// nor for mail that waits behind a call.
+func (p *port) crowd(t *txItem) int {
+	if t.f.Type != THello || !p.onlyCalls() {
+		return 0
+	}
+	k, now := 0, p.n.L.Now()
+	for _, nb := range p.n.nb {
+		if lk := nb.Links[p.i]; lk != nil && now.Sub(lk.Heard) < 15*time.Minute {
+			k++
+		}
+	}
+	return min(max(k-1, 0), 6)
+}
+
+// onlyCalls says whether nothing but calls waits to go.
+func (p *port) onlyCalls() bool {
+	return !slices.ContainsFunc(p.q, func(o *txItem) bool { return o.f.Type != THello })
 }
 
 func (p *port) attempt() {
@@ -556,17 +630,12 @@ func (p *port) attempt() {
 			return
 		}
 	}
-	if t.f.Type == THello && t.f.Next != Everyone && p.n.mailMoving(p) {
-		// The same for a call to one station (a signed introduction, an
-		// answer to a call): on the air, 31 Dec 2026, three of them went out
-		// in the middle of a message and cost it 20 seconds. It goes when
-		// the mail has stopped.
-		p.q = p.q[1:]
-		p.n.after(p.n.jitter(6000, 10000), func() { p.enqueue(t) })
+	if p.callWaits(t) {
+		p.putOffCalls()
 		p.kick()
 		return
 	}
-	if t.f.Type == THello && t.f.Next == Everyone && p.n.mailMoving(p) {
+	if t.f.Type == THello && t.f.Next == Everyone && (p.n.mailMoving(p) || p.linesFirst()) {
 		// A call that has waited in the queue must not go out into the middle
 		// of an exchange of mail: the other station's next frame is about to
 		// start, and neither can hear the other in its first second. Put it off.
@@ -585,7 +654,7 @@ func (p *port) attempt() {
 		p.kick()
 		return
 	}
-	if d := p.n.roomTill.Sub(p.n.L.Now()); d > 0 && t.f.Type == TData && t.f.Src == p.n.Cfg.Call && !t.quick && p.n.burstTo(t.f.Next) {
+	if d := p.n.roomTill.Sub(p.n.L.Now()); d > 0 && t.f.Src == p.n.Cfg.Call && !t.quick && (t.f.Type == TData && p.n.burstTo(t.f.Next) || t.f.Type == TGroup && t.f.Next == Everyone) {
 		p.tryTm = p.n.after(d+p.n.jitter(10, 100), p.attempt)
 		return
 	}
@@ -609,7 +678,11 @@ func (p *port) attempt() {
 		return
 	}
 	if now := p.n.L.Now(); now.Before(p.quiet) {
-		p.tryTm = p.n.after(p.quiet.Sub(now)+p.n.jitter(10, 40), p.attempt)
+		most := 40
+		if t.f.Type == TChat && t.prio != prioAck && p.between() && !p.n.chatRushed() {
+			most = max(most, p.n.chatSpread()) // others wait for the same moment
+		}
+		p.tryTm = p.n.after(p.quiet.Sub(now)+p.n.jitter(10, most), p.attempt)
 		return
 	}
 	if now := p.n.L.Now(); now.Before(p.nav) && t.prio != prioAck {
@@ -619,11 +692,18 @@ func (p *port) attempt() {
 		p.tryTm = p.n.after(p.nav.Sub(now)+p.n.jitter(100, 1500), p.attempt)
 		return
 	}
+	if p.m.Busy() && p.ownMoment(t) {
+		p.freeAt = p.n.L.Now()
+		p.tryTm = p.n.after(p.n.jitter(80, 160), p.attempt)
+		return
+	}
 	if p.m.Busy() {
 		// Everyone waiting for the channel sees it come free at the same
 		// moment. Looking again at well-spread times keeps them from all
 		// starting together.
-		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
+		c := p.crowd(t)
+		p.spread = c > 0
+		gap := p.n.jitter(400, 4000<<min(t.tries, 2)+crowdGap*c)
 		if t.prio == prioAck || t.duo || p.floorOurs(t) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
 			gap = p.n.jitter(60, 200)
 		} else if t.quick && t.tries == 0 && t.looks < 8 {
@@ -635,6 +715,13 @@ func (p *port) attempt() {
 		}
 		p.tryTm = p.n.after(gap, p.attempt)
 		return
+	}
+	if p.ownMoment(t) {
+		if d := p.chatTurn(t); d > 0 {
+			p.tryTm = p.n.after(min(d, 200*time.Millisecond), p.attempt)
+			return
+		}
+		p.bundle(t)
 	}
 	if t.turnAt.IsZero() {
 		t.turnAt = p.n.L.Now()
@@ -703,6 +790,9 @@ func (p *port) resendTime() time.Duration {
 // when its piece comes again: the sender has not heard it. A plain
 // acknowledgement would leave the sender waiting for the answer.
 func (p *port) sayAgain(f *Frame) bool {
+	if p.askedAgain(f) {
+		return true
+	}
 	t := p.waiting
 	if t == nil || t.f.Type != TStatus || t.f.ID != f.ID || t.f.Next != f.Prev {
 		return false
@@ -716,7 +806,7 @@ func (p *port) sayAgain(f *Frame) bool {
 func (p *port) transmit(t *txItem) {
 	n := p.n
 	t.f.Prev = n.Cfg.Call
-	data := t.f.Encode()
+	data := p.encode(t.f)
 	unicast := t.f.Next != Everyone && t.f.Type != TAck
 	t.wide = false
 	if _, rated := p.m.(Rated); rated {
@@ -759,7 +849,7 @@ func (p *port) transmit(t *txItem) {
 		// a short message and its receipt then take half the time on the
 		// air. First try only; a repeat goes the sturdy way.
 		t.fastSmall = false
-		if lk := n.link(p, t.f.Next); unicast && !t.big && !t.probe && t.tries == 0 && t.f.Type != THello && t.f.Type != TAck && lk != nil && n.L.Now().After(lk.NoQuick) {
+		if lk := n.link(p, t.f.Next); unicast && !t.big && !t.probe && !t.sturdy && t.tries == 0 && t.f.Type != THello && t.f.Type != TAck && lk != nil && n.L.Now().After(lk.NoQuick) {
 			if step := n.rung(p, t.f.Next); step >= r.FastStep() || step >= 1 && len(data) <= r.Quick() {
 				t.wide, t.fastSmall = true, true
 			}
@@ -802,6 +892,9 @@ func (p *port) transmit(t *txItem) {
 			send = func(done func()) { r.SendStep(data, step, false, done) }
 		}
 	}
+	if r, ok := p.m.(Rated); ok && t.f.Type == TGroup && t.f.Next == Everyone {
+		send = func(done func()) { r.SendStep(data, t.groupStep, t.f.NoAck, done) }
+	}
 	if t.wide6 {
 		send = func(done func()) { p.m.(Wide6er).Send6(data, t.six, done) }
 	}
@@ -811,7 +904,10 @@ func (p *port) transmit(t *txItem) {
 		}
 		p.trace("sent", t.f, len(data))
 		p.sending = false
-		p.lastAir = n.L.Now()
+		p.lastAir, p.refID = n.L.Now(), t.f.ID
+		if t.f.Type == TGroup {
+			p.lastGroup = p.lastAir // the others count from its end
+		}
 		p.runTill = time.Time{}
 		if p.lastAir.Before(n.roomTill) && t.f.Type == TAck {
 			// Others start after this one.
@@ -832,6 +928,9 @@ func (p *port) transmit(t *txItem) {
 			}
 			if nb := n.nb[t.f.Next]; isList(t.f) && t.f.Next == t.f.Dst && nb != nil && nb.Caps&capResend != 0 {
 				d += p.resendTime()
+			}
+			if t.came, t.gave = false, false; t.f.Type == TBoard {
+				p.watchFor(t)
 			}
 			p.waitTm = n.after(d, func() { p.noAnswer(t, 0) })
 		} else if t.done != nil {
@@ -856,10 +955,16 @@ func (p *port) overheard(f *Frame) {
 		p.kick()
 		return
 	}
-	if t == nil || f.Prev != t.f.Next || f.ID != t.f.ID {
+	if t != nil && p.otherAnswer(t, f) {
 		return
 	}
-	if f.Type == TAck {
+	if t == nil || f.Prev != t.f.Next || f.ID != t.f.ID && !answers(f, t.f) {
+		p.answeredLate(f)
+		return
+	}
+	if answers(f, t.f) {
+		// The list or the bulletin that it asked for.
+	} else if f.Type == TAck {
 		if f.Next != p.n.Cfg.Call || f.Dst != t.f.Src {
 			return
 		}
@@ -886,18 +991,7 @@ func (p *port) overheard(f *Frame) {
 		lk.Their6, lk.Their6At = byteSNR(report6), p.n.L.Now()
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && report != 0 {
-		now := p.n.L.Now()
-		said := byteSNR(report)
-		lk.Their, lk.said = said, now
-		p.takeWord(t.f.Next, said)
-		if !t.trial {
-			if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
-				lk.theirAvg = said
-			} else {
-				lk.theirAvg += (said - lk.theirAvg) * 0.5
-			}
-			lk.TheirAt = now
-		}
+		p.hearsSo(t.f.Next, byteSNR(report), !t.trial)
 	}
 	if lk := p.n.link(p, t.f.Next); lk != nil && t.big {
 		lk.fastFails = 0
@@ -919,12 +1013,43 @@ func (p *port) overheard(f *Frame) {
 	p.kick()
 }
 
+// hearsSo takes a station's word on how well it hears us. counts is false for
+// a test whose reading is not how the link is.
+func (p *port) hearsSo(a Addr, said float64, counts bool) {
+	lk, now := p.n.link(p, a), p.n.L.Now()
+	if lk == nil {
+		return
+	}
+	lk.Their, lk.said = said, now
+	p.takeWord(a, said)
+	if !counts {
+		return
+	}
+	if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
+		lk.theirAvg = said
+	} else {
+		lk.theirAvg += (said - lk.theirAvg) * 0.5
+	}
+	lk.TheirAt = now
+}
+
 func (p *port) noAnswer(t *txItem, checks int) {
 	if p.waiting != t {
 		return
 	}
-	if p.m.Busy() && checks < 20 || p.sending {
+	most := 20
+	if t.f.Type == TBoard {
+		most = 45 // its answer may be a long frame
+	}
+	if p.m.Busy() && checks < most || p.sending {
 		p.waitTm = p.n.after(300*time.Millisecond, func() { p.noAnswer(t, checks+1) })
+		return
+	}
+	if t.came && !t.gave {
+		// The answer was spoilt on the way. The cloud sends it again when it
+		// has waited in vain for our receipt, and a question now would meet it.
+		t.gave = true
+		p.waitTm = p.n.after(p.answerAgain(), func() { p.noAnswer(t, 0) })
 		return
 	}
 	p.trace("unanswered", t.f, t.tries)
@@ -979,7 +1104,9 @@ func (p *port) noAnswer(t *txItem, checks int) {
 				down = true
 			}
 		}
-		if down && p.n.rung(p, t.f.Next) == 0 {
+		if down && p.n.rung(p, t.f.Next) == 0 && !p.longRange() {
+			// On HF a piece of either speed is of one size, so there it goes
+			// again as it is. Given up here, the whole message began anew.
 			if t.done != nil {
 				t.done(false)
 			}
@@ -1095,8 +1222,14 @@ func (p *port) used(d time.Duration) {
 }
 
 func (p *port) sawMail(f *Frame) {
-	if f.Type == TData || f.Type == TStatus || f.Type == TProbe {
+	if f.Type == TChat {
+		p.lastChat = p.n.L.Now()
+	}
+	if f.Type == TData || f.Type == TStatus || f.Type == TProbe || f.Type == TGroup {
 		p.lastMail = p.n.L.Now()
+		if f.Type == TGroup {
+			p.lastGroup = p.lastMail
+		}
 		if p.mailEnd = (time.Time{}); f.Type == TStatus && len(f.Payload) > 8 && f.Payload[8] != stPartial {
 			p.mailEnd = p.lastMail
 		}
@@ -1183,6 +1316,7 @@ func (n *Node) LevelChangedOn(radio int) {
 		for i, lk := range nb.Links {
 			if lk != nil && (radio < 0 || radio == i) {
 				lk.TheirAt, lk.wordAt, lk.gotQuick = time.Time{}, time.Time{}, time.Time{}
+				lk.level = n.L.Now()
 				// A step that failed at the old level may do at the new one.
 				lk.bans, lk.holds, lk.loss = nil, nil, nil
 			}
@@ -1249,7 +1383,9 @@ func (n *Node) stepDown(p *port, lk *Link, to Addr, step int) int {
 		return n.rung(p, to) // already left alone
 	}
 	first, most := 20*time.Second, 5*time.Minute
-	if r, ok := p.m.(Rated); ok && step == r.Steps() {
+	if p.longRange() {
+		first, most = hfHold, 16*hfHold
+	} else if r, ok := p.m.(Rated); ok && step == r.Steps() {
 		first, most = topHold, 24*time.Hour
 	}
 	hold := first
@@ -1350,6 +1486,11 @@ func (n *Node) metTheirs(p *port, a Addr) {
 // few minutes cost more than it can ever give.
 const topHold = time.Hour
 
+// hfHold is the same on HF, which has one fast step. It halves the time a
+// piece takes, and the signal changes within minutes, so there it is worth
+// another try far sooner.
+const hfHold = 2 * time.Minute
+
 // climbSlack is how far below the table's figure for a step, in dB, the far
 // station's report may be for that step still to be tried.
 const climbSlack = 6
@@ -1412,6 +1553,11 @@ func (n *Node) mailMoving(p *port) bool {
 // its last one has just ended, nothing of it will follow.
 func (n *Node) mailOpen() bool {
 	now := n.L.Now()
+	for _, pl := range n.gr.plans {
+		if now.Sub(pl.moved) < 3*time.Minute {
+			return true
+		}
+	}
 	for _, x := range n.xfers {
 		if !x.over && !x.began.IsZero() && now.Sub(x.began) < 3*time.Minute {
 			return true

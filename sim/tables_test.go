@@ -131,7 +131,9 @@ func TestRoutesKept(t *testing.T) {
 			t.Errorf("seed %d: after a restart the route is by %q", seed, via)
 		}
 		it := b.send("QK1AAA", "QK4DDD", "after the restart")
-		if d, ok := b.until(5*time.Minute, func() bool { return it.Status == core.Delivered }); !ok {
+		// The mail gets there at once. The receipt may have to wait for the next
+		// table over HF, three minutes after the last.
+		if d, ok := b.until(8*time.Minute, func() bool { return it.Status == core.Delivered }); !ok {
 			t.Errorf("seed %d: not delivered after %v: %s", seed, d, steps(it))
 		}
 		// After a day it must learn them afresh.

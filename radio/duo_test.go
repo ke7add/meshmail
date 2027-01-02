@@ -117,3 +117,47 @@ func TestTwoQuick(t *testing.T) {
 		}
 	}
 }
+
+// A station's call to everyone does not run into the answer to its line. On
+// the air, 1 Jan 2027, one did, and the chat went the slow way for ten minutes.
+func TestCallWaitsForAnswer(t *testing.T) {
+	met, calls, lines, slow := 0, 0, 0, 0
+	for seed := int64(1); seed <= 20; seed++ {
+		a := newTrio(t, seed, 500*time.Millisecond, "QR1AAA-1", "QK1BBB")
+		for _, n := range a.node {
+			n.OnChat = func(core.Addr, string) {}
+			n.ChatJoin(false)
+			a.run(5 * time.Second)
+		}
+		a.run(4 * time.Minute)
+		first := len(a.log)
+		for i := 0; i < 200; i++ {
+			if a.node[i%2].ChatSend(fmt.Sprintf("line %d of ordinary length, nothing more", i)) == nil {
+				lines++
+			}
+			a.run(time.Duration(4000+a.rng.Intn(6000)) * time.Millisecond)
+		}
+		for i, x := range a.log[first:] {
+			if x.f == nil {
+				continue
+			}
+			if x.f.Type == core.TChat && x.until-x.at > 2*time.Second {
+				slow++
+			}
+			if x.f.Type != core.THello {
+				continue
+			}
+			calls++
+			// Two may still start by chance at the same moment after a silence.
+			// This is about a call just after a line, when the answer is due.
+			if w := a.log[first+i-1]; i > 0 && w.f != nil && w.f.Type == core.TChat && w.f.Payload[0] != 2 && x.at > w.until && x.at-w.until < 1500*time.Millisecond {
+				met++
+			}
+		}
+	}
+	t.Logf("%d lines: %d of %d calls came when an answer was due, %d frames went the slow way", lines, met, calls, slow)
+	// How many go the slow way is mostly chance: 11 to 273 in batches of this size.
+	if met > 0 || calls == 0 {
+		t.Error("calls get in the way of chat")
+	}
+}
