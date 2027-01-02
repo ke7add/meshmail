@@ -1003,9 +1003,11 @@ func (n *Node) receive(p *port, rx Rx) {
 		}
 		n.stranger(p, f.Prev)
 	}
+	p.freeAt, p.refID = now, f.ID
 	word, said := p.readTurn(f)
 	p.noteRides(f)
 	n.readGot(f)
+	defer n.unsaid(f) // once the gap that it begins is known
 	p.overheard(f)
 	p.floorStir(f, true)
 	p.notePair(f)
@@ -1032,20 +1034,22 @@ func (n *Node) receive(p *port, rx Rx) {
 			// turn. Whoever is waiting takes a turn now, at a well-spread
 			// time; the station that had the channel leaves room for that
 			// (see maxRun).
-			p.gap = now.Add(gapOpen)
+			p.openGap()
 			if t := p.next(); t != nil && p.tryTm != nil && t.prio != prioAck && p.waiting == nil {
 				p.tryTm.Stop()
 				most := 1500
 				if t.f.Type == TChat {
-					most = 100 + n.chatSpread()
 					p.nav = now // that was for the answer just heard
+					if most = 100 + n.chatSpread(); n.chatRushed() {
+						most = 110 // each has its own moment
+					}
 				}
 				p.tryTm = n.after(n.jitter(100, most), p.attempt)
 			}
 		case f.Prev == p.navFrom && f.Next == p.navTo:
 			// The sender has acknowledged a list of missing pieces instead of
 			// following it with one: it too leaves a moment now.
-			p.gap = now.Add(gapOpen)
+			p.openGap()
 		}
 	}
 	if said {

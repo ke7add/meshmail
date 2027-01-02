@@ -85,6 +85,8 @@ type port struct {
 	otherAt  time.Time // when two other stations were last heard exchanging frames
 	pairAt   time.Time // when two others were last heard exchanging mail
 	gap      time.Time // two others who exchange mail leave room for a third to start until then
+	freeAt   time.Time // when the channel was last known to be taken
+	refID    uint32    // the last frame heard whole: it says whose turn is first
 	navFrom  Addr      // the station whose pieces were last overheard, and the one they were for
 	navTo    Addr
 	lost     int // frames in a row that went unanswered
@@ -609,7 +611,11 @@ func (p *port) attempt() {
 		return
 	}
 	if now := p.n.L.Now(); now.Before(p.quiet) {
-		p.tryTm = p.n.after(p.quiet.Sub(now)+p.n.jitter(10, 40), p.attempt)
+		most := 40
+		if t.f.Type == TChat && t.prio != prioAck && p.between() && !p.n.chatRushed() {
+			most = max(most, p.n.chatSpread()) // others wait for the same moment
+		}
+		p.tryTm = p.n.after(p.quiet.Sub(now)+p.n.jitter(10, most), p.attempt)
 		return
 	}
 	if now := p.n.L.Now(); now.Before(p.nav) && t.prio != prioAck {
@@ -617,6 +623,11 @@ func (p *port) attempt() {
 		// coming. Everyone who is waiting sees the end of that at the same
 		// moment, so each takes a turn at a well-spread time after it.
 		p.tryTm = p.n.after(p.nav.Sub(now)+p.n.jitter(100, 1500), p.attempt)
+		return
+	}
+	if p.m.Busy() && p.ownMoment(t) {
+		p.freeAt = p.n.L.Now()
+		p.tryTm = p.n.after(p.n.jitter(80, 160), p.attempt)
 		return
 	}
 	if p.m.Busy() {
@@ -635,6 +646,13 @@ func (p *port) attempt() {
 		}
 		p.tryTm = p.n.after(gap, p.attempt)
 		return
+	}
+	if p.ownMoment(t) {
+		if d := p.chatTurn(t); d > 0 {
+			p.tryTm = p.n.after(min(d, 200*time.Millisecond), p.attempt)
+			return
+		}
+		p.bundle(t)
 	}
 	if t.turnAt.IsZero() {
 		t.turnAt = p.n.L.Now()
@@ -811,7 +829,7 @@ func (p *port) transmit(t *txItem) {
 		}
 		p.trace("sent", t.f, len(data))
 		p.sending = false
-		p.lastAir = n.L.Now()
+		p.lastAir, p.refID = n.L.Now(), t.f.ID
 		p.runTill = time.Time{}
 		if p.lastAir.Before(n.roomTill) && t.f.Type == TAck {
 			// Others start after this one.

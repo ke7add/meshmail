@@ -44,6 +44,7 @@ const (
 	netFirst = 6 * time.Second         // what the leader is given to answer a line before receipts of the old kind
 	netAsk   = 12 * time.Second        // and for this long, for the leader to ask for them where not all hear each other
 	netSure  = netIdle + 4*time.Second // by now one of the others has said that the leader's own line came
+	netLost  = 20 * time.Second        // and by now somebody has, or it goes again beside mail
 	netMany  = 5                       // with more others than this nobody gives receipts in a pause
 	netTell  = 2100 * time.Millisecond // and they come this far apart
 	netEased = 3 * time.Minute         // one who led within this long still does
@@ -170,7 +171,9 @@ func (n *Node) netPort() *port {
 
 // netMail says whether mail is moving, here or between two others: then there
 // are no turns, and chat goes along with it or in the gaps it leaves.
-func (n *Node) netMail(p *port) bool { return n.mailMoving(p) || p.rideSoon() || p.between() }
+func (n *Node) netMail(p *port) bool {
+	return n.mailMoving(p) || p.rideSoon() && !(n.chatRushed() && n.L.Now().Sub(p.lastMail) > 12*time.Second) || p.between()
+}
 
 // netAble says whether everyone in the chat reads packs.
 func (n *Node) netAble() bool {
@@ -452,6 +455,9 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 			c.hereAt = now
 			if leading {
 				l.net = netTaken
+				if l.tries == 1 {
+					n.after(netLost, func() { n.netOwnLost(l) })
+				}
 			} else {
 				k.out = append(k.out, r)
 			}
@@ -930,6 +936,22 @@ func (n *Node) netSureOf(num byte, sent time.Time, looks int) {
 	r.brief = false
 	k.pend = append(k.pend, r)
 	n.netStepIn(0)
+}
+
+// netOwnLost looks after a line of the leader's own when mail has begun
+// meanwhile: then there are no more turns in which someone would say what is
+// missing, and it goes again as any other line does beside mail.
+func (n *Node) netOwnLost(l *ChatLine) {
+	p := n.netPort()
+	if p == nil || l.net != netTaken || len(l.Heard) > 0 || l.Passed != None || n.L.Now().Sub(l.wrote) > chatStale {
+		return
+	}
+	if n.ct.net.leading || !n.netMail(p) {
+		n.after(netLost/2, func() { n.netOwnLost(l) })
+		return
+	}
+	l.net = 0
+	n.chatTransmit(l, true)
 }
 
 // netCalm says whether people speak one at a time, as in most chats. Turns

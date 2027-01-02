@@ -97,6 +97,9 @@ type ChatLine struct {
 	net    int       // where it stands in a net, see net.go
 	packs  []byte    // the leader's packs it was in
 	id     uint32    // of the frame it last went in
+	went   time.Time // when it last went out beside mail
+	due    bool      // it is waiting to go again
+	rode   bool      // it last went along with mail, where it can meet nothing
 }
 
 type chatRef struct {
@@ -340,7 +343,9 @@ func (n *Node) chatOwing(most int) (b []byte, hops int, refs []chatRef) {
 
 func (n *Node) chatTransmit(l *ChatLine, again bool) {
 	c := &n.ct
+	l.due = l.due || again
 	if n.netOwn(l) {
+		l.due = false
 		return
 	}
 	// While the others are saying what they have got, a line waits for its
@@ -371,6 +376,7 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 	b = append(append(b, got...), l.Text...)
 	ports := n.chatPorts(false)
 	if len(ports) == 0 {
+		l.due = false
 		if !again {
 			l.Status = "failed"
 			n.chatSave()
@@ -410,6 +416,7 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 			if left--; left > 0 {
 				return
 			}
+			l.due, l.went, l.rode = false, n.L.Now(), p.runs()
 			switch {
 			case again && out:
 				l.Status = "again"
@@ -478,7 +485,7 @@ func (n *Node) chatCloud() bool {
 // nobody at all has been heard of.
 func (n *Node) chatCheck(l *ChatLine, last bool) {
 	c, now := &n.ct, n.L.Now()
-	if now.Sub(l.wrote) > chatLate || l.net == netTaken || l.net == netWaits {
+	if now.Sub(l.wrote) > chatLate || l.net == netTaken || l.net == netWaits || l.due {
 		return
 	}
 	for _, p := range n.ports {
@@ -486,6 +493,10 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 			l.behind = true
 			if l.tries == 1 && l.Passed == None && len(l.Heard) == 0 && (len(l.wanted) > 0 || n.ackersAbout() && n.chatLeisure()) && now.Sub(l.wrote) > chatNoWord && p.between() {
 				n.chatTransmit(l, true) // not a word from anyone
+				return
+			}
+			if l.tries < 4 && !l.rode && l.Passed == None && len(l.Heard) == 0 && now.Sub(l.went) > chatNoWord && p.rideSoon() {
+				n.chatTransmit(l, true) // it met another, most likely; this time it goes along with the mail
 				return
 			}
 			if l.tries == 1 && now.Sub(l.wrote) > chatUnsaid && slices.ContainsFunc(l.wanted, func(a Addr) bool {
@@ -950,6 +961,9 @@ func (n *Node) chatPassOn(f *Frame) bool {
 		// It came along with mail between that station and this one, and no
 		// other is about: our word that we have it is all that is needed.
 		return false
+	}
+	if line && n.chatAttended() && n.netPort() != nil && n.netAll() && n.ackSoon([]chatRef{{from: f.Src}}) {
+		return false // all have heard it themselves, and our next acknowledgement names it
 	}
 	if n.netPass(&g) {
 		return true

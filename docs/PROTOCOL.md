@@ -162,6 +162,17 @@ time the other way round, so that they do not meet again. A cloud that is one of
 the two gives a receipt instead of passing the line on. Nothing in the frames is
 new, and a station of an older version is written to in the old way.
 
+Beside mail between two stations nobody hands out turns. While lines come thick
+and fast, or one has just been sent again, those who wait each have their own
+moment to start: 1.6 s apart, counted from when the last transmission ended. The
+number of the last frame heard says who is first. Each callsign's seven bytes
+give a CRC-32; that times (twice the number plus 1), in 32 bits, without its
+lowest 8 bits, puts them in order, the smallest first. The two who exchange the
+mail are left out. Those who start mail or have had no answer to it wait until
+two could have started. Several waiting lines of one station go in one frame of
+kind 5. An acknowledgement of mail names the chat lines that have come, and a
+line that the next one does not name goes again, up to five times in all.
+
 ## How quick a line goes
 
 From 0.3.29 a frame of chat of 127 to 254 bytes may go in 16-QAM 1/2 short and
