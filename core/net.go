@@ -323,6 +323,9 @@ func (n *Node) netOwn(l *ChatLine) bool {
 	if slices.ContainsFunc(k.pend, func(r *packRec) bool { return r.l == l }) {
 		return true
 	}
+	if n.duoOwn(l) {
+		return true
+	}
 	r := &packRec{l: l, src: n.Cfg.Call, line: true, at: now}
 	if k.host == n.Cfg.Call && len(k.pend) == 0 && !k.queued && n.netCalm() && n.netBare(l, n.netSelf(false)) {
 		return false // a few words of the leader's own need no pack, which is longer
@@ -496,7 +499,11 @@ func (n *Node) netSeal(l *ChatLine, first, more bool) *Frame {
 			c.owed = map[chatRef]chatOwed{}
 		} else {
 			var refs []chatRef
-			got, _, refs = n.chatOwing(chatListed)
+			most := chatListed
+			if _, ok := n.duo(); ok {
+				most = chatAlone
+			}
+			got, _, refs = n.chatOwing(most)
 			for _, r := range refs {
 				delete(c.owed, r)
 			}
@@ -678,10 +685,12 @@ func (n *Node) netFlush(p *port, since time.Time) {
 	}
 	hops := byte(1)
 	var lines []*ChatLine
-	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prio, hold: hold, again: again, make: func() *Frame {
+	_, two := n.duo()
+	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prio, duo: two, hold: hold, again: again, make: func() *Frame {
 		k.queued = false
 		f := n.netBuild(nil, false, false)
-		if len(k.pend) > 0 {
+		n.ct.duo.going = f != nil
+		if _, two := n.duo(); len(k.pend) > 0 && !two {
 			n.netFlushIn(n.jitter(300, 800))
 		}
 		if f != nil {
@@ -695,7 +704,7 @@ func (n *Node) netFlush(p *port, since time.Time) {
 		}
 		return f
 	}, done: func(ok bool) {
-		k.queued = false
+		k.queued, n.ct.duo.going = false, false
 		if !ok {
 			return
 		}
@@ -708,6 +717,9 @@ func (n *Node) netFlush(p *port, since time.Time) {
 func (n *Node) netSentOpen(p *port, hops byte, lines []*ChatLine) {
 	if len(lines) == 0 {
 		return // nobody is going to answer what was only passed on
+	}
+	if n.duoSent(lines) {
+		return
 	}
 	c, now := &n.ct, n.L.Now()
 	air := p.air(packRoom, false)

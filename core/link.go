@@ -39,6 +39,7 @@ type txItem struct {
 	f         *Frame
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
+	duo       bool // chat between just two, which take turns
 	timed     bool // it starts at a time that was picked to follow the others
 	tries     int
 	probe     bool // a link test: sent once, and no blame if it is not answered
@@ -492,6 +493,8 @@ func (p *port) kick() {
 		}
 	case t.f.Type == TChat && t.tries == 0 && p.between():
 		gap = p.n.jitter(0, p.n.chatSpread()) // it still has to find a gap
+	case t.duo:
+		gap = p.n.jitter(20, 120)
 	case (t.quick || t.timed) && t.tries == 0:
 		gap = p.n.jitter(50, 250)
 	default:
@@ -621,7 +624,7 @@ func (p *port) attempt() {
 		// moment. Looking again at well-spread times keeps them from all
 		// starting together.
 		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
-		if t.prio == prioAck || p.floorOurs(t) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
+		if t.prio == prioAck || t.duo || p.floorOurs(t) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
 			gap = p.n.jitter(60, 200)
 		} else if t.quick && t.tries == 0 && t.looks < 8 {
 			// The channel was handed to this station, and what it hears is

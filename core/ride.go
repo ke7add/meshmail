@@ -72,6 +72,13 @@ func (p *port) noteRides(f *Frame) {
 	}
 }
 
+// takesRides says whether a neighbour waits for the answer behind a line of
+// chat. Its acknowledgements say so, and every version that reads packs does.
+func (n *Node) takesRides(a Addr) bool {
+	nb := n.nb[a]
+	return nb != nil && (nb.rides || n.ct.net.known[a])
+}
+
 // carries says whether chat may go out just ahead of a frame.
 func (p *port) carries(t *txItem) bool {
 	n := p.n
@@ -86,7 +93,7 @@ func (p *port) carries(t *txItem) bool {
 		return t.f.Src == n.Cfg.Call && t.f.Next == t.f.Dst && n.burstTo(t.f.Next)
 	case TAck, TStatus:
 		nb := n.nb[t.f.Next]
-		return t.prio == prioAck && nb != nil && nb.rides
+		return t.prio == prioAck && nb != nil && n.takesRides(t.f.Next)
 	}
 	return false
 }
@@ -134,7 +141,7 @@ func (p *port) mailWith(a Addr) bool {
 		}
 	}
 	nb := n.nb[a]
-	if nb == nil || !nb.rides || nb.Links[p.i] == nil || nb.Links[p.i].away {
+	if nb == nil || !n.takesRides(a) || nb.Links[p.i] == nil || nb.Links[p.i].away {
 		return false // on a radio that has been given up no answer will go out
 	}
 	return n.mailFrom(a)

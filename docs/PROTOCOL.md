@@ -152,6 +152,16 @@ The turns and who has what are not signed, as the link's acknowledgements are
 not. A forged one can waste time or show a wrong "got by", but it cannot put a
 word in anyone's mouth.
 
+Where just two are in the chat and hear each other, nobody leads. From 0.3.29
+each of them answers a frame of chat a quarter of a second after it ends, with
+its own waiting lines in one frame if it has any and with receipts alone if it
+has not. Whoever has sent a line sends no other until that answer has come. If
+none has begun 2.6 s after the line, the two have most likely started at the
+same moment. Then one sends again at once and the other 3 s later, and the next
+time the other way round, so that they do not meet again. A cloud that is one of
+the two gives a receipt instead of passing the line on. Nothing in the frames is
+new, and a station of an older version is written to in the old way.
+
 ## How quick a line goes
 
 From 0.3.29 a frame of chat of 127 to 254 bytes may go in 16-QAM 1/2 short and

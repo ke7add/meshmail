@@ -1127,6 +1127,7 @@ func (n *Node) handle(p *port, f *Frame, snr float64) {
 	}
 	if f.Type == TChat {
 		n.onChat(p, f) // so does this, since a line from a stranger is shown too
+		n.duoHeard(f)
 		return
 	}
 	if !n.proven(f) {

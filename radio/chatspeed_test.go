@@ -15,7 +15,7 @@ import (
 // ways that happen. A line must reach as many as it did when all of them went
 // the sturdy way, and where everyone hears well most should go the quick one.
 func TestChatSpeed(t *testing.T) {
-	seeds := 6
+	seeds := 12
 	if s, err := strconv.Atoi(os.Getenv("SEEDS")); err == nil {
 		seeds = s
 	}

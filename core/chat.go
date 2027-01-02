@@ -139,6 +139,7 @@ type chat struct {
 	passed  map[Addr][]time.Time // what was passed on for each station lately
 	noRelay int                  // own lines in a row that no cloud was heard passing on
 	net     chatNet
+	duo     chatDuo
 	speed   chatSpeed
 	since   time.Time // when this station joined
 }
@@ -928,6 +929,9 @@ func (n *Node) chatTaken(a Addr, num uint32) {
 // signature, so a large one is not trusted. It says whether the frame will go.
 func (n *Node) chatPassOn(f *Frame) bool {
 	c, now := &n.ct, n.L.Now()
+	if o, ok := n.duo(); ok && o == f.Src && n.chatAttended() && len(f.Payload) > 0 && f.Payload[0] != chatHere && f.Payload[0] != chatLeft {
+		return false // our receipt is shorter, and nobody else is to read it
+	}
 	hops := min(f.Hops, MaxChatHops)
 	lead, _ := n.netLeads() // a station that hears everyone passes lines on too while it hands out turns
 	if !n.isRepeater() && !lead || hops <= 1 || len(n.chatPorts(true)) == 0 {
