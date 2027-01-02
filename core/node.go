@@ -52,6 +52,7 @@ type Config struct {
 	TxOff    bool
 	HopLimit int
 	MailFrom time.Time // hold all mail until then; zero for no wait
+	Plain    bool      // neither squeeze mail nor say that it reads it squeezed, like a station before 0.3.29: for tests
 
 	// Trace, when set, is told each step a frame takes: queued, sending,
 	// sent, heard, unanswered. It is for timing exchanges in tests.
@@ -101,6 +102,13 @@ type Link struct {
 	NoWide     time.Time
 	Their      float64   // how well the far station hears us, from its last acknowledgement
 	TheirAt    time.Time // when it said so about ordinary traffic; zero if it never has
+	latest     float64   // the last frame from it, where SNR is an average that lags behind
+	word       float64   // how well it hears us by its last word on that, in an acknowledgement or in chat
+	wordAt     time.Time
+	wordSNR    float64 // how well it came in here at that time
+	unsaid     int     // quick lines of chat since it last said anything of that
+	unsaidAt   time.Time
+	gotQuick   time.Time // when it last said that it has a line of chat that went in a quick mode
 	said       time.Time // when it last said anything, test frames included
 	NoFast     time.Time // big, fast frames failed: sturdy pieces only until then
 	NoQuick    time.Time // small frames go the sturdy way until then
@@ -655,6 +663,7 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	wasDown := now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry
 	lk.Heard = now
 	lk.SNR += (snr - lk.SNR) * 0.3
+	lk.latest = snr
 	if caps&capAsk != 0 || now.Sub(lk.failed) > 20*time.Second {
 		lk.DownUntil = time.Time{}
 		if lk.Quality < 0.5 {
@@ -951,7 +960,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		if nb := n.nb[f.Prev]; nb != nil && nb.Hang > 0 {
 			hang = nb.Hang
 		}
-		if q := now.Add(hang - k.Lag()); q.After(p.quiet) {
+		if q := now.Add(hang + letGo - k.Lag()); q.After(p.quiet) {
 			p.quiet = q
 		}
 	}
@@ -972,6 +981,7 @@ func (n *Node) receive(p *port, rx Rx) {
 				lk.SNR6, lk.Heard6 = rx.SNR, now
 			} else {
 				lk.SNR += (rx.SNR - lk.SNR) * 0.3
+				lk.latest = rx.SNR
 			}
 		}
 	}
@@ -986,6 +996,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		n.stranger(p, f.Prev)
 	}
 	p.noteRides(f)
+	n.readGot(f)
 	p.overheard(f)
 	p.notePair(f)
 	if f.Next != Everyone && f.Next != n.Cfg.Call {

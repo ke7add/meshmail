@@ -430,7 +430,11 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 	if len(take) == 0 && turns == nil {
 		return nil
 	}
+	var lines []chatRef
 	for _, r := range take {
+		if b := r.f.Payload; !r.brief && len(b) >= 6 && b[0] == chatLine {
+			lines = append(lines, chatRef{r.src, binary.BigEndian.Uint32(b[2:])})
+		}
 		r.sent++
 		k.got[r.id] = now
 		if l := r.l; l != nil {
@@ -472,7 +476,7 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 		flags |= packOver
 	}
 	b := append(append([]byte{chatPack, 0x10, flags}, turns...), body...)
-	return &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b}
+	return &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b, lines: lines}
 }
 
 // netSeal signs a line of our own, with what we have of the leader's packs.
@@ -517,7 +521,7 @@ func (n *Node) netMark(got []byte, self uint32, again bool) []byte {
 	if again {
 		self |= selfOnce
 	}
-	return binary.BigEndian.AppendUint32(append(got, n.Cfg.Call[:]...), self)
+	return binary.BigEndian.AppendUint32(append(got, n.Cfg.Call[:]...), self|uint32(n.chatWord())<<8)
 }
 
 // netQuiet says whether the turns are under way, so that receipts of the old
@@ -1039,7 +1043,7 @@ func (n *Node) netMissing() {
 }
 
 // netReceipt reads the marks that stand among the receipts of a line.
-func (n *Node) netReceipt(f *Frame, a Addr, v uint32) bool {
+func (n *Node) netReceipt(p *port, f *Frame, a Addr, v uint32) bool {
 	k := &n.ct.net
 	if k.off || v < markSelf {
 		return false
@@ -1047,6 +1051,7 @@ func (n *Node) netReceipt(f *Frame, a Addr, v uint32) bool {
 	if v < markHave {
 		if a == f.Src {
 			k.reads(a, true)
+			n.readWord(p, a, byte(v>>8))
 			k.able[a] = byte(v & 127)
 			if v&selfAll != 0 {
 				k.able[a] |= 128
@@ -1061,6 +1066,9 @@ func (n *Node) netReceipt(f *Frame, a Addr, v uint32) bool {
 		return true
 	}
 	num := byte(v >> 16)
+	if a != n.Cfg.Call && v&1 != 0 && !n.netFresh(k.have[num]) {
+		n.chatUnheard()
+	}
 	for i := 0; i < 16; i++ {
 		if v&(1<<i) == 0 {
 			continue
@@ -1220,7 +1228,7 @@ func (n *Node) netTellIn(d time.Duration) {
 
 // netGot is a receipt by itself.
 func (n *Node) netGot() *Frame {
-	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1)}
+	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1, n.chatWord())}
 	n.sealWith(f, false)
 	n.ct.net.owe, n.ct.net.telling, n.ct.net.lacks = false, false, false
 	return f

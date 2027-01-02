@@ -70,15 +70,15 @@ line feed between them. The `aprs` may become the name of another network later.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
-| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer" | flags 2-128 |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4) | flag 4 is spoken for, 16-128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
 | TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
-| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5 | 4, 8, 16, 32, 64, 128 |
-| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5 | 2, 4, 8, 16, 32, 64, 128 |
+| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others | 8, 16, 32, 64, 128 |
+| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes") | 2, 4, 8, 16, 32, 64, 128 |
 | TChat line number in a receipt | up to `0xFDFFFFFF` a line; from 0.3.28: top byte `0xFF` the packs held, `0xFE` what the sender is (see "A busy chat") | |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
@@ -135,7 +135,8 @@ bytes. With the leader's call, `0xFF`, the number of its last pack, and two byte
 for that one and the 15 before, lowest bit for the newest. With the sender's own
 call, `0xFE`, then flags, 1 it has more to say, 2 it hears everyone itself and 4 this line
 has gone before,
-then two bytes for how many others it chats with. Versions before 0.3.28 take
+then a byte on how well it hears the others (from 0.3.29, 0 before; see "How
+quick a line goes") and one for how many others it chats with. Versions before 0.3.28 take
 them for lines they do not know and leave them alone.
 
 **Beside older versions.** A station shows that it reads kind 5 by flag 2 of "I
@@ -149,6 +150,130 @@ than one radio.
 The turns and who has what are not signed, as the link's acknowledgements are
 not. A forged one can waste time or show a wrong "got by", but it cannot put a
 word in anyone's mouth.
+
+## How quick a line goes
+
+From 0.3.29 a frame of chat of 127 to 254 bytes may go in 16-QAM 1/2 short and
+one of up to 339 in 16-QAM 2/3 short, which take 1.1 s where the sturdy mode
+takes 2.7. Every version reads both, and the sender alone chooses. It does so only
+while the signal is good at every station that should read the frame: 15 dB for the
+first and 18 for the second, by that station's own account from the last 15 minutes.
+
+- That account is the one in acknowledgements, or a byte in receipts alone, in "I am
+  here" and in the `0xFE` receipt of a line: the worst signal among the others in
+  the chat and the sender's cloud, in whole dB above -21. 128 is added if it does
+  not hear all of them itself, and then only its cloud goes by it. 0 is not said.
+  It counts once that station has shown that it knows of the reader.
+- It keeps counting while that station confirms lines that went the quick way.
+  After three of those without a word from it, the sturdy mode is used.
+- For the sender's own cloud, which is heard passing the line on, and beside mail,
+  3 dB less than the station comes in does in place of its word.
+- A station in reach that is not in the chat holds the quick modes off if it is
+  known to be weak, and for three minutes after the sender has joined in any case.
+- A line that goes a second time goes the sturdy way, whoever sends it. After two
+  quick lines that had to go again, all do for ten minutes.
+- A station that reads along says "I am here" once more if it sees receipts for
+  lines it never got and has itself sent nothing for a minute.
+
+## Squeezed mail
+
+From 0.3.29 mail is squeezed (compressed) on its way to a station that has said it
+reads it that way. English text takes a bit under half the bytes. It hides nothing:
+the method is the one in every zip file, and what follows is all it takes to
+read it.
+
+The pieces of a message (TData) put together are: a count, that many stations
+(7 bytes each) whose mailboxes have kept it, and then the message. A plain message begins
+with `M`. A squeezed one is:
+
+| Bytes | What |
+|---|---|
+| 1 | `Z` |
+| 1 | 1: the method and the word list below. Another of either gets another number |
+| 32 | the author's public key |
+| 64 | the author's signature |
+| the rest | the message without its last 96 bytes (that key and signature), as raw DEFLATE ([RFC 1951](https://www.rfc-editor.org/rfc/rfc1951)) with a preset dictionary |
+
+Unpacked, with the key and signature put back at the end, it is the plain
+message byte for byte, so the signature is checked as always. The dictionary
+is the word list with each line end and run of spaces made one space, and one
+space at the end: 5,143 bytes. In Python:
+
+    import re, zlib
+    words = (" ".join(open("words.txt").read().split()) + " ").encode()
+    d = zlib.decompressobj(-15, zdict=words)
+    plain = d.decompress(b[98:]) + b[2:98]
+
+Mail that an iGate took from APRS (`@from aprs`) is never squeezed: relays look at
+how it begins, to keep it off HF.
+
+A station says that it reads this with flag 2 in its acknowledgements (TAck), and,
+to one it does not hear directly, with the three bytes `Z`, 2, 0 after the signature of
+a receipt (TStatus 1) that was not sent in place of an acknowledgement. Older versions ignore
+both. Mail goes plain to a station that has not said so. If one that has said so
+answers that a message was damaged, the message is sent to it again plain. Squeezing is
+undone by each station that takes the message into its mailbox, so an older one further on
+gets it plain. Relays pass the pieces on as they are.
+
+A receiver must stop unpacking at 65,830 bytes, the most a message can be, and
+refuse what does not end exactly where the pieces end.
+
+The word list (`core/words.txt`). It may never change:
+
+<!-- word list 1 -->
+```
+January February March April May June July August September October November December
+Monday Tuesday Wednesday Thursday Friday Saturday Sunday
+wilderness avalanche wildfire earthquake landslide evacuation evacuated evacuate hospital medical injured injuries
+ambulance sheriff fire department police search and rescue Red Cross volunteers volunteer shelter supplies
+emergency operations center incident commander situation report priority routine welfare damage assessment
+power is out power outage generator batteries battery solar panel fuel propane drinking water food blankets
+highway road closed bridge flooded flooding snow heavy rain wind gusts temperature degrees weather forecast
+north south east west northern southern eastern western mountain valley river creek trail trailhead campground
+latitude longitude elevation miles feet kilometers meters hours minutes seconds
+amateur radio club license exam session Technician General Extra operator operators station stations
+repeater frequency frequencies channel simplex offset tone squelch antenna antennas coax feedline tower
+transceiver transmitter transmit receiver receive received receiving signal signals strength noise level
+bandwidth modem packet digital mode modes sound card interface cable connector power supply watts volts
+Winlink APRS gateway internet email mailbox bulletin message messages traffic net control check-in check-ins
+software version update updated install installed settings setup computer laptop Windows Linux Raspberry Pi
+https://www. http:// .com .org .net @gmail.com
+----- file: bytes), base64 ----- ----- end of file -----
+quick brown fox jumps over the lazy dog. 0123456789
+Good morning Good afternoon Good evening Hello Hi Dear everyone Please let me know if you have any questions.
+Thank you for your help. Thanks again Thank you very much Talk to you soon Best regards Sincerely
+I am going to be I have been I will be there We are going to We have been We will be You can see
+Is there any Are you going to Do you have Can you hear me Could you please Would you like to Let me know
+Here is the This is the There is a There are It is It was It will be They are He said She said
+What time When will Where is How many How much Who is Why not If you If the In the On the At the For the
+meeting next week last week this week next month last night this morning this afternoon this evening tonight
+tomorrow yesterday today at noon o'clock weekend
+about above across after again against all almost alone along already also although always among another
+answer any anyone anything around arrive arrived ask asked away back because become before began behind being
+believe below best better between both bring brought build building built business but buy call called came
+cannot care change changed check children city clear close cold come coming complete copy could country county
+couple course day days did didn't different does doesn't doing don't done down during each early easy either else
+end enough even evening ever every everyone everything example family far few field find fine first follow
+following found four free friend friends from front full gave get getting give given go going gone good got great
+ground group had half hand happen hard has haven't having head hear heard help her here high him his hold home
+hope hour house however hundred I'll I'm I've important include including information inside instead isn't it's
+just keep kind know known large last late later least leave left less let letter level life light like line list
+little live local long look looking lost made mail main make making many maybe mean might mile minute miss money
+more morning most move moved much must my name near need needed needs never new night nothing number numbers off
+office often old once one only open order other others our out over own part parts people perhaps phone place plan
+plans please point possible probably problem problems put question questions quite radio ran rather read ready
+really reason remember report reported right room run running said same saw say school second see seem seen send
+sending sent set several she should show side since small some someone something soon sorry still stop street such
+sure system take taken talk team tell ten test testing than that that's their them then there these they thing
+things think third those though thought three through time times together told too took town tried trip try trying
+turn two under understand until up us use used using usually very wait waiting want wanted was wasn't water way
+we week weeks well went were what when where whether which while white who whole why will wish with within without
+won't work worked working world worth would write written wrong year years yes yet you young your
+and it is the that was for of the in the to the on the and the to be for the at the with the from the
+it was of a in a is a to a and I I have I think that the as well as one of the a lot of out of the
+be able to there is there are they are you are we are I am this is which is that is will be would be has been
+have been , and , but . The . This . It . We . I . If . There
+```
 
 ## Reading the sender's callsign
 

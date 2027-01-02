@@ -34,7 +34,7 @@ get() { # repo, revision, folder
 get $LINUX_REPO $LINUX_REV modem73
 get $WIN_REPO $WIN_REV modem73-win
 
-# Meshmail's one change to modem73. After every frame it receives, modem73
+# The first change to modem73. After every frame it receives, modem73
 # refuses to transmit for a fixed second. Meshmail does its own waiting, as
 # long as each neighbour's transmitter needs (a VOX interface hangs on for
 # about half a second, a directly keyed one hardly at all), so the fixed
@@ -75,6 +75,14 @@ for d in modem73 modem73-win; do
   sed -i '/(arg == "-f" || arg == "--freq")/{n;s/++i;/config.center_freq = std::min(6000, std::max(1000, std::atoi(argv[++i]))); cli_set.insert("center_freq");/}' "$W/$d/kiss_tnc.cc"
   sed -i 's/is deprecated, center frequency is fixed at 1500 Hz/sets the centre frequency (Meshmail build)/' "$W/$d/kiss_tnc.cc"
   grep -q 'cli_set.insert("center_freq")' "$W/$d/kiss_tnc.cc" || { echo "the --freq change did not apply in $d" >&2; exit 1; }
+done
+
+# From 0.3.29: a frame is decoded as soon as it has arrived, not 0.55 s later
+# (modem/early_apply.py). Before the wide layout, which is made from the same
+# file and gets it too.
+for d in modem73 modem73-win; do
+  git -C "$W/$d" checkout -q -- modem.hh
+  python3 "$HERE/early_apply.py" "$W/$d"
 done
 
 # The wide layout, beside the standard modem, which is not touched. It is the

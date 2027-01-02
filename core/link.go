@@ -74,6 +74,7 @@ type port struct {
 	tryTm    *Timer
 	hold     time.Time // no long frames before this
 	use      []airUse
+	mailEnd  time.Time // the same, if that answer ended a message
 	lastMail time.Time // mail or an answer to it was last on this channel
 	rxSNR    float64   // signal of the frame now being handled
 	rxSix    bool      // and whether it came in the wide layout
@@ -192,6 +193,11 @@ type Rated interface {
 	// SendStep sends a full-size piece at a step. more says another frame
 	// follows at once, so the transmitter need not be let go in between.
 	SendStep(data []byte, step int, more bool, done func())
+	Short(step int) int // the largest piece that goes in a frame of half the length at a speed step
+	// ChatStep is the step for SendStep, less than 0, at which a small frame
+	// may go to several stations of which the worst hears this one at snr dB.
+	// 0 means the sturdy way: too weak, too big, or no gain.
+	ChatStep(size int, snr float64) int
 	Quick() int // the largest small frame that has a quick mode of its own
 }
 
@@ -206,6 +212,14 @@ type Keyed interface {
 
 // unknownHang is assumed for a station that has not said: a VOX interface.
 const unknownHang = 700 * time.Millisecond
+
+// letGo is waited beyond what a station says of itself. Up to 0.3.28 its
+// modem handed every frame over 0.55 s late, which hid that the figure is too
+// small: a station keyed directly says 60 ms, but modem73 keeps it keyed for
+// about 150 ms after the last of the data, and an interface that keys from the
+// audio may need more than the 200 ms counted for it. The figure on the air
+// stays as it is, so this is right for stations of every version.
+const letGo = 150 * time.Millisecond
 
 // frameFor is the size of frame to cut mail into for a neighbour now.
 func (n *Node) frameFor(p *port, to Addr) int {
@@ -419,7 +433,7 @@ func (p *port) heardAs(from Addr) []byte {
 func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
 	b = append(b, p.heardAs(f.Prev)...)
-	b = append(b, ackRides)
+	b = p.n.ackGot(append(b, p.n.ackFlags()))
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
 }
@@ -759,7 +773,12 @@ func (p *port) transmit(t *txItem) {
 		}
 	}
 	if r, ok := p.m.(Rated); ok && t.f.Type == TChat && t.f.NoAck {
-		send = func(done func()) { r.SendStep(data, 0, true, done) }
+		step := p.chatStep(t.f, len(data))
+		send = func(done func()) { r.SendStep(data, step, true, done) }
+	} else if ok && t.f.Type == TChat {
+		if step := p.chatStep(t.f, len(data)); step < 0 {
+			send = func(done func()) { r.SendStep(data, step, false, done) }
+		}
 	}
 	if t.wide6 {
 		send = func(done func()) { p.m.(Wide6er).Send6(data, t.six, done) }
@@ -847,6 +866,7 @@ func (p *port) overheard(f *Frame) {
 		now := p.n.L.Now()
 		said := byteSNR(report)
 		lk.Their, lk.said = said, now
+		p.takeWord(t.f.Next, said)
 		if !t.trial {
 			if lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge {
 				lk.theirAvg = said
@@ -1054,6 +1074,9 @@ func (p *port) used(d time.Duration) {
 func (p *port) sawMail(f *Frame) {
 	if f.Type == TData || f.Type == TStatus || f.Type == TProbe {
 		p.lastMail = p.n.L.Now()
+		if p.mailEnd = (time.Time{}); f.Type == TStatus && len(f.Payload) > 8 && f.Payload[8] != stPartial {
+			p.mailEnd = p.lastMail
+		}
 	}
 }
 
@@ -1136,7 +1159,7 @@ func (n *Node) LevelChangedOn(radio int) {
 	for _, nb := range n.nb {
 		for i, lk := range nb.Links {
 			if lk != nil && (radio < 0 || radio == i) {
-				lk.TheirAt = time.Time{}
+				lk.TheirAt, lk.wordAt, lk.gotQuick = time.Time{}, time.Time{}, time.Time{}
 				// A step that failed at the old level may do at the new one.
 				lk.bans, lk.holds, lk.loss = nil, nil, nil
 			}
