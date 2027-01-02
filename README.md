@@ -561,7 +561,11 @@ Setup, Bulletin board. It has worked between two stations on the air.
 **Reading.** Pick a cloud and press "Get titles". Only titles you do not have
 yet are sent, and the text of a bulletin only when you fetch it. What you have
 fetched stays on your computer until it expires. Nothing is fetched unless you
-ask, and nothing about the board is sent on a timer.
+ask, and nothing about the board is sent on a timer. From 0.3.30 a bulletin comes
+straight after the question, with no acknowledgement and wait in between: a short
+one takes about 7 seconds in place of 14 through two real modems joined in
+software. Both stations need 0.3.30 for that. With older ones the board works as
+before.
 
 **Posting.** A bulletin has a title and up to 2,000 characters, no files, and
 stays up for 1 to 30 days as you choose. It travels like mail: it waits in a

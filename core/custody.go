@@ -517,7 +517,7 @@ func (x *xfer) next() {
 	x.left = false
 	x.ran = more
 	round := x.round
-	ok := x.n.routeRun(TData, target, b, more, follows, func(ok bool) {
+	then := func(ok bool) {
 		if x.over || x.target != target || x.round != round {
 			// Of an earlier cut: a list may have set a second piece going
 			// while the first still waited to go again. Its failure once
@@ -572,8 +572,11 @@ func (x *xfer) next() {
 			}
 			x.next()
 		}
-	})
-	if !ok {
+	}
+	if x.board != nil && x.n.boardPiece(target, b, more, then) {
+		return
+	}
+	if !x.n.routeRun(TData, target, b, more, follows, then) {
 		x.failed(x.n.whyNot(target), x.n.homeOf(target))
 	}
 }

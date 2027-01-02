@@ -106,6 +106,7 @@ type Link struct {
 	TheirAt    time.Time // when it said so about ordinary traffic; zero if it never has
 	latest     float64   // the last frame from it, where SNR is an average that lags behind
 	word       float64   // how well it hears us by its last word on that, in an acknowledgement or in chat
+	level      time.Time // when our own transmit audio last changed
 	wordAt     time.Time
 	wordSNR    float64 // how well it came in here at that time
 	unsaid     int     // quick lines of chat since it last said anything of that
@@ -1109,6 +1110,9 @@ func (n *Node) receive(p *port, rx Rx) {
 			if !n.folded {
 				p.ack(f)
 			}
+			return
+		}
+		if n.boardQuestion(p, f, rx.SNR) {
 			return
 		}
 		if nb := n.nb[f.Prev]; f.Type == TStatus && f.Src == f.Prev && nb != nil && nb.Caps&capResend != 0 {

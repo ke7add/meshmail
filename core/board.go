@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -166,7 +167,8 @@ type boardAsk struct {
 	n      uint32
 	at     time.Time
 	tries  int
-	asked  bool // the question is on its way or there
+	asked  bool // the question is there
+	out    bool // it has left at least once
 	timer  *Timer
 	closed bool
 }
@@ -177,6 +179,10 @@ type board struct {
 	copies  []*boardCopy
 	jobs    []*boardJob
 	jobTm   *Timer
+	reply   *Frame    // the question now being handled, if its answer may go in place of our acknowledgement
+	replied bool      // and it has
+	from    time.Time // since when this station has asked without leaving others a pause
+	before  bool      // for tests: as before 0.3.30
 	busy    bool      // a list or a bulletin is going out
 	end     time.Time // when board traffic of ours last ended
 	asks    []*boardAsk
@@ -570,6 +576,10 @@ func (n *Node) onBoard(f *Frame) {
 			return
 		}
 		b.jobs = append(b.jobs, &boardJob{to: f.Src, op: op, n: num, at: n.L.Now()})
+		if b.reply != nil && len(b.jobs) == 1 && !b.busy && !n.privateMoving() {
+			n.nextJob()
+			return
+		}
 		n.pumpJobs(n.jitter(50, 200))
 	case boNoNews, boNoBoard, boNoPost:
 		a := n.currentAsk(f.Src)
@@ -646,13 +656,25 @@ func (n *Node) crowded() bool {
 // it back here if mail begins while it is queued. A question also waits for
 // a clear channel; an answer does not, since the question did.
 func (n *Node) boardSend(to Addr, payload []byte, until time.Time, done func(bool)) {
+	n.boardSendIf(to, payload, until, nil, nil, done)
+}
+
+// boardSendIf is boardSend for a question: gone says whether it has been
+// answered already, and out is called when it leaves.
+func (n *Node) boardSendIf(to Addr, payload []byte, until time.Time, gone func() bool, out func(), done func(bool)) {
 	question := payload[0] == boAskList || payload[0] == boAskPost
 	start := n.L.Now()
 	hold := func() bool {
-		return n.privateMoving() || question && n.L.Now().Sub(start) < clearWait && n.crowded()
+		if gone != nil && gone() {
+			return true // to have it dropped
+		}
+		return n.privateMoving() || question && n.L.Now().Sub(start) < clearWait && !n.boardFollows(to) && n.crowded()
 	}
 	var again func()
 	again = func() {
+		if gone != nil && gone() {
+			return
+		}
 		if n.txOff() || n.L.Now().After(until) {
 			done(false)
 			return
@@ -673,10 +695,200 @@ func (n *Node) boardSend(to Addr, payload []byte, until time.Time, done func(boo
 			return
 		}
 		f := &Frame{Type: TBoard, Hops: byte(n.Cfg.HopLimit), Next: nh, Src: n.Cfg.Call, Dst: to, ID: n.newID(), Payload: payload}
-		p.enqueue(&txItem{f: f, prio: prioShort, again: again, hold: hold, done: done})
+		t := &txItem{f: f, prio: prioShort, again: again, hold: hold, done: done}
+		if question && !n.bd.before {
+			if nh == to {
+				f.Payload = append(slices.Clip(payload), boInPlace, p.boardHears(to))
+			}
+			follows := n.boardFollows(to)
+			t.quick = follows && !n.othersNear(to)
+			if !follows {
+				n.bd.from = n.L.Now()
+			}
+		} else if n.answersNow(to) && nh == to {
+			f.ID, t.quick, t.answer, n.bd.replied = ^n.bd.reply.ID, true, true, true
+		}
+		if out != nil {
+			t.make = func() *Frame { out(); return f }
+		}
+		p.enqueue(t)
 	}
 	again()
 }
+
+// From 0.3.30 the answer to a question goes in place of the acknowledgement,
+// under the question's frame number with every bit turned over: a list or a
+// bulletin in its first piece, or a short answer. (The receipt for a piece has
+// the number of that piece, and must not look like the question come again.)
+// Waiting for an acknowledgement and then for a turn
+// on the channel took as long as a short bulletin itself. A question says that
+// its sender understands this, in a byte that older clouds read past, and how
+// well it hears the cloud, so that a long answer need not begin with a link test.
+const boInPlace = 1
+
+// boardHears is how well this station hears another, as in an
+// acknowledgement, or 0 if it has not lately.
+func (p *port) boardHears(a Addr) byte {
+	if lk := p.n.link(p, a); lk != nil && p.n.L.Now().Sub(lk.Heard) < reportAge {
+		return snrByte(lk.SNR)
+	}
+	return 0
+}
+
+// boardQuestion handles a question that came straight from the station that
+// asks, if that takes the answer in place of an acknowledgement.
+func (n *Node) boardQuestion(p *port, f *Frame, snr float64) bool {
+	b := f.Payload
+	if f.Type != TBoard || f.Src != f.Prev || f.Dst != n.Cfg.Call || n.bd.before || len(b) < 11 || b[0] != boAskList && b[0] != boAskPost || b[9]&boInPlace == 0 {
+		return false
+	}
+	now := n.L.Now()
+	if lk := n.link(p, f.Src); lk != nil && b[10] != 0 && (lk.TheirAt.IsZero() || now.Sub(lk.TheirAt) > reportAge) && (lk.level.IsZero() || now.Sub(lk.level) > reportAge) {
+		said := byteSNR(b[10])
+		lk.Their, lk.said, lk.theirAvg, lk.TheirAt = said, now, said, now
+	}
+	// Only if it can leave at once: the asker waits no longer for it than for
+	// an acknowledgement.
+	if p.idle() && len(p.rides) == 0 && !now.Before(p.nav) && !now.Before(n.roomTill) && !p.mustWait(false, now) &&
+		!p.fl.on && !p.floorBusy() {
+		n.bd.reply = f
+	}
+	n.bd.replied = false
+	n.handle(p, f, snr)
+	n.bd.reply = nil
+	if !n.bd.replied {
+		p.ack(f)
+	}
+	return true
+}
+
+// answersNow says whether what is about to go to a station answers the
+// question now being handled.
+func (n *Node) answersNow(to Addr) bool {
+	return n.bd.reply != nil && !n.bd.replied && n.bd.reply.Src == to
+}
+
+// boardPiece sends the first piece of a list or a bulletin in place of the
+// acknowledgement of the question. It reports whether it did.
+func (n *Node) boardPiece(to Addr, payload []byte, more bool, done func(bool)) bool {
+	if !n.answersNow(to) {
+		return false
+	}
+	nh, p, ok := n.nextHop(to, None)
+	if !ok || nh != to {
+		return false
+	}
+	n.bd.replied = true
+	f := &Frame{Type: TData, Hops: byte(n.Cfg.HopLimit), Next: to, Src: n.Cfg.Call, Dst: to, ID: ^n.bd.reply.ID, Payload: payload, NoAck: more}
+	p.enqueue(&txItem{f: f, prio: prioFor(f), quick: true, answer: true, done: done})
+	return true
+}
+
+// answers says whether f is the answer to a question of ours, sent in place
+// of an acknowledgement.
+func answers(f, question *Frame) bool {
+	return question.Type == TBoard && (f.Type == TData || f.Type == TBoard) && f.ID == ^question.ID &&
+		f.Src == question.Dst && f.Prev == question.Dst && f.Next == question.Src
+}
+
+// otherAnswer looks for mail from a station that we have just asked, which is
+// not marked as the answer: a later piece of it, or what an older cloud sends
+// when its acknowledgement was lost. The question no longer stands in the way
+// of our receipt. It goes again when that mail is through, if it is still open.
+func (p *port) otherAnswer(t *txItem, f *Frame) bool {
+	n := p.n
+	if n.bd.before || t.f.Type != TBoard || t.f.Src != n.Cfg.Call || t.again == nil || f.Type != TData ||
+		f.Src != t.f.Dst || f.Prev != t.f.Next || f.Next != n.Cfg.Call || answers(f, t.f) {
+		return false
+	}
+	p.waitTm.Stop()
+	p.waiting, p.lost = nil, 0
+	n.after(1500*time.Millisecond, t.again)
+	p.kick()
+	return true
+}
+
+// answeredLate takes a question off the queue that was to go again, when its
+// answer comes after all.
+func (p *port) answeredLate(f *Frame) {
+	for i, t := range p.q {
+		if !answers(f, t.f) {
+			continue
+		}
+		p.q = slices.Delete(p.q, i, i+1)
+		if i == 0 {
+			p.tryTm.Stop()
+			p.tryTm = nil
+		}
+		p.lost = 0
+		if t.done != nil {
+			t.done(true)
+		}
+		p.kick()
+		return
+	}
+}
+
+// watchFor notes whether anything comes on the channel while the answer to a
+// question is awaited.
+func (p *port) watchFor(t *txItem) {
+	if p.n.bd.before || len(t.f.Payload) < 11 || t.f.Src != p.n.Cfg.Call {
+		return
+	}
+	var look func()
+	look = func() {
+		if p.waiting != t {
+			return
+		}
+		t.came = t.came || p.m.Busy()
+		p.n.after(150*time.Millisecond, look)
+	}
+	p.n.after(500*time.Millisecond, look)
+}
+
+// answerAgain is how long after an answer that was not heard the same one may
+// take to be known to be on the air again.
+func (p *port) answerAgain() time.Duration {
+	return 100*time.Millisecond + p.air(HeaderSize+4, false) + 300*time.Millisecond + p.slack() + 2*time.Second
+}
+
+// askedAgain sends an answer again when the question that it stood for comes
+// once more: the asker has not heard it.
+func (p *port) askedAgain(f *Frame) bool {
+	if t := p.waiting; t != nil && answers(t.f, f) {
+		p.waitTm.Stop()
+		p.waiting = nil
+		t.sturdy = true
+		p.enqueue(t)
+		return true
+	}
+	return slices.ContainsFunc(p.q, func(t *txItem) bool { return answers(t.f, f) })
+}
+
+// boardFollows says whether a question to a cloud may go without the pause that
+// others are left: nothing but our own exchange with the board has been
+// on the channel, and nobody else is about, or it has not been long: a
+// bulletin may follow the titles, and one short bulletin another.
+func (n *Node) boardFollows(cloud Addr) bool {
+	b, now := &n.bd, n.L.Now()
+	if b.before || b.end.IsZero() || now.Sub(b.end) > boardTail+clearFor {
+		return false
+	}
+	for _, p := range n.ports {
+		if p.lastAir.After(b.end.Add(boardTail)) || p.otherAt.After(b.end) {
+			return false
+		}
+	}
+	return !n.othersNear(cloud) || b.end.Sub(b.from) < boardTurn
+}
+
+// boardTail is how long after an answer our receipt and its acknowledgement
+// may still be on the air.
+const boardTail = 6 * time.Second
+
+// boardTurn is how long questions and answers may have gone on for another to
+// follow at once.
+const boardTurn = 7 * time.Second
 
 // holdRelay passes a board frame on for others, later, because mail is moving.
 func (n *Node) holdRelay(f *Frame, until time.Time) {
@@ -877,7 +1089,7 @@ func (n *Node) sendAsk(a *boardAsk) {
 	}
 	p := binary.BigEndian.AppendUint32([]byte{a.op}, epoch)
 	p = binary.BigEndian.AppendUint32(p, num)
-	n.boardSend(a.cloud, p, a.at.Add(askLife), func(ok bool) {
+	n.boardSendIf(a.cloud, p, a.at.Add(askLife), func() bool { return a.closed }, func() { a.out = true }, func(ok bool) {
 		if a.closed {
 			return
 		}
@@ -924,7 +1136,11 @@ func (n *Node) askDone(a *boardAsk, note string, bad bool) {
 				next := n.bd.asks[0]
 				next.at = n.L.Now()
 				// Leave room for our answer to the cloud and its own to that.
-				n.after(n.jitter(2500, 4000), func() { n.sendAsk(next) })
+				wait := n.jitter(2500, 4000)
+				if n.boardFollows(next.cloud) {
+					wait = n.jitter(20, 100) // it goes when those have
+				}
+				n.after(wait, func() { n.sendAsk(next) })
 			}
 			break
 		}
@@ -1255,7 +1471,7 @@ func (n *Node) Boards() BoardsView {
 	asked := map[Addr]map[uint32]bool{}
 	for i, a := range b.asks {
 		if i == 0 {
-			v.Asking, v.Titles, v.Sent = a.cloud, a.op == boAskList, a.asked
+			v.Asking, v.Titles, v.Sent = a.cloud, a.op == boAskList, a.asked || a.out
 		}
 		if a.op == boAskPost {
 			if asked[a.cloud] == nil {
@@ -1289,3 +1505,6 @@ func (n *Node) Boards() BoardsView {
 	}
 	return v
 }
+
+// BoardAsBefore makes this station's board work as versions before 0.3.30 do. For tests.
+func (n *Node) BoardAsBefore() { n.bd.before = true }
