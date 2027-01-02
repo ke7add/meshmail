@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
@@ -59,6 +60,8 @@ type Item struct {
 	retry     *Timer
 	form      map[Addr]byte // how it has gone to each station so far: see squeeze.go
 	lastTry   time.Time
+	offered   map[Addr]bool // stations it has been on its way to, since the start: see lateAccept
+	vouched   map[Addr]bool // and those that were told that it is kept here: see vouch
 }
 
 const (
@@ -431,6 +434,7 @@ func (x *xfer) begin() {
 	}
 	x.skip()
 	x.sound(again)
+	it.offeredTo(x.target)
 	if x.target == it.Mail.To {
 		x.n.step(it, "Sending to "+x.target.String())
 	} else {
@@ -851,6 +855,7 @@ func (n *Node) onStatus(f *Frame) {
 	if r.bad || x == nil || f.Src != x.target {
 		if code == stAccepted && !r.bad {
 			n.lateReceipt(f.Src, id, r)
+			n.lateAccept(f.Src, id, r)
 		}
 		if it := n.Store.Items[id]; x == nil && code == stPartial && !r.bad && it != nil && it.pending() && f.Src == it.Mail.To && n.L.Now().Sub(it.lastTry) > 20*time.Second {
 			// It has part of a message that was put off, and asks for the
@@ -959,14 +964,19 @@ func (n *Node) onStatus(f *Frame) {
 		}
 		if x.target != it.Mail.To {
 			x.end()
+			if it.Box == Held && it.vouched[x.target] && bytes.Compare(n.Cfg.Call[:], x.target[:]) < 0 {
+				// Each has told the other that it keeps the message. One of
+				// the two has to.
+				it.Status = Waiting
+				n.startIn(it, 30*time.Minute+n.jitter(0, 60000))
+				return
+			}
 			if it.Box == Held {
 				n.logf("Passed mail for %s to %s", it.Mail.To, x.target)
 				n.Store.Remove(id)
 				return
 			}
-			it.Status, it.HeldAt = AtMailbox, x.target
-			n.step(it, "Waiting in the mailbox at "+x.target.String()+", which keeps trying "+it.Mail.To.String())
-			n.Store.Save(it)
+			n.atMailbox(it, x.target)
 			return
 		}
 		if it.Box == Held {
@@ -1115,6 +1125,7 @@ func (n *Node) onData(f *Frame) {
 		return
 	}
 	if n.Store.isDone(id) || n.Store.Items[id] != nil && n.Store.Items[id].Box != Sent {
+		n.vouch(n.Store.Items[id], f.Src)
 		n.accept(f.Src, id)
 		n.receipt(n.Store.Items[id], f.Src)
 		return

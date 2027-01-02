@@ -1510,6 +1510,7 @@ func (n *Node) groupTake(k rxKey, mine uint16, free time.Time) *groupTook {
 		case no:
 			t.no |= 1 << i
 		case it != nil && it.Box == Held:
+			n.vouch(it, k.from)
 			t.held |= 1 << i
 		case it != nil && it.Box != Sent:
 			t.own |= 1 << i

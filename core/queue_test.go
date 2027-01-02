@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/binary"
 	"testing"
 	"time"
 )
@@ -32,7 +33,8 @@ func TestFullQueue(t *testing.T) {
 	n := NewNode(l, Config{Call: MustAddr("QK1AAA"), Role: Area}, st, []Port{{Name: "radio", Modem: m}}, 1)
 	p, to := n.ports[0], MustAddr("QK2BBB")
 	put := func() {
-		p.enqueue(&txItem{f: &Frame{Type: TStatus, Hops: 1, Next: to, Src: n.Cfg.Call, Dst: to, ID: n.newID(), Payload: make([]byte, 9)}, prio: prioShort})
+		id := n.newID() // each about another message
+		p.enqueue(&txItem{f: &Frame{Type: TStatus, Hops: 1, Next: to, Src: n.Cfg.Call, Dst: to, ID: id, Payload: binary.BigEndian.AppendUint32(make([]byte, 4, 9), id)[:9]}, prio: prioShort})
 	}
 	put()
 	for p.waiting == nil {

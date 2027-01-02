@@ -403,6 +403,10 @@ func (p *port) trace(step string, f *Frame, n int) {
 
 func (p *port) enqueue(t *txItem) {
 	p.trace("queued", t.f, t.tries)
+	if p.joinTwin(t) {
+		p.kick()
+		return
+	}
 	// Nothing waits for the transmit switch. An acknowledgement or a call
 	// sent minutes late is of no use to anyone, and a pile of them would go
 	// out ahead of the first mail when the switch is turned on.
