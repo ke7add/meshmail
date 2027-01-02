@@ -1088,6 +1088,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	word, said := p.readTurn(f)
 	p.noteRides(f)
 	n.readGot(f)
+	p.groupTalk(f)
 	defer n.unsaid(f) // once the gap that it begins is known
 	p.overheard(f)
 	p.floorStir(f, true)

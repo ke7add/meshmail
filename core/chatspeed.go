@@ -311,3 +311,13 @@ func (n *Node) readWord(p *port, from Addr, b byte) {
 		p.takeWord(from, float64(b&127)-21)
 	}
 }
+
+// chatMissed says whether a line in a frame has gone out before, so that it
+// goes the sturdy way now.
+func (n *Node) chatMissed(f *Frame) bool {
+	refs := f.lines
+	if len(refs) == 0 && len(f.Payload) >= 6 && f.Payload[0] == chatLine {
+		refs = []chatRef{{f.Src, binary.BigEndian.Uint32(f.Payload[2:])}}
+	}
+	return slices.ContainsFunc(refs, func(r chatRef) bool { _, went := n.ct.speed.went[r]; return went })
+}

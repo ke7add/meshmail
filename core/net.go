@@ -684,6 +684,24 @@ func (n *Node) netScatter() {
 	}
 }
 
+// netLoosen takes a pack that waits in the queue apart again, so that what is
+// in it can go at once in a turn after a message for several stations.
+func (n *Node) netLoosen(p *port) {
+	k := &n.ct.net
+	if k.leading || !k.queued {
+		return
+	}
+	i := slices.IndexFunc(p.q, func(t *txItem) bool {
+		return t.f.Type == TChat && t.make != nil && t.done != nil && t.prio != prioAck
+	})
+	if i < 0 {
+		return
+	}
+	p.q = slices.Delete(p.q, i, i+1)
+	k.queued = false
+	n.netScatter()
+}
+
 // netFlush puts a pack in the queue. What goes in it is settled only as it
 // leaves, so all that comes while the channel is busy goes along.
 func (n *Node) netFlush(p *port, since time.Time) {
@@ -773,6 +791,7 @@ func (n *Node) netSentOpen(p *port, hops byte, lines []*ChatLine) {
 		p.hold = t
 	}
 	for _, l := range lines {
+		l.went = now
 		n.after(d, func() { n.chatCheck(l, l.tries > 1) })
 	}
 }

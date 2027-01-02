@@ -40,6 +40,7 @@ type txItem struct {
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
 	duo       bool // chat between just two, which take turns
+	turn      bool // chat in its station's turn after a message for several
 	sturdy    bool // no quick mode for it: one was not heard
 	answer    bool // it goes in place of an acknowledgement, and whoever asked keeps quiet for it
 	came      bool // something came after this question, so its answer was most likely sent and not heard
@@ -82,6 +83,13 @@ type port struct {
 	waitTm   *Timer
 	tryTm    *Timer
 	spread   bool      // and that is a call's wide turn among many
+	pause    *Timer    // until a message for several stations leaves others a moment: see groupPause
+	talkAt   time.Time // when the answers to it are over, and the lines of those who said that they have one
+	talkRoom bool      // and whether others get a moment then
+
+	groupTill time.Time // until then this station may still be asked for an answer to one
+	groupNot  MailID    // the one that it has no more part in
+
 	hold     time.Time // no long frames before this
 	use      []airUse
 	mailEnd  time.Time // the same, if that answer ended a message
@@ -638,7 +646,7 @@ func (p *port) attempt() {
 		p.kick()
 		return
 	}
-	if d := p.n.roomTill.Sub(p.n.L.Now()); d > 0 && t.f.Type == TData && t.f.Src == p.n.Cfg.Call && !t.quick && p.n.burstTo(t.f.Next) {
+	if d := p.n.roomTill.Sub(p.n.L.Now()); d > 0 && t.f.Src == p.n.Cfg.Call && !t.quick && (t.f.Type == TData && p.n.burstTo(t.f.Next) || t.f.Type == TGroup && t.f.Next == Everyone) {
 		p.tryTm = p.n.after(d+p.n.jitter(10, 100), p.attempt)
 		return
 	}
