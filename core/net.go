@@ -34,6 +34,7 @@ const (
 
 	packRoom = 510 // the sturdy full-size frame
 	recHead  = 7 + 4 + 1 + 2
+	recNamed = 1 // in place of the hop limit of a line that only its name goes of: the leader does not pass it on, so who hears its writer asks that one
 
 	netLong  = 4200 * time.Millisecond // a slot for one who is known to have a line
 	netShort = 2300 * time.Millisecond // and for one who may have: a receipt fits, and a line that starts is heard by the next
@@ -65,6 +66,7 @@ type packRec struct {
 	num   uint32 // of the line
 	line  bool
 	brief bool   // everyone should have it: only its name goes
+	named bool   // and never more than that: its writer has a new key that is not accepted here
 	packs []byte // in which it has gone
 	sent  int
 	at    time.Time
@@ -309,6 +311,32 @@ func (n *Node) netPass(f *Frame) bool {
 	return true
 }
 
+// netName has the one who leads say that it has a line from a station with a
+// new key. Such a line is not passed on, but without that word its writer would
+// send it again and again. It says whether it did.
+func (n *Node) netName(f *Frame) bool {
+	k := &n.ct.net
+	lead, wait := n.netLeads() // not while mail moves
+	if !lead || len(f.Payload) < 6 || f.Payload[0] != chatLine {
+		return false
+	}
+	c, now := &n.ct, n.L.Now()
+	late := slices.DeleteFunc(c.passed[f.Src], func(t time.Time) bool { return now.Sub(t) > time.Minute })
+	if c.passed[f.Src] = late; len(late) >= chatRelays {
+		return false // it takes no more air time than one that is passed on
+	}
+	c.passed[f.Src] = append(late, now)
+	r := n.netRec(f)
+	r.brief, r.named = true, true
+	same := func(o *packRec) bool { return o.line && o.src == r.src && o.num == r.num }
+	if !slices.ContainsFunc(k.pend, same) {
+		k.recs = slices.DeleteFunc(k.recs, same) // sent again, with another ID
+		k.pend = append(k.pend, r)
+	}
+	n.netStepIn(n.jitter(150, 500) + wait)
+	return true
+}
+
 // netNewHost forgets what was counted by the last leader's numbers.
 func (n *Node) netNewHost() {
 	n.ct.net.have = map[byte]time.Time{}
@@ -388,7 +416,7 @@ func chatBare(text string) int { return HeaderSize + 7 + len(text) + sigPlain }
 func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 	c, k, now := &n.ct, &n.ct.net, n.L.Now()
 	k.pend = slices.DeleteFunc(k.pend, func(r *packRec) bool {
-		old := now.Sub(r.at) > chatStale
+		old := now.Sub(r.at) > chatStale || r.named && !leading
 		if old && r.l != nil && r.l.Status == "waiting" {
 			r.l.Status, r.l.net = "failed", 0
 			n.chatSave()
@@ -412,7 +440,9 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 		}
 		b = append(b, r.src[:]...)
 		b = binary.BigEndian.AppendUint32(b, r.id)
-		if r.brief {
+		if r.named {
+			b = append(b, recNamed, 0, 0)
+		} else if r.brief {
 			b = append(b, 0, 0, 0)
 		} else {
 			b = append(b, r.f.Hops)
@@ -648,7 +678,7 @@ func (n *Node) netScatter() {
 		case r.l != nil:
 			r.l.net = 0
 			n.chatTransmit(r.l, r.l.tries > 0)
-		case r.line && n.L.Now().Sub(r.at) < chatStale:
+		case r.line && !r.named && n.L.Now().Sub(r.at) < chatStale:
 			n.chatRelayAll(r.f)
 		}
 	}
@@ -834,7 +864,7 @@ func (n *Node) netStep() {
 	}, make: func() *Frame {
 		if n.netAll() {
 			for _, r := range k.pend {
-				r.brief = r.l == nil && r.sent == 0
+				r.brief = r.named || r.l == nil && r.sent == 0
 			}
 		}
 		k.mine++ // never a number of ours again, whoever has led meanwhile
@@ -1047,7 +1077,7 @@ func (n *Node) netMissing() {
 	k.recs = slices.DeleteFunc(k.recs, func(r *packRec) bool { return now.Sub(r.at) > chatLate || r.sent >= 5 })
 	quiet := map[Addr]bool{}
 	for _, r := range k.recs {
-		if slices.Contains(k.pend, r) {
+		if r.named || slices.Contains(k.pend, r) {
 			continue
 		}
 		missing := false
@@ -1103,6 +1133,7 @@ func (n *Node) netReceipt(p *port, f *Frame, a Addr, v uint32) bool {
 	if a != n.Cfg.Call && v&1 != 0 && !n.netFresh(k.have[num]) {
 		n.chatUnheard()
 	}
+	n.netMissed(f.Src, a, num, uint16(v))
 	for i := 0; i < 16; i++ {
 		if v&(1<<i) == 0 {
 			continue
@@ -1119,7 +1150,7 @@ func (n *Node) netReceipt(p *port, f *Frame, a Addr, v uint32) bool {
 		k.silent[f.Src] = 0
 		if !k.leading && k.host == a && v&0xFFFF != 0 {
 			for _, r := range k.recs { // what it misses goes again
-				if r.src != f.Src && r.sent < 4 && !slices.Contains(k.pend, r) && !slices.ContainsFunc(r.packs, func(p byte) bool { return num-p > 15 || n.netFresh(k.acked[f.Src][p]) }) {
+				if !r.named && r.src != f.Src && r.sent < 4 && !slices.Contains(k.pend, r) && !slices.ContainsFunc(r.packs, func(p byte) bool { return num-p > 15 || n.netFresh(k.acked[f.Src][p]) }) {
 					r.brief = false
 					k.pend = append(k.pend, r)
 				}
@@ -1130,6 +1161,30 @@ func (n *Node) netReceipt(p *port, f *Frame, a Addr, v uint32) bool {
 		}
 	}
 	return true
+}
+
+// netMissed sends a line of our own again that the leader only named, when one
+// who hears us has missed it. Any other the leader would send.
+func (n *Node) netMissed(who, host Addr, num byte, have uint16) {
+	k, now := &n.ct.net, n.L.Now()
+	if host != k.host || host == n.Cfg.Call || n.ct.who[who] == nil || !n.netHears(who) {
+		return
+	}
+	for _, l := range n.ct.lines {
+		if !l.Mine || !l.named || l.net != netTaken || l.tries >= 3 || len(l.packs) == 0 || now.Sub(l.wrote) > chatLate || slices.Contains(l.Heard, who) {
+			continue
+		}
+		if i := num - l.packs[len(l.packs)-1]; i > 15 || have&(1<<i) != 0 {
+			continue
+		}
+		l.net = netWaits
+		k.pend = append(k.pend, &packRec{l: l, src: n.Cfg.Call, line: true, at: now})
+		if now.Before(k.until.Add(netOpen)) {
+			n.netOpenIn()
+		} else {
+			n.netFlushIn(n.jitter(300, 1500))
+		}
+	}
 }
 
 // netTold notes that a station has a pack of the leader's, and so a line of ours in it.
@@ -1343,7 +1398,7 @@ func (n *Node) onPack(p *port, f *Frame) {
 		names[g.ID] = true
 		if g.Src != n.Cfg.Call {
 			others = others || len(g.Payload) == 0 || g.Payload[0] == chatLine
-			if _, ok := k.got[g.ID]; !ok && len(g.Payload) == 0 {
+			if _, ok := k.got[g.ID]; !ok && len(g.Payload) == 0 && (g.Hops != recNamed || n.netHears(g.Src)) {
 				whole = false
 			}
 		}
@@ -1385,12 +1440,16 @@ func (n *Node) onPack(p *port, f *Frame) {
 				if len(x.g.Payload) >= 6 && (x.g.Payload[0] != chatLine || binary.BigEndian.Uint32(x.g.Payload[2:]) != l.Num) {
 					continue
 				}
+				named := len(x.g.Payload) == 0 && x.g.Hops == recNamed
 				if lead {
 					l.net = netTaken
+					if l.named = named; named {
+						l.packs = nil // it may have gone again since, for someone who missed it
+					}
 					l.packs = append(l.packs, num)
 					k.pend = slices.DeleteFunc(k.pend, func(r *packRec) bool { return r.l == l })
 				}
-				if l.Passed == None {
+				if l.Passed == None && !named {
 					l.Passed, c.noRelay = f.Prev, 0
 				}
 				if c.who[f.Prev] != nil {

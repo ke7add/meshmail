@@ -106,6 +106,12 @@ A line of length 0 is only named: all should have heard it, and one that has
 not says so by leaving the pack out of its receipt. Receipts alone (kind 2) can
 stand in a pack too.
 
+From 0.3.30 a hop limit of 1 in a line of length 0 means that its writer signs
+with a key other than the one the leader has on file. The leader says so that
+it has the line, and never sends it in full. A station that has missed it leaves
+the pack out of its receipt only if it hears the writer. The writer then sends
+the line again itself, three times in all at most.
+
 **Turns.** They follow one another from the end of the pack, 50 ms after it. A
 station starts only within its own turn and when the channel is clear. In a
 short turn it sends its receipt, or a line that it has just been given. The
@@ -152,6 +158,15 @@ than one radio.
 The turns and who has what are not signed, as the link's acknowledgements are
 not. A forged one can waste time or show a wrong "got by", but it cannot put a
 word in anyone's mouth.
+
+**A new key.** A station that was set up again signs with a new key. Until the
+operator accepts it, lines under it are shown and marked, and nobody passes them
+on. From 0.3.30 its receipts, and what it says there of how well it hears, count
+in the chat for one thing: whether and how a line goes again. Each has to fit the
+new key that the station showed in a call or an earlier frame, and a stamp that
+only goes up. They do not count within 3 minutes of hearing the key on file, or
+within 30 minutes once both keys, or two new ones, have been heard. A call to one
+station that asks for its signature is answered even if it comes under a new key.
 
 Where just two are in the chat and hear each other, nobody leads. From 0.3.29
 each of them answers a frame of chat a quarter of a second after it ends, with

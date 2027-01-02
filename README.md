@@ -255,7 +255,7 @@ Routing traffic is signed, never encrypted. Mail was always signed. From
 route tables, directory records, answers to a search and "cannot be
 delivered" notices. A station's key is learned the first time it introduces
 itself; a different key later is refused until the operator accepts it on the
-Stations page. An unsigned call only shows that a station is there. Versions
+Stations or the Chat page. An unsigned call only shows that a station is there. Versions
 before 0.3.9 do not sign, so they can exchange mail directly with 0.3.9 but
 are not believed as repeaters or mailboxes: update every station together.
 
@@ -664,6 +664,12 @@ Transmit has to be on: a line typed with it off is refused, not kept.
 radio keeps chat off HF until "Chat on HF too" is ticked, and so does a cloud
 with what it passes on. What a cloud hears on HF it does pass on to VHF. A
 station with HF alone uses it.
+
+**After a reinstall.** A station that is set up again without its old folder has a
+new key. The Chat screen says so and marks its lines until you accept the key,
+there or on the Stations page. Ask its owner first, by phone or in person: it
+could be someone else with that callsign. Chat stays as quick meanwhile, but
+clouds do not pass its lines on until their owners accept the key too.
 
 Lines are signed, never encrypted, and anyone can read them. One from a station
 whose key is not known yet is shown and marked. The last 200 lines are in

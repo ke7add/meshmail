@@ -116,7 +116,7 @@ a.b{min-height:44px;padding:11px 16px;border:1px solid var(--deep);border-radius
 .thread{flex:1 1 200px;min-height:120px;max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
 .say{align-self:flex-start;max-width:88%;display:flex;flex-direction:column;gap:2px}.say.out{align-self:flex-end;text-align:right}
 .say>div{padding:9px 12px;border:1px solid #6d8387;border-radius:8px;font-size:15px;line-height:1.4;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
-.say.out>div{background:var(--deep);border-color:var(--deep);color:#fff}.say>span{font-size:13px;color:var(--soft)}
+.say.out>div{background:var(--deep);border-color:var(--deep);color:#fff}.say>span{font-size:13px;color:var(--soft)}.say>span.err{color:var(--bad)}
 button.link{border:0;padding:0;background:none;font:inherit;font-weight:600;color:var(--deep);text-decoration:underline;cursor:pointer}
 .say button.link{display:block;margin-top:6px;min-height:32px;color:inherit}td button.link,th button.link{min-height:44px;margin:-10px 0}
 tbody tr.on{background:var(--pale)}
