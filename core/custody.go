@@ -554,6 +554,9 @@ func (x *xfer) next() {
 					// Longer than the latest moment a waiting station starts
 					// (see receive), plus the time it takes to hear that it has.
 					wait, quick := x.n.jitter(2800, 3000), x.n.chatting()
+					if x.n.chatRushed() {
+						wait += gapMore
+					}
 					x.n.leaveRoom(target, wait)
 					x.timer = x.n.after(wait, func() {
 						if !x.over && x.target == target {

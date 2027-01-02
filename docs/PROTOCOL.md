@@ -71,15 +71,15 @@ line feed between them. The `aprs` may become the name of another network later.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
-| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4) | flags 32-128 (32 is spoken for) |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header" | flags 64, 128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
 | TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
-| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others | 8, 16, 32, 64, 128 |
-| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes") | 2, 4, 8, 16, 32, 64, 128 |
+| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others; from 0.3.30: 8 reads the brief header | 16, 32, 64, 128 |
+| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes"); from 0.3.30: 4 reads the brief header | 2, 8, 16, 32, 64, 128 |
 | TChat line number in a receipt | up to `0xFDFFFFFF` a line; from 0.3.28: top byte `0xFF` the packs held, `0xFE` what the sender is (see "A busy chat") | |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
@@ -161,6 +161,17 @@ same moment. Then one sends again at once and the other 3 s later, and the next
 time the other way round, so that they do not meet again. A cloud that is one of
 the two gives a receipt instead of passing the line on. Nothing in the frames is
 new, and a station of an older version is written to in the old way.
+
+Beside mail between two stations nobody hands out turns. While lines come thick
+and fast, or one has just been sent again, those who wait each have their own
+moment to start: 1.6 s apart, counted from when the last transmission ended. The
+number of the last frame heard says who is first. Each callsign's seven bytes
+give a CRC-32; that times (twice the number plus 1), in 32 bits, without its
+lowest 8 bits, puts them in order, the smallest first. The two who exchange the
+mail are left out. Those who start mail or have had no answer to it wait until
+two could have started. Several waiting lines of one station go in one frame of
+kind 5. An acknowledgement of mail names the chat lines that have come, and a
+line that the next one does not name goes again, up to five times in all.
 
 ## How quick a line goes
 
@@ -368,7 +379,7 @@ The bytes the modem hands over (also on its KISS port) begin like this:
 
 | Byte | What |
 |---|---|
-| 0 | 1, the version of the format |
+| 0 | 1, the version of the format; 2 on HF for some chat, from 0.3.30 (see below) |
 | 1 | the type of frame, see above |
 | 2 | how many more times it may be sent on |
 | 3-9 | **the station transmitting now** |
@@ -378,6 +389,18 @@ The bytes the modem hands over (also on its KISS port) begin like this:
 | 31-34 | a number that tells frames apart |
 | 35-36 | the length of what follows |
 | then | the contents, and a CRC-32 of everything before it |
+
+With 2 in byte 0 the header is shorter ("brief", from 0.3.30). Only chat frames to
+everyone on HF have it. Bytes 1 and 3-9 are as above, so **the station
+transmitting now** stands in the same place. Byte 2 has `0x80` added when that
+station also wrote the frame. If it did not, the station that wrote it follows
+(7 bytes). Then come the frame's number (4), the contents, and a CRC-32 of
+everything before it. What is signed is the same as with the full header, which
+a cloud puts back when it passes the frame on by another radio. A station uses
+it only where it saves time on the air, and only while every station in the
+chat and every neighbour on that radio has shown that it reads it: by flag 32
+of a TAck, flag 8 of "I am here", bit 4 after receipts alone, or by using it. A
+line not answered after two tries goes with the full header.
 
 A callsign takes 7 bytes. The first 6 are one number, most significant byte
 first. Divide it by 40 again and again until nothing is left. Each remainder is

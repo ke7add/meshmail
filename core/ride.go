@@ -2,6 +2,9 @@ package core
 
 import (
 	"bytes"
+	"cmp"
+	"encoding/binary"
+	"hash/crc32"
 	"slices"
 	"time"
 )
@@ -37,6 +40,10 @@ const (
 	rideMost   = 30 * time.Second        // after this long without a piece or an answer to go with, chat finds its own way
 	longPieces = 5                       // a message in this many pieces or more is a long one
 	rideFrames = 2                       // ahead of one piece or answer
+
+	gapSlot = 1600 * time.Millisecond // in a busy chat those who wait for a gap start this far apart
+	gapLate = 300 * time.Millisecond  // one who is later than this lets it pass
+	gapMore = 600 * time.Millisecond  // and the gap is this much longer
 )
 
 // shortCut says whether a long message for a neighbour goes in pieces of half
@@ -59,7 +66,11 @@ func (n *Node) cutFor(p *port, to Addr, short bool) int {
 // noteRides learns from an acknowledgement whether its sender takes chat ahead
 // of an answer and reads squeezed mail, and waits longer for our own answer when chat comes first.
 func (p *port) noteRides(f *Frame) {
+	if f.brief {
+		p.n.readsBrief(f.Prev, true)
+	}
 	if f.Type == TAck {
+		p.n.readsBrief(f.Prev, len(f.Payload) >= 7 && f.Payload[6]&ackBrief != 0)
 		if nb := p.n.nb[f.Prev]; nb != nil {
 			nb.rides = len(f.Payload) >= 7 && f.Payload[6]&ackRides != 0
 			p.n.noteSqueeze(f.Prev, len(f.Payload) >= 7 && f.Payload[6]&ackSqueeze != 0)
@@ -118,6 +129,7 @@ func (p *port) rideBefore(t *txItem) bool {
 	} else {
 		return false
 	}
+	p.bundle(r)
 	r.f.NoAck = true
 	t.rode = true
 	t.rodes++
@@ -193,7 +205,10 @@ func (p *port) notePair(f *Frame) {
 // have, until about a second in. So it starts only where they leave room.
 func (p *port) chatWaits(t *txItem) time.Duration {
 	now := p.n.L.Now()
-	if t.f.Type != TChat || !p.between() || now.Before(p.gap) {
+	if t.f.Type != TChat || !p.between() {
+		return 0
+	}
+	if now.Before(p.gap) || p.n.chatRushed() && now.Before(p.gap.Add(gapMore)) {
 		return 0
 	}
 	return p.n.jitter(300, 600)
@@ -369,20 +384,14 @@ func (n *Node) ackersAbout() bool {
 // chatLeisure says whether there is room for a line to go again. When lines
 // come thick and fast, each one sent again costs somebody another.
 func (n *Node) chatLeisure() bool {
-	k := 0
-	for _, l := range n.ct.lines {
-		if n.L.Now().Sub(l.wrote) < 30*time.Second {
-			k++
-		}
-	}
-	return k <= 3
+	return n.chatLately() <= 3
 }
 
 // ackSoon says whether mail is coming whose next acknowledgement can name the
 // lines that have come.
 func (n *Node) ackSoon(refs []chatRef) bool {
 	for _, r := range refs {
-		if !n.readsAcks(r.from) || n.L.Now().Sub(n.ct.owed[r].at) > ackWait {
+		if o, ok := n.ct.owed[r]; !n.readsAcks(r.from) || ok && n.L.Now().Sub(o.at) > ackWait {
 			return false
 		}
 	}
@@ -420,5 +429,155 @@ func (n *Node) readGot(f *Frame) {
 		if a, k := r.addr(), r.u32(); !r.bad && a == n.Cfg.Call {
 			n.chatTaken(f.Prev, k)
 		}
+	}
+}
+
+// openGap notes that two others now leave a moment in which a third may start.
+func (p *port) openGap() { p.gap = p.n.L.Now().Add(gapOpen) }
+
+// chatTurn says how long a line of chat has to wait for its turn, 0 if that is
+// now. In a busy chat several wait for every moment that the channel is free,
+// and for a second nobody notices that another has begun: they all started
+// together and nobody read any of them. So each has its own moment, counted
+// from when the channel came free. The last frame that all have heard says who
+// is first, so that it is another every time.
+func (p *port) chatTurn(t *txItem) time.Duration {
+	n, now := p.n, p.n.L.Now()
+	all := append(n.chatOthers(), n.Cfg.Call)
+	// In an order drawn from that frame, so that two who do not know of the
+	// same stations still agree on which of them goes first.
+	draw := func(a Addr) uint32 {
+		return crc32.ChecksumIEEE(a[:]) * (p.refID*2 + 1) >> 8
+	}
+	slices.SortFunc(all, func(a, b Addr) int { return cmp.Compare(draw(a), draw(b)) })
+	if p.between() {
+		all = slices.DeleteFunc(all, func(a Addr) bool { return a == p.navFrom || a == p.navTo })
+	}
+	i := slices.Index(all, n.Cfg.Call)
+	if i < 0 || len(all) < 2 {
+		return 0
+	}
+	free := p.freeAt
+	if p.lastAir.After(free) {
+		free = p.lastAir
+	}
+	if p.quiet.After(free) {
+		free = p.quiet // the last one still lets go of its transmitter until then
+	}
+	if t.f.Type == TData {
+		return max(0, free.Add(2*gapSlot+gapMore).Sub(now)) // whoever has a line goes first
+	}
+	round := time.Duration(len(all)) * gapSlot
+	at := time.Duration(i)*gapSlot + 50*time.Millisecond
+	late := (now.Sub(free) - at) % round
+	if late < 0 {
+		return -late
+	}
+	if late < gapLate {
+		return 0
+	}
+	return round - late
+}
+
+// ownMoment says whether a frame waits for its own moment: while lines come
+// thick and fast chat does, and calls, and mail that begins or had no answer.
+func (p *port) ownMoment(t *txItem) bool {
+	if t.prio == prioAck || t.quick || p.n.netPort() != p || !p.n.chatRushed() {
+		return false
+	}
+	switch t.f.Type {
+	case TChat:
+		return true
+	case THello:
+		return t.f.Next == Everyone
+	case TData:
+		return t.f.Src == p.n.Cfg.Call && (p.lost > 0 || !p.mailEnd.IsZero() || p.n.L.Now().Sub(p.lastMail) > 6*time.Second)
+	}
+	return false
+}
+
+// bundle puts other lines of ours that wait for the channel in the same frame:
+// it is as long on the air with two as with one.
+func (p *port) bundle(t *txItem) {
+	n := p.n
+	mine := func(q *txItem) bool {
+		return q.f.Type == TChat && q.make == nil && q.f.Signed && q.f.Src == n.Cfg.Call && len(q.f.Payload) > 0 && q.f.Payload[0] == chatLine
+	}
+	if !mine(t) || !n.netAble() || !n.netRead() {
+		return
+	}
+	rec := func(f *Frame) []byte {
+		b := append(append([]byte(nil), f.Src[:]...), 0, 0, 0, 0, f.Hops, 0, 0)
+		binary.BigEndian.PutUint32(b[7:], f.ID)
+		binary.BigEndian.PutUint16(b[12:], uint16(len(f.Payload)))
+		return append(b, f.Payload...)
+	}
+	b, with := append([]byte{chatPack, 0x10, 0}, rec(t.f)...), []*txItem{t}
+	ref := func(f *Frame) chatRef { return chatRef{f.Src, binary.BigEndian.Uint32(f.Payload[2:])} }
+	lines := []chatRef{ref(t.f)}
+	for _, q := range slices.Concat(p.q, p.rides) {
+		if q == t || !mine(q) || HeaderSize+len(b)+recHead+len(q.f.Payload) > packRoom {
+			continue
+		}
+		b, with, lines = append(b, rec(q.f)...), append(with, q), append(lines, ref(q.f))
+	}
+	if len(with) < 2 {
+		return
+	}
+	gone := func(q *txItem) bool { return q != t && slices.Contains(with, q) }
+	p.q, p.rides = slices.DeleteFunc(p.q, gone), slices.DeleteFunc(p.rides, gone)
+	done := make([]func(bool), len(with))
+	for i, q := range with {
+		done[i] = q.done
+	}
+	t.f = &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b, lines: lines}
+	t.done = func(ok bool) {
+		for _, d := range done {
+			if d != nil {
+				d(ok)
+			}
+		}
+	}
+}
+
+// chatRushed says whether lines come so thick and fast that several are likely
+// to be waiting for the same gap.
+func (n *Node) chatRushed() bool {
+	now, met, p := n.L.Now(), n.ct.net.met, n.netPort()
+	again := !met.IsZero() && now.Sub(met) < netRush
+	if len(n.chatOthers()) < 2 || p != nil && !n.netAble() {
+		return false // two take turns by themselves, and an older station does not take part in this
+	}
+	if p == nil || p.lastMail.IsZero() || now.Sub(p.lastMail) > time.Minute {
+		return again && n.chatLately() > 5 // without mail the one who leads sees to it, and sooner
+	}
+	return again || n.chatLately() > 3
+}
+
+// chatLately counts the lines of the last half minute.
+func (n *Node) chatLately() (k int) {
+	for _, l := range n.ct.lines {
+		if n.L.Now().Sub(l.wrote) < 30*time.Second {
+			k++
+		}
+	}
+	return
+}
+
+// unsaid looks at an acknowledgement of mail between two others, from one who
+// names in it the lines that have come. One of ours that went out before and is
+// not in it met another: it goes again.
+func (n *Node) unsaid(f *Frame) {
+	if f.Type != TAck || len(f.Payload) < 7 || !n.readsAcks(f.Prev) {
+		return
+	}
+	now := n.L.Now()
+	for _, l := range n.ct.lines {
+		if !l.Mine || l.due || l.tries == 0 || l.tries > 4 || l.went.IsZero() || now.Sub(l.went) < 4*time.Second || l.Passed != None || len(l.Heard) > 0 || l.net != 0 || now.Sub(l.wrote) > chatStale {
+			continue
+		}
+		l.due, l.went = true, time.Time{}
+		n.ct.net.met = now
+		n.chatTransmit(l, true)
 	}
 }
