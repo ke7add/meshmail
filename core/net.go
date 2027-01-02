@@ -175,6 +175,9 @@ func (n *Node) netPort() *port {
 // netMail says whether mail is moving, here or between two others: then there
 // are no turns, and chat goes along with it or in the gaps it leaves.
 func (n *Node) netMail(p *port) bool {
+	if p == nil {
+		return true // no radio may send now, so there are no turns either
+	}
 	return n.mailMoving(p) || p.rideSoon() && !(n.chatRushed() && n.L.Now().Sub(p.lastMail) > 12*time.Second) || p.between()
 }
 
