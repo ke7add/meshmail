@@ -1018,11 +1018,22 @@ func (n *Node) chatPassOn(f *Frame) bool {
 	return true
 }
 
+// passesOn says whether this line of somebody else waits here to go on.
+func (p *port) passesOn(g *Frame) bool {
+	same := func(t *txItem) bool {
+		return t.make == nil && t.f.Type == TChat && t.f.Src == g.Src && len(t.f.Payload) >= 6 && len(g.Payload) >= 6 && string(t.f.Payload[:6]) == string(g.Payload[:6])
+	}
+	return slices.ContainsFunc(p.q, same) || slices.ContainsFunc(p.rides, same)
+}
+
 // chatRelayAll passes a frame on by itself.
 func (n *Node) chatRelayAll(g *Frame) {
 	now, line := n.L.Now(), len(g.Payload) > 0 && g.Payload[0] == chatLine
 	n.after(n.jitter(200, 1500), func() {
 		for _, p := range n.chatPorts(true) {
+			if line && p.passesOn(g) {
+				continue // its writer has sent it again, and it waits here already
+			}
 			n.Relayed++
 			if line {
 				// Someone is waiting to read it, and it has done its waiting

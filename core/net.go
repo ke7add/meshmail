@@ -679,7 +679,9 @@ func (n *Node) netScatter() {
 		case r.l != nil:
 			r.l.net = 0
 			n.chatTransmit(r.l, r.l.tries > 0)
-		case r.line && !r.named && n.L.Now().Sub(r.at) < chatStale:
+		case r.line && !r.named && n.L.Now().Sub(r.at) < chatStale && (n.isRepeater() || n.netSplit()):
+			// Where everyone hears everyone this is needed only with turns. Up
+			// to seven such lines stood ahead of a new one for a minute.
 			n.chatRelayAll(r.f)
 		}
 	}

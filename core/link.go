@@ -419,6 +419,11 @@ func (p *port) enqueue(t *txItem) {
 		// that was waiting for the channel once kept it back for seconds.
 		i--
 	}
+	if own := func(t *txItem) bool { return t.f.Src == p.n.Cfg.Call }; t.f.Type == TChat && t.make == nil && own(t) {
+		for i > 0 && p.q[i-1].prio == t.prio && p.q[i-1].f.Type == TChat && p.q[i-1].make == nil && !own(p.q[i-1]) {
+			i-- // a line of our own goes ahead of those we pass on
+		}
+	}
 	p.q = append(p.q, nil)
 	copy(p.q[i+1:], p.q[i:])
 	p.q[i] = t
