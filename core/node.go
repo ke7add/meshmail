@@ -206,6 +206,9 @@ type Node struct {
 	straight map[Addr]time.Time // stations HF is used for until then, because the way around it failed
 	lastDir  map[Addr]time.Time
 	xfers    map[MailID]*xfer
+	hasKey   map[Addr]bool // stations that have taken mail of ours, and so our key
+	tell     map[Addr]bool // stations to tell in the next receipt how we read mail
+	wantsKey map[Addr]bool // stations that could not read mail of ours without our key
 	rxs      map[rxKey]*rxMail
 
 	helloTimer *Timer
@@ -270,7 +273,7 @@ func NewNode(l *Loop, cfg Config, st *Store, ports []Port, seed int64) *Node {
 		seen: map[uint64]time.Time{}, nb: map[Addr]*Neighbor{}, atch: map[Addr]time.Time{}, answered: map[Addr]time.Time{},
 		dir: map[Addr]dirRec{}, routes: map[Addr]*Route{}, adv: map[Addr]map[Addr]advert{},
 		fd: map[Addr]advert{}, learn: map[Addr]learned{}, finds: map[Addr]*find{}, straight: map[Addr]time.Time{}, wanted: map[Addr]uint32{},
-		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}, brief: map[Addr]bool{}}
+		lastDir: map[Addr]time.Time{}, xfers: map[MailID]*xfer{}, hasKey: map[Addr]bool{}, wantsKey: map[Addr]bool{}, tell: map[Addr]bool{}, rxs: map[rxKey]*rxMail{}, pend: map[Addr]*pendDir{}, met: map[Addr]time.Time{}, pos: map[Addr]*heardPos{}, brief: map[Addr]bool{}}
 	n.nextID = n.rng.Uint32()
 	n.savedStamp, n.distrusted, n.asked, n.KeyChanged = map[string]uint32{}, map[Addr]time.Time{}, map[Addr]time.Time{}, map[Addr]time.Time{}
 	n.lastStamp = st.State.Stamp

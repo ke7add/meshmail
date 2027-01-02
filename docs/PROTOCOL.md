@@ -71,7 +71,7 @@ line feed between them. The `aprs` may become the name of another network later.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
-| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header" | flags 64, 128 |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header", 64 "reads squeezed mail by the second method too" | flag 128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
@@ -296,6 +296,66 @@ it was of a in a is a to a and I I have I think that the as well as one of the a
 be able to there is there are they are you are we are I am this is which is that is will be would be has been
 have been , and , but . The . This . It . We . I . If . There
 ```
+
+### The second method
+
+From 0.3.30. It takes about a third fewer bytes again. A station says that it reads it
+with flag 64 next to flag 2, in its acknowledgements and in the three bytes after a receipt
+(`Z`, 66, 0). A station that says only 2 gets the first method. A receipt sent in place of an acknowledgement
+(TStatus 1 under the piece's own number) has the same three bytes after how well the piece was heard, but only when it goes to a
+station that has said it reads this method and still sends its mail another way: older ones would misread the receipt. It hides nothing either: what follows is all it takes, and
+[unsqueeze.py](unsqueeze.py) is a reader written from it that needs nothing else of SkyHop73 than the word list.
+
+| Bytes | What |
+|---|---|
+| 1 | `Z` |
+| 1 | 2: this method and its word list |
+| 1 | the kind of mail (0-15), and flags: 16 the author's key is left out, 32 the author is the station that sends these pieces (Src of the frames), 64 it is for the station they are sent to (Dst). 128 is refused |
+| 64 | the author's signature |
+| 32 | the author's key, without flag 16 |
+| 4 | the time |
+| 7 | the author, without flag 32 |
+| 7 | the addressee, without flag 64 |
+| 8 | the message it is about, if the kind is not 0 |
+| 1, 2 | the length in bytes of the subject and of the text |
+| the rest | the subject and the text, one after the other, squeezed |
+
+The number of the message is not in it, because every piece begins with it. The plain
+message is put together again from all this, and its signature is checked as always. The key is left
+out only when flag 32 is set and the receiver has acknowledged a signed hello or a message that carried it. If it
+has no key on file, or another, it answers that the message was damaged and the message goes again with the key; after
+that, plain.
+
+**How the text is squeezed.** All numbers are whole, divisions drop the fraction, and `>>` rounds down.
+Unsigned 32-bit numbers wrap. Text is taken bit by bit, each byte from its highest bit. For
+each bit both ends work out `p`, the chance in 1/4096 that it is a 1.
+
+- *Coder.* `lo` = 0, `hi` = 2^32-1. `mid = lo + ((hi-lo) * p >> 12)`. A 1 sets `hi = mid`, a 0 sets `lo = mid+1`. While
+  the highest bytes of both are the same, that byte is sent, and `lo` takes in a byte of 0 and `hi` one of 255. At the end come the fewest
+  bytes that, followed by zeros, lie from `lo` to `hi`. The reader takes a 1 where its four bytes are at most `mid`.
+- *Hash.* `H(a,b)`: `h = a*0x2F0B4C47 + b*0x9E3779B1 + 0x01234567`, then `h xor (h>>15)`.
+- *Squash and stretch.* `squash(x)` for x from -2047 to 2047 lies on straight lines between the 33 values
+  1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094
+  at -2048, -1920, and so on by 128, with 64 added before the division by 128. `stretch(p)` is the lowest x with `squash(x) >= p`, or 2047.
+- *Contexts.* After each byte, ten: 0 is always 0; 1 to 6 are `h = H(h+o, c+1)` for o from 1 to 6, starting from h = 0, where c is the o-th byte back (0 if there is none);
+  7 is `H(w0, 77)`; 8 is `H(w0, w1+99)`; 9 is `H(w1, w2 + H(w0, 5))`. `w0` is the word under way: `w0 = H(w0, c)` for each letter (made small), apostrophe and byte from 128.
+  Any other byte after a word moves w1 to w2 and w0 to w1 and sets w0 to 0.
+- *Places.* Each context has a memory of 2^17 places with a chance (of 65536, at first 32768), a count and a check byte, both at first 0. With `c0` a 1 followed by the bits so far of this byte,
+  `h = H(context + i*0x3D4D51CB, c0)`; the place is `h>>15` and the check is the low byte of h. For contexts 2 to 9, if the check is another, the place with its lowest bit turned over is tried;
+  if that is another's too, the one of the two seen less often (the first if equal) is emptied and taken.
+- *Opinions.* Two from each place, 0 if its count is 0: `stretch(P)` and `(P-2048) * min(count,16) / 16`, with P its chance `>>4`. Two from the repeat (below). Last, 256.
+- *Repeat.* A table of 2^16 holds where each run of five bytes last ended (run `H(h,b)` over them from h = 0, `>>16`). When no repeat is held, the place found is compared backwards, to 60 bytes at most, and held if 4 or more are the same.
+  It says that the next bit is the one that stood there, as long as the bits of this byte agree. `T` is its trust (at first 32768, one for each length below 16 and then for each 4 more, to 31), `>>4`: the opinions are `max(stretch(T),0)` and `T-2048`, turned negative for a 0.
+  After the bit, trust gains `(65535-trust)>>6` if it was right and loses `trust>>6` if not, and then the repeat is over.
+- *Weighing.* Three sets of 23 weights, at first 10000, are chosen by c0, by the last byte, and by `(L*3+R)*8 + bits so far`, where L is the highest of contexts 1 to 6 whose place has a count, and R is 0 without a repeat, 1, or 2 if it is longer than 15.
+  Each gives x = the sum of weight times opinion, `>>16`, kept within 2047 either way. `p = squash((x1+x2+x3)/3)`, kept from 1 to 4095.
+- *Learning.* With y the bit, each weight gains `(opinion * (y*4096 - squash(x)) * 6 + 8192) >> 14`. Each place's chance gains `(y*65535 - chance) * (655360/(10*count+13)) >> 16`, and its count goes up by one, to 60 at most.
+
+Before a message both ends take in the word list `core/words2.txt` in the same way, without coding it. It is 39,284 bytes long and may never change. Its SHA-256 is
+`e0c0366d41db4f33645b1603be6b3108eb4fcfa9414fd582422cd38f9c98192a`. It holds the words of the first list, sentences of the kind hams send, and phrases that at least eight
+different people used on public mailing lists.
+
+A receiver refuses a text longer than 64 times its squeezed bytes and 64 more, so that a short frame from a stranger can not keep it busy. A sender uses the first method for such a message, and wherever that is shorter.
 
 ## Turns for mail
 

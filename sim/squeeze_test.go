@@ -119,3 +119,25 @@ func TestSqueezedFarMail(t *testing.T) {
 		t.Errorf("only %d messages went squeezed", squeezed)
 	}
 }
+
+// TestSqueezeOneWay: mail that only ever goes one way, each message in one
+// piece. Its receipts stand in for the acknowledgements that say how a station
+// reads mail, so in 0.3.29 the sender could go on for ever without knowing.
+func TestSqueezeOneWay(t *testing.T) {
+	b := newBench(t, 1)
+	b.add("QK1AAA", core.Client, 0, 0, Local)
+	b.add("QK2BBB", core.Client, 1, 0, Local)
+	b.run(15 * time.Minute)
+	b.st["QK1AAA"].State.Squeeze, b.st["QK1AAA"].State.Mixed = nil, nil // whatever calls have told it
+	c := b.forms()
+	for i := 0; i < 5; i++ {
+		it := b.send("QK1AAA", "QK2BBB", longLetter)
+		if _, ok := b.until(10*time.Minute, func() bool { return it.Status == core.Delivered }); !ok {
+			t.Fatal(steps(it))
+		}
+		b.run(5 * time.Second)
+	}
+	if to := core.MustAddr("QK2BBB"); c.plain[to] > 2 || c.squeezed[to] < 3 {
+		t.Errorf("still plain: %v", c)
+	}
+}

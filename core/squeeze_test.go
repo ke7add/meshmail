@@ -38,7 +38,7 @@ func TestSqueeze(t *testing.T) {
 			t.Error("squeezing made it bigger")
 		}
 		for _, form := range [][]byte{plain, s} {
-			trail, m, err := openMail(append([]byte{1, 1, 2, 3, 4, 5, 6, 7}, form...))
+			trail, m, err := openMail(append([]byte{1, 1, 2, 3, 4, 5, 6, 7}, form...), sentBy{})
 			if err != nil || len(trail) != 1 || m.ID != it.Mail.ID || m.Body != body || !bytes.Equal(m.Encode(), plain) {
 				t.Errorf("%d characters did not come back whole: %v", len(body), err)
 			}
@@ -62,24 +62,24 @@ func TestSqueezeHostile(t *testing.T) {
 	}
 	bomb := pack(make([]byte, 50_000_000))
 	t.Logf("50 MB of nothing in %d bytes", len(bomb))
-	if got, err := unsqueezed(bomb); err == nil || got != nil {
+	if got, err := unsqueezed(bomb, sentBy{}); err == nil || got != nil {
 		t.Errorf("a bomb gave %d bytes", len(got))
 	}
-	if n := testing.AllocsPerRun(3, func() { unsqueezed(bomb) }); n > 200 {
+	if n := testing.AllocsPerRun(3, func() { unsqueezed(bomb, sentBy{}) }); n > 200 {
 		t.Errorf("%v allocations for a bomb", n)
 	}
 	good := squeezed(mailTo(t, a, MustAddr("QK2BBB"), letter).Mail.Encode())
-	if _, err := unsqueezed(append(bytes.Clone(good), 0)); err == nil {
+	if _, err := unsqueezed(append(bytes.Clone(good), 0), sentBy{}); err == nil {
 		t.Error("taken with something after its end")
 	}
 	for i := range good {
-		if _, _, err := openMail(append([]byte{0}, good[:i]...)); err == nil {
+		if _, _, err := openMail(append([]byte{0}, good[:i]...), sentBy{}); err == nil {
 			t.Fatalf("taken when cut short at %d", i)
 		}
 		for bit := 0; bit < 8; bit++ {
 			bad := bytes.Clone(good)
 			bad[i] ^= 1 << bit
-			if _, m, err := openMail(append([]byte{0}, bad...)); err == nil && m.Body != letter {
+			if _, m, err := openMail(append([]byte{0}, bad...), sentBy{}); err == nil && m.Body != letter {
 				t.Fatalf("taken, changed, with bit %d of byte %d wrong", bit, i)
 			}
 		}
@@ -90,7 +90,7 @@ func TestSqueezeHostile(t *testing.T) {
 		rng.Read(b)
 		b[0] = 0
 		b[1] = squeezeMark
-		openMail(b)
+		openMail(b, sentBy{})
 	}
 }
 
@@ -105,7 +105,7 @@ func TestSqueezeForms(t *testing.T) {
 	if !bytes.Equal(x.pack(), plain) {
 		t.Fatal("squeezed for a station that has said nothing")
 	}
-	a.noteSqueeze(b, true)
+	a.noteSqueeze(b, ackSqueeze)
 	if !bytes.Equal(x.pack(), plain) {
 		t.Fatal("the form changed while it was under way")
 	}
@@ -120,7 +120,7 @@ func TestSqueezeForms(t *testing.T) {
 	if x.plainAgain() {
 		t.Fatal("it would be sent for ever")
 	}
-	a.noteSqueeze(b, true)
+	a.noteSqueeze(b, ackSqueeze)
 	if p := (&xfer{n: a, it: mailTo(t, a, b, "Hi"), target: b}).pack(); len(p) > ShortFrame {
 		t.Fatal("a short one grew")
 	}
@@ -129,7 +129,7 @@ func TestSqueezeForms(t *testing.T) {
 // TestSqueezeNotOutside: relays have to see that mail came from the internet.
 func TestSqueezeNotOutside(t *testing.T) {
 	a, b := signNode(t, "QK1AAA"), MustAddr("QK2BBB")
-	a.noteSqueeze(b, true)
+	a.noteSqueeze(b, ackSqueeze)
 	it := mailTo(t, a, b, "@from aprs KE7ADD-4 01\n"+letter)
 	it.Box = Held
 	p := append(make([]byte, 10), 0)

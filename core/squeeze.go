@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/flate"
 	_ "embed"
+	"encoding/binary"
+	"errors"
 	"io"
 	"strings"
 )
@@ -23,8 +25,10 @@ import (
 
 const (
 	ackSqueeze  = 2   // in an acknowledgement's seventh byte: reads squeezed mail
+	ackMixed    = 64  // the same, and the second method too
 	squeezeMark = 'Z' // in place of the 'M' a plain message starts with
 	squeezeKind = 1   // the method and the word list; another of either gets another number
+	mixedKind   = 2   // the second method: see mix.go and mixedMail
 
 	// The most a squeezed message may hold: every field at its longest. More
 	// than this is never unpacked, whatever a piece from a stranger claims.
@@ -60,9 +64,12 @@ func squeezed(plain []byte) []byte {
 }
 
 // unsqueezed gives mail as Encode makes it from either form.
-func unsqueezed(b []byte) ([]byte, error) {
+func unsqueezed(b []byte, by sentBy) ([]byte, error) {
 	if len(b) == 0 || b[0] != squeezeMark {
 		return b, nil
+	}
+	if len(b) > 1 && b[1] == mixedKind {
+		return unmixedMail(b[2:], by)
 	}
 	if len(b) < 2+mailSeal || b[1] != squeezeKind {
 		return nil, errMail
@@ -75,9 +82,106 @@ func unsqueezed(b []byte) ([]byte, error) {
 	return append(text, b[2:2+mailSeal]...), nil
 }
 
+// sentBy is what the frames that bring a message say of it, and what this
+// station knows of who wrote it. The second method does not say it again.
+type sentBy struct {
+	id       MailID
+	from, to Addr
+	key      []byte // the key on file for the station that sends it
+}
+
+// What the first byte of a message in the second form says, next to its kind.
+const (
+	mixNoKey = 16  // the author's key is left out: the receiver has it on file
+	mixFrom  = 32  // the author is the station that sends it
+	mixTo    = 64  // it is for the station that it is sent to
+	mixSpare = 128 // refused, so that it can come to mean something
+)
+
+// mixedMail gives mail in the second squeezed form, or nil if it does not go
+// into it. Besides a better method for the text, it leaves out what the far
+// end knows already: a short message is mostly that.
+func mixedMail(m *Mail, by sentBy, noKey bool) []byte {
+	text := append([]byte(m.Subject), m.Body...)
+	if m.Kind > 15 || len(m.Subject) > 255 || len(m.Body) > 65535 || m.ID != by.id {
+		return nil
+	}
+	flags := m.Kind
+	if noKey = noKey && m.From == by.from; noKey {
+		flags |= mixNoKey
+	}
+	if m.From == by.from {
+		flags |= mixFrom
+	}
+	if m.To == by.to {
+		flags |= mixTo
+	}
+	b := append([]byte{squeezeMark, mixedKind, flags}, m.Sig...)
+	if !noKey {
+		b = append(b, m.Key...)
+	}
+	b = binary.BigEndian.AppendUint32(b, uint32(m.Time))
+	if flags&mixFrom == 0 {
+		b = append(b, m.From[:]...)
+	}
+	if flags&mixTo == 0 {
+		b = append(b, m.To[:]...)
+	}
+	if m.Kind != KindMail {
+		b = append(b, m.Ref[:]...)
+	}
+	b = append(b, byte(len(m.Subject)))
+	b = binary.BigEndian.AppendUint16(b, uint16(len(m.Body)))
+	packed := mixedText(text)
+	if len(text) > mixMost*(len(packed)+1) {
+		return nil // one letter over and over: DEFLATE does well enough
+	}
+	return append(b, packed...)
+}
+
+// errNoKey is mail whose author's key was left out and is not on file here.
+var errNoKey = errors.New("its author's key is not on file")
+
+func unmixedMail(b []byte, by sentBy) ([]byte, error) {
+	r := reader{b: b}
+	flags := r.u8()
+	if flags&mixSpare != 0 || flags&mixNoKey != 0 && flags&mixFrom == 0 {
+		return nil, errMail
+	}
+	m := &Mail{Kind: flags & 15, ID: by.id, From: by.from, To: by.to, Key: by.key}
+	m.Sig = r.take(64)
+	if flags&mixNoKey == 0 {
+		m.Key = r.take(32)
+	}
+	m.Time = int64(r.u32())
+	if flags&mixFrom == 0 {
+		m.From = r.addr()
+	}
+	if flags&mixTo == 0 {
+		m.To = r.addr()
+	}
+	if m.Kind != KindMail {
+		copy(m.Ref[:], r.take(8))
+	}
+	k := int(r.u8())
+	n := int(r.u16())
+	if r.bad {
+		return nil, errMail
+	}
+	if len(m.Key) != 32 {
+		return nil, errNoKey
+	}
+	text, err := unmixedText(r.b, k+n)
+	if err != nil {
+		return nil, errMail
+	}
+	m.Subject, m.Body = string(text[:k]), string(text[k:])
+	return m.Encode(), nil
+}
+
 // openMail takes apart what the pieces of a message make up: the mailboxes
 // that have kept it, and the message.
-func openMail(blob []byte) ([]Addr, *Mail, error) {
+func openMail(blob []byte, by sentBy) ([]Addr, *Mail, error) {
 	r := reader{b: blob}
 	var trail []Addr
 	for k := int(r.u8()); k > 0 && !r.bad; k-- {
@@ -86,7 +190,7 @@ func openMail(blob []byte) ([]Addr, *Mail, error) {
 	if r.bad {
 		return nil, nil, errMail
 	}
-	b, err := unsqueezed(r.b)
+	b, err := unsqueezed(r.b, by)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -94,81 +198,144 @@ func openMail(blob []byte) ([]Addr, *Mail, error) {
 	return trail, m, err
 }
 
+// open is openMail for what one station's pieces to this one make up.
+func (n *Node) open(from Addr, id MailID, blob []byte) ([]Addr, *Mail, error) {
+	return openMail(blob, sentBy{id, from, n.Cfg.Call, n.Store.State.Contacts[from.String()]})
+}
+
 // ackFlags is the last byte of an acknowledgement.
 func (n *Node) ackFlags() byte {
 	if n.Cfg.Plain {
 		return ackRides | n.saysBrief(ackBrief)
 	}
-	return ackRides | ackSqueeze | n.saysBrief(ackBrief)
+	return ackRides | ackSqueeze | ackMixed | n.saysBrief(ackBrief)
 }
 
-// noteSqueeze remembers whether a station reads squeezed mail. It is kept
-// over a restart, and taken back when the station has gone to a version that
-// does not.
-func (n *Node) noteSqueeze(a Addr, reads bool) {
+// noteSqueeze remembers how a station reads mail, by the flags it sent. It is
+// kept over a restart, and taken back when the station has gone to a version
+// that does not.
+func (n *Node) noteSqueeze(a Addr, flags byte) {
 	s := &n.Store.State
-	if s.Squeeze[a.String()] == reads {
-		return
+	one := noteIn(&s.Squeeze, a, flags&ackSqueeze != 0)
+	two := noteIn(&s.Mixed, a, flags&ackSqueeze != 0 && flags&ackMixed != 0)
+	if one || two {
+		n.Store.SaveState()
 	}
-	if !reads {
-		delete(s.Squeeze, a.String())
+}
+
+func noteIn(set *map[string]bool, a Addr, is bool) (changed bool) {
+	if (*set)[a.String()] == is {
+		return false
+	}
+	if !is {
+		delete(*set, a.String())
 	} else {
-		if s.Squeeze == nil {
-			s.Squeeze = map[string]bool{}
+		if *set == nil {
+			*set = map[string]bool{}
 		}
-		s.Squeeze[a.String()] = true
+		(*set)[a.String()] = true
 	}
-	n.Store.SaveState()
+	return true
 }
 
 // pack gives a message in the form it takes to the station it is going to.
-// It keeps that form for as long as it is tried there: pieces of the two
-// forms do not go together.
+// It keeps that form for as long as it is tried there: pieces of two forms
+// do not go together.
 func (x *xfer) pack() []byte {
-	it, a := x.it, x.target
-	plain := it.Mail.Encode()
+	it, a, n := x.it, x.target, x.n
 	form := it.form[a]
 	if form == 0 {
 		form = formPlain
-		// A message that fits the smallest frame gains nothing. One that came
-		// from the internet stays readable to relays, which keep it off HF.
-		if !it.fromOutside() && !x.n.Cfg.Plain && x.n.Store.State.Squeeze[a.String()] && len(plain) > ShortFrame/2 {
+		// One that came from the internet stays readable to relays, which
+		// keep it off HF. A message that fits the smallest frame gains
+		// nothing by the first method.
+		switch {
+		case it.fromOutside() || n.Cfg.Plain:
+		case n.Store.State.Mixed[a.String()]:
+			form = formMixed
+			if nb := n.nb[a]; it.Mail.From == n.Cfg.Call && !n.wantsKey[a] && (n.hasKey[a] || nb != nil && nb.introduced) {
+				form = formNoKey // it has our key from earlier mail or from our signed hello
+			}
+		case n.Store.State.Squeeze[a.String()] && len(it.Mail.Encode()) > ShortFrame/2:
 			form = formSqueezed
 		}
-		if it.form == nil {
-			it.form = map[Addr]byte{}
+		x.goAs(form)
+	}
+	if x.packed != nil && x.packedAs == form && x.packedFor == a {
+		return x.packed // it is asked for again whenever the message is cut anew
+	}
+	b := it.Mail.Encode()
+	if form >= formMixed {
+		c := mixedMail(it.Mail, sentBy{id: it.Mail.ID, from: n.Cfg.Call, to: a}, form == formNoKey)
+		if d := squeezed(b); c == nil || len(d) < len(c) {
+			c = d
 		}
-		it.form[a] = form
+		b = c
+	} else if form == formSqueezed {
+		b = squeezed(b)
 	}
-	if form == formSqueezed {
-		return squeezed(plain)
+	x.packed, x.packedAs, x.packedFor = b, form, a
+	return b
+}
+
+func (x *xfer) goAs(form byte) {
+	if x.it.form == nil {
+		x.it.form = map[Addr]byte{}
 	}
-	return plain
+	x.it.form[x.target] = form
 }
 
 const (
 	formPlain = iota + 1
 	formSqueezed
+	formMixed // the second method, with the author's key
+	formNoKey // and without it
 )
 
 // plainAgain says whether a message that could not be read at the far end went
-// there squeezed, and if so sees to it that it goes plain from now on. That
-// station may have gone back to an older version.
+// there in a form that may be why, and if so sees to it that it goes in a
+// plainer one from now on. That station may have another key of ours on file,
+// or may have gone back to an older version.
 func (x *xfer) plainAgain() bool {
-	if x.it.form[x.target] != formSqueezed {
+	switch x.it.form[x.target] {
+	case formNoKey:
+		x.n.wantsKey[x.target] = true
+		x.goAs(formMixed)
+	case formMixed, formSqueezed:
+		x.goAs(formPlain)
+		x.n.noteSqueeze(x.target, 0)
+	default:
 		return false
 	}
-	x.it.form[x.target] = formPlain
-	x.n.noteSqueeze(x.target, false)
 	return true
 }
 
 // A receipt that is not sent in place of an acknowledgement, as from a station
 // further away, ends with these bytes after the signature. Nothing else of
 // that length is sent, and older versions do not read past the signature.
-var squeezeTail = []byte{squeezeMark, ackSqueeze, 0}
+var squeezeTail = []byte{squeezeMark, ackSqueeze | ackMixed, 0}
 
-func tailSays(rest []byte) bool {
+// tailSays gives the flags at the end of such a receipt, 0 if there are none.
+func tailSays(rest []byte) byte {
 	k := len(rest) - len(squeezeTail)
-	return (k == 0 || k == 64 || k == 32+64) && rest[k] == squeezeMark && rest[k+1]&ackSqueeze != 0
+	if (k == 0 || k == 64 || k == 32+64) && rest[k] == squeezeMark {
+		return rest[k+1]
+	}
+	return 0
+}
+
+// readTail takes the same three bytes off a receipt that was sent in place of
+// an acknowledgement, where they stand after how well the piece was heard.
+func (n *Node) readTail(f *Frame) {
+	k := len(f.Payload) - len(squeezeTail)
+	if f.Next == n.Cfg.Call && f.Src == f.Prev && (k == 9+2 || k == 9+64+2 || k == 9+32+64+2) && f.Payload[8] == stAccepted && f.Payload[k] == squeezeMark {
+		n.noteSqueeze(f.Prev, f.Payload[k+1])
+		f.Payload = f.Payload[:k]
+	}
+}
+
+// isMixed says whether what the pieces made up came in the second form.
+func isMixed(blob []byte) bool {
+	at := 1 + 7*int(blob[0])
+	return len(blob) > at+1 && blob[at] == squeezeMark && blob[at+1] == mixedKind
 }
