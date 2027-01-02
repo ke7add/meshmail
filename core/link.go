@@ -40,6 +40,10 @@ type txItem struct {
 	prio      int
 	quick     bool // relaying at once, so go ahead of other stations
 	duo       bool // chat between just two, which take turns
+	sturdy    bool // no quick mode for it: one was not heard
+	answer    bool // it goes in place of an acknowledgement, and whoever asked keeps quiet for it
+	came      bool // something came after this question, so its answer was most likely sent and not heard
+	gave      bool // and that has been waited for
 	timed     bool // it starts at a time that was picked to follow the others
 	tries     int
 	probe     bool // a link test: sent once, and no blame if it is not answered
@@ -465,6 +469,8 @@ func (p *port) kick() {
 	switch {
 	case t.prio == prioAck || t.rode:
 		gap = 50 * time.Millisecond
+	case t.answer && p.lost > 0 && p.lost <= 2 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second:
+		gap = p.n.jitter(50, 300)
 	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next):
 		// Only the two of us are about, so an unanswered frame met either
 		// noise or a frame that the other station sent at the same moment.
@@ -729,6 +735,9 @@ func (p *port) resendTime() time.Duration {
 // when its piece comes again: the sender has not heard it. A plain
 // acknowledgement would leave the sender waiting for the answer.
 func (p *port) sayAgain(f *Frame) bool {
+	if p.askedAgain(f) {
+		return true
+	}
 	t := p.waiting
 	if t == nil || t.f.Type != TStatus || t.f.ID != f.ID || t.f.Next != f.Prev {
 		return false
@@ -785,7 +794,7 @@ func (p *port) transmit(t *txItem) {
 		// a short message and its receipt then take half the time on the
 		// air. First try only; a repeat goes the sturdy way.
 		t.fastSmall = false
-		if lk := n.link(p, t.f.Next); unicast && !t.big && !t.probe && t.tries == 0 && t.f.Type != THello && t.f.Type != TAck && lk != nil && n.L.Now().After(lk.NoQuick) {
+		if lk := n.link(p, t.f.Next); unicast && !t.big && !t.probe && !t.sturdy && t.tries == 0 && t.f.Type != THello && t.f.Type != TAck && lk != nil && n.L.Now().After(lk.NoQuick) {
 			if step := n.rung(p, t.f.Next); step >= r.FastStep() || step >= 1 && len(data) <= r.Quick() {
 				t.wide, t.fastSmall = true, true
 			}
@@ -859,6 +868,9 @@ func (p *port) transmit(t *txItem) {
 			if nb := n.nb[t.f.Next]; isList(t.f) && t.f.Next == t.f.Dst && nb != nil && nb.Caps&capResend != 0 {
 				d += p.resendTime()
 			}
+			if t.came, t.gave = false, false; t.f.Type == TBoard {
+				p.watchFor(t)
+			}
 			p.waitTm = n.after(d, func() { p.noAnswer(t, 0) })
 		} else if t.done != nil {
 			t.done(true)
@@ -882,10 +894,16 @@ func (p *port) overheard(f *Frame) {
 		p.kick()
 		return
 	}
-	if t == nil || f.Prev != t.f.Next || f.ID != t.f.ID {
+	if t != nil && p.otherAnswer(t, f) {
 		return
 	}
-	if f.Type == TAck {
+	if t == nil || f.Prev != t.f.Next || f.ID != t.f.ID && !answers(f, t.f) {
+		p.answeredLate(f)
+		return
+	}
+	if answers(f, t.f) {
+		// The list or the bulletin that it asked for.
+	} else if f.Type == TAck {
 		if f.Next != p.n.Cfg.Call || f.Dst != t.f.Src {
 			return
 		}
@@ -949,8 +967,19 @@ func (p *port) noAnswer(t *txItem, checks int) {
 	if p.waiting != t {
 		return
 	}
-	if p.m.Busy() && checks < 20 || p.sending {
+	most := 20
+	if t.f.Type == TBoard {
+		most = 45 // its answer may be a long frame
+	}
+	if p.m.Busy() && checks < most || p.sending {
 		p.waitTm = p.n.after(300*time.Millisecond, func() { p.noAnswer(t, checks+1) })
+		return
+	}
+	if t.came && !t.gave {
+		// The answer was spoilt on the way. The cloud sends it again when it
+		// has waited in vain for our receipt, and a question now would meet it.
+		t.gave = true
+		p.waitTm = p.n.after(p.answerAgain(), func() { p.noAnswer(t, 0) })
 		return
 	}
 	p.trace("unanswered", t.f, t.tries)
@@ -1211,6 +1240,7 @@ func (n *Node) LevelChangedOn(radio int) {
 		for i, lk := range nb.Links {
 			if lk != nil && (radio < 0 || radio == i) {
 				lk.TheirAt, lk.wordAt, lk.gotQuick = time.Time{}, time.Time{}, time.Time{}
+				lk.level = n.L.Now()
 				// A step that failed at the old level may do at the new one.
 				lk.bans, lk.holds, lk.loss = nil, nil, nil
 			}

@@ -74,6 +74,7 @@ line feed between them. The `aprs` may become the name of another network later.
 | TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4); from 0.3.30: 32 "reads the brief header", 64 "reads squeezed mail by the second method too" | flag 128 |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
+| TBoard question (first byte 1 or 2), after the number | from 0.3.30: a byte of flags: 1 "the answer may come in place of the acknowledgement, under the question's frame number with every bit turned over"; then how well the asker hears the cloud, as in a TAck, 0 if not lately. Older clouds read past both | flags 2-128 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
 | TPos format | 1 | |
 | TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
@@ -196,6 +197,31 @@ first and 18 for the second, by that station's own account from the last 15 minu
   quick lines that had to go again, all do for ten minutes.
 - A station that reads along says "I am here" once more if it sees receipts for
   lines it never got and has itself sent nothing for a minute.
+
+## Questions to a bulletin board
+
+A question (TBoard 1 or 2) is a byte saying which, the board's number (4) and a
+number (4). From 0.3.30 two bytes follow: flags, and how well the asker hears the
+cloud (as in a TAck; 0 is not said), so that a cloud which does not know need not
+test the link before a long answer. Older clouds do not look at them.
+
+With flag 1 the answer may go in place of the acknowledgement: the first piece of a
+list or a bulletin (TData), or a short answer (TBoard 3 to 5). It is sent at once, as
+an acknowledgement is, and its frame number is that of the question with all 32 bits
+turned over. A cloud does so only for a question that came straight from the station
+that asks, and only if nothing else waits to be sent. Otherwise it acknowledges
+the question and answers when the channel is free, as before 0.3.30.
+
+- An asker that noticed something on the channel after its question, but read nothing,
+  waits about five seconds longer before it asks again. The cloud, which has no receipt,
+  sends the answer again in that time.
+- The same question come again while the cloud waits for the receipt means that the
+  answer was not heard. The cloud sends it again, and no acknowledgement.
+- Another piece of mail from the cloud, without that number, leaves the question open.
+  It goes again only if that mail was not the answer.
+- A question may follow the last answer without the usual 4.5 seconds of silence when
+  nobody else has been heard for 15 minutes, or when the questions and answers before it
+  took less than 7 seconds together.
 
 ## Squeezed mail
 
