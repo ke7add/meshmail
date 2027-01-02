@@ -46,6 +46,7 @@ type txItem struct {
 	gave      bool // and that has been waited for
 	timed     bool // it starts at a time that was picked to follow the others
 	tries     int
+	putOff    int  // times this call has been put off
 	probe     bool // a link test: sent once, and no blame if it is not answered
 	trial     bool // a link test whose reading is not how the link is
 	big       bool // a full-size piece on a modem with speed steps
@@ -77,6 +78,7 @@ type port struct {
 	rides    []*txItem // chat waiting to go along with mail: see ride.go
 	sending  bool
 	waiting  *txItem
+	calls    map[Addr]*txItem // calls to one station that wait outside the queue: see calls.go
 	waitTm   *Timer
 	tryTm    *Timer
 	hold     time.Time // no long frames before this
@@ -569,21 +571,8 @@ func (p *port) attempt() {
 			return
 		}
 	}
-	if t.f.Type == THello && p.duoDue() {
-		// Nor may a call run into the answer to a line of chat (on the air,
-		// 1 Jan 2027): it goes when that has come.
-		p.q = p.q[1:]
-		p.n.after(p.n.jitter(3000, 5000), func() { p.enqueue(t) })
-		p.kick()
-		return
-	}
-	if t.f.Type == THello && t.f.Next != Everyone && p.n.mailMoving(p) {
-		// The same for a call to one station (a signed introduction, an
-		// answer to a call): on the air, 31 Dec 2026, three of them went out
-		// in the middle of a message and cost it 20 seconds. It goes when
-		// the mail has stopped.
-		p.q = p.q[1:]
-		p.n.after(p.n.jitter(6000, 10000), func() { p.enqueue(t) })
+	if p.callWaits(t) {
+		p.putOffCalls()
 		p.kick()
 		return
 	}
@@ -1494,8 +1483,10 @@ func (n *Node) mailMoving(p *port) bool {
 // its last one has just ended, nothing of it will follow.
 func (n *Node) mailOpen() bool {
 	now := n.L.Now()
-	if n.groupMoving() {
-		return true
+	for _, pl := range n.gr.plans {
+		if now.Sub(pl.moved) < 3*time.Minute {
+			return true
+		}
 	}
 	for _, x := range n.xfers {
 		if !x.over && !x.began.IsZero() && now.Sub(x.began) < 3*time.Minute {

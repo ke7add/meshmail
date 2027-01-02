@@ -531,6 +531,9 @@ func (n *Node) inReach() bool {
 }
 
 func (n *Node) helloTo(p *port, a Addr, ask bool) {
+	if p.hasCall(a, ask) {
+		return
+	}
 	f := &Frame{Type: THello, Hops: 1, Next: a, Src: n.Cfg.Call, Dst: a, ID: n.newID(), Payload: n.helloBytes(p, ask, true)}
 	p.enqueue(&txItem{f: f, prio: prioControl, done: func(ok bool) { n.gotOurs(a, ok) }})
 }

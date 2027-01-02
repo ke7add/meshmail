@@ -394,6 +394,7 @@ type groupPlan struct {
 	gone  map[Addr]bool
 	outs  []*groupOut
 	over  bool
+	moved time.Time // when it began, or last sent something
 }
 
 // groupStart takes a message that is about to go together with those it belongs
@@ -405,7 +406,7 @@ func (n *Node) groupStart(it *Item) bool {
 	if n.gr.busy[it.Mail.ID] {
 		return true
 	}
-	pl := &groupPlan{n: n, id: it.Group.ID, asked: map[Addr]int{}, gone: map[Addr]bool{}}
+	pl := &groupPlan{n: n, id: it.Group.ID, asked: map[Addr]int{}, gone: map[Addr]bool{}, moved: n.L.Now()}
 	for _, o := range n.Store.Items {
 		if o.Group != nil && o.Group.ID == pl.id && o.Box == it.Box && o.pending() && !n.gr.solo[o.Mail.ID] && !n.gr.busy[o.Mail.ID] && n.xfers[o.Mail.ID] == nil {
 			pl.items = append(pl.items, o)
@@ -846,6 +847,9 @@ func (s *groupOut) next() {
 		}
 		return f
 	}, done: func(ok bool) {
+		if ok {
+			s.pl.moved = n.L.Now()
+		}
 		switch {
 		case s.over:
 		case !ok:
