@@ -16,7 +16,8 @@ follows", so a type must be below 64.
 | 12 | TPos | position report, always signed | positions and iGate, from 0.3.23 |
 | 13 | TBoard | questions to a bulletin board, and its short answers | bulletin board, from 0.3.24 |
 | 14 | TChat | live chat to everyone, always signed, passed on by clouds | keyboard chat, from 0.3.26 |
-| 15-63 | - | | free |
+| 15 | TTurn | whose mail goes next, or a question for a turn; to everyone, one hop | turns for mail, from 0.3.29 |
+| 16-63 | - | | free |
 
 From 0.3.28 chat may leave in one transmission with mail, just ahead of a
 piece or of an answer. It is then marked `0x40` like a piece of a run.
@@ -70,7 +71,7 @@ line feed between them. The `aprs` may become the name of another network later.
 | Where | Taken | Free |
 |---|---|---|
 | TStatus codes | 0-5 | 6-255 |
-| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4) | flag 4 is spoken for, 16-128 |
+| TAck | the frame's number (4 bytes), how well it was heard (1), the same for the wide layout (1); from 0.3.28 a byte of flags: 1 "takes chat ahead of an answer"; from 0.3.29: 2 "reads squeezed mail"; 4 "reads turns for mail", 16 "does not hear everyone" (see "Turns for mail"), 8 "lines of chat that have come follow": count, then each a station (7) and the number of its line (4) | flags 32-128 (32 is spoken for) |
 | TUnreach reasons | 1-5 | 6-255 |
 | TBoard first byte | 1-5 | 6-255 |
 | Bulletin thread | 1-5; 0 is kept for a thread shared by all clouds | |
@@ -274,6 +275,58 @@ it was of a in a is a to a and I I have I think that the as well as one of the a
 be able to there is there are they are you are we are I am this is which is that is will be would be has been
 have been , and , but . The . This . It . We . I . If . There
 ```
+
+## Turns for mail
+
+From 0.3.29 a cloud can hand out turns for mail, when stations around it do not
+hear each other, or when people chat while mail moves. Nothing is sent about
+turns on a quiet channel, or where everyone hears everyone and nobody chats, or
+on HF, or by a cloud that hears another cloud on the same channel.
+
+**What is said** is a word of 11 bytes and up. It is the whole contents of a
+frame of type 15 (to everyone, not acknowledged, not passed on), or it stands at
+the end of an acknowledgement or of an answer to mail:
+
+| Bytes | What |
+|---|---|
+| 1 | flags: 1 the sender hands out turns (without it, this is a question for one); 2 mail stops for chat until the next word |
+| 1 | how many messages the sender has waiting |
+| 7 | whose turn it is, or all 0. In a question: the cloud that is asked |
+| 1 | how long at the most, in half seconds |
+| 1, then 2 each | the stations still waiting: the low 16 bits of the CRC-32 of the 7 bytes of each callsign |
+
+At the end of another frame its length (1 byte) and `FA F1` follow it. No signal
+report looks like that.
+
+**A station asks** after a message of its own was lost in the last minute, if
+others' mail is on the channel and the cloud was heard in the last 3 minutes. A
+question that gets no answer in about 4 seconds is asked once more. After that
+the station sends as it did before turns, for 5 minutes or until the cloud says
+something about turns.
+
+**The cloud answers** with whose turn it is. A turn is for one message, and
+ends after about 8 seconds while people chat. It is over when the receipt is sent,
+when nothing of it has been heard for a few seconds, or after the time given.
+With all 0 in place of a station and a time, the channel is free for everybody
+for that long: who wants to say something picks one of the 2-second slots in it.
+With all 0 and no time, the turns are over. A cloud that hears transmissions
+end without a whole frame, twice in 20 seconds, gives such a moment unasked.
+
+A turn holds back only the start of other mail. Acknowledgements and answers
+go as always, chat waits only while another station's turn is running, and
+everybody still listens before sending. When nothing has been heard from the
+cloud for 30 seconds, all goes as without turns.
+
+**Who reads this** shows in the flags of an acknowledgement: 4 "reads turns" (a
+cloud sets it only while it would hand them out), 16 "does not hear every station
+that is sent to here". Without flag 4 nothing is put at the end of an answer for
+that station, and it is not asked. Older versions ignore type 15.
+
+A receipt that gives the turn to somebody else is marked `0x40`: it is not
+acknowledged, and is sent again if its piece comes again.
+
+Turns are not signed, as acknowledgements are not. A forged one can delay mail
+by some seconds.
 
 ## Reading the sender's callsign
 

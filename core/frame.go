@@ -24,10 +24,11 @@ const (
 	TPos                     // where a station is, passed on for a hop or two
 	TBoard                   // a question to a bulletin board, or a short answer from one
 	TChat                    // a line of live chat, or a word about who is in it
+	TTurn                    // whose mail goes next, or a question for a turn: see floor.go
 )
 
 var typeNames = map[Type]string{THello: "hello", TAck: "ack", TRoute: "routes", TSeqReq: "route request",
-	TDir: "directory", TFind: "search", TFound: "search answer", TData: "mail", TStatus: "mail answer", TUnreach: "not reachable", TProbe: "link test", TPos: "position", TBoard: "bulletins", TChat: "chat"}
+	TDir: "directory", TFind: "search", TFound: "search answer", TData: "mail", TStatus: "mail answer", TUnreach: "not reachable", TProbe: "link test", TPos: "position", TBoard: "bulletins", TChat: "chat", TTurn: "turn"}
 
 func (t Type) String() string { return typeNames[t] }
 

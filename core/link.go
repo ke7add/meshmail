@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"maps"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -95,6 +96,7 @@ type port struct {
 	txOff    bool      // this radio only listens
 	band     Band      // which comes first; see bands.go
 	turns    bool      // it takes turns with the others that are so marked
+	fl       floor     // turns for mail on this channel
 	runTill  time.Time // pieces of a run are still leaving until then
 	upAt     time.Time // when it was last reported ready, see PortUp
 	askedAt  time.Time // when it last called everyone
@@ -434,6 +436,7 @@ func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
 	b = append(b, p.heardAs(f.Prev)...)
 	b = p.n.ackGot(append(b, p.n.ackFlags()))
+	b = p.ackTurn(f, b)
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
 }
@@ -583,6 +586,21 @@ func (p *port) attempt() {
 		p.tryTm = p.n.after(d+p.n.jitter(10, 100), p.attempt)
 		return
 	}
+	if d := p.floorWaits(t); d > 0 {
+		// Chat and the like need not wait behind it.
+		if i := slices.IndexFunc(p.q, func(q *txItem) bool { return q.f.Type == TChat || q.f.Type != TData && t.f.Type == TData }); i > 0 && t.f.Type != TChat {
+			o := p.q[i]
+			p.q = slices.Insert(slices.Delete(p.q, i, i+1), 0, o)
+			p.attempt()
+			return
+		}
+		if p.tryTm != nil && p.q[0] != t {
+			return // a question for a turn is on its way
+		}
+		p.tryTm.Stop()
+		p.tryTm = p.n.after(d, p.attempt)
+		return
+	}
 	if d := p.chatWaits(t); d > 0 {
 		p.tryTm = p.n.after(d, p.attempt)
 		return
@@ -603,7 +621,7 @@ func (p *port) attempt() {
 		// moment. Looking again at well-spread times keeps them from all
 		// starting together.
 		gap := p.n.jitter(400, 4000<<min(t.tries, 2))
-		if t.prio == prioAck || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
+		if t.prio == prioAck || p.floorOurs(t) || t.f.Type == TChat && p.n.L.Now().Before(p.gap) {
 			gap = p.n.jitter(60, 200)
 		} else if t.quick && t.tries == 0 && t.looks < 8 {
 			// The channel was handed to this station, and what it hears is
@@ -751,6 +769,7 @@ func (p *port) transmit(t *txItem) {
 	}
 	p.sending = true
 	p.sawMail(t.f)
+	p.floorStir(t.f, false)
 	p.used(p.air(len(data), t.wide))
 	n.Sent++
 	n.seen[seenKey(t.f.Src, t.f.ID)] = n.L.Now()
@@ -849,6 +868,7 @@ func (p *port) overheard(f *Frame) {
 	p.waitTm.Stop()
 	p.waiting = nil
 	p.lost = 0
+	p.floorRan(t.f)
 	report, report6 := byte(0), byte(0)
 	if f.Type == TAck && len(f.Payload) >= 5 {
 		report = f.Payload[4]
@@ -1379,6 +1399,9 @@ func (n *Node) cleanMessage(p *port, lk *Link, to Addr, pieces int) {
 // seconds alone was not enough: when a piece is lost, the gap before it is
 // sent again is longer than that.
 func (n *Node) mailMoving(p *port) bool {
+	if p.mailStops() {
+		return false // it lets people chat
+	}
 	return !p.lastMail.IsZero() && n.L.Now().Sub(p.lastMail) < 8*time.Second || n.mailOpen()
 }
 

@@ -810,6 +810,7 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 		// Like an acknowledgement it ends by saying how well the piece was heard.
 		n.folded = true
 		g := &Frame{Type: TStatus, Hops: byte(n.Cfg.HopLimit), Next: to, Src: n.Cfg.Call, Dst: to, ID: f.ID, Payload: append(append([]byte(nil), b...), p.heardAs(to)...)}
+		p.statusTurn(g, code == stAccepted)
 		p.enqueue(&txItem{f: g, prio: prioAck, done: func(ok bool) {
 			if !ok && !n.stopped {
 				try(3)
@@ -914,7 +915,7 @@ func (n *Node) onStatus(f *Frame) {
 			x.ran = true // it answers the list, so it goes without taking a turn
 		}
 		x.next()
-		n.resent = !x.over
+		n.resent = !x.over && !n.floorHolds(x.target)
 	case stAccepted:
 		if len(x.frags) >= longPieces && n.othersNear(x.target) {
 			n.leaveRoom(x.target, n.jitter(4900, 5100)) // before the next message too

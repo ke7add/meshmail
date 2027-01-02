@@ -605,6 +605,16 @@ stations that cannot hear each other. That takes about 8 seconds, and about 10 i
 miss someone when all type at once. It works when everyone in the chat has
 0.3.28 or later. With one older station among them, chat goes as it did before.
 
+**Turns for mail.** Stations that reach the same cloud often cannot hear each
+other, so each used to start sending in the middle of the other's message. Now
+the cloud says whose mail goes next. In simulation, two messages of 7500
+characters from two such stations took about 45 seconds together, and more than
+four minutes before. While people chat there, mail stops every ten seconds or so
+to let them talk: mail takes longer, and far fewer lines of chat are lost.
+Nothing changes where everyone hears everyone, on a quiet channel, or where two
+clouds hear each other. The cloud and the stations need the version after
+0.3.28. Older ones go on as before, beside the rest.
+
 **Telling mail from chat.** Each has its own sound and its own count. Mail is a
 bell that rises, chat is two low knocks. The browser tab shows both counts: mail
 in a red square on the left, chat in a round teal one on the right. Each sound

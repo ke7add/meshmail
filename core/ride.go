@@ -122,6 +122,9 @@ func (p *port) rideBefore(t *txItem) bool {
 // another, so that a piece or an answer to go with will leave it before long.
 func (p *port) mailWith(a Addr) bool {
 	n, now := p.n, p.n.L.Now()
+	if p.mailStops() {
+		return false
+	}
 	if p.lastMail.IsZero() || now.Sub(p.lastMail) > rideMost {
 		return false
 	}
