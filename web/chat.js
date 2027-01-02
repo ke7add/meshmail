@@ -26,6 +26,16 @@ function lineStatus(l) {
   return (l.status === "again" ? "Sent twice" : "Sent") + (by ? ", " + by : "") + (by ? "" : ". Nobody has said they got it" + (l.status === "again" ? "" : " yet"));
 }
 
+// A line that had to be sent again can come after the writer's next one. Within
+// three minutes each writer's lines are shown in the order they were written.
+function inOrder(ls) {
+  const out = [...ls];
+  for (let i = 1; i < out.length; i++)
+    for (let j = i, k = i - 1; k >= 0 && new Date(out[i].at) - new Date(out[k].at) < 180e3; k--)
+      if (out[k].from === out[j].from && out[k].num > out[j].num) { [out[k], out[j]] = [out[j], out[k]]; j = k; }
+  return out;
+}
+
 let C = null;
 async function chatDo(action, text) { try { await call("/api/chat", { action, text }); problem = ""; return true; } catch (e) { C.err.textContent = e.message; C.err.hidden = false; return false; } finally { last = ""; await refresh(); } }
 function chatCount() {
@@ -82,7 +92,7 @@ show.chat = {
         v.hasHF ? h("p", { class: "note" }, "HF is slow: a line takes 4 to 7 seconds there, and may be heard very far away." + (c.role ? " As a cloud, your station then also passes what it hears on VHF on to HF." : "")) : null,
         v.lines.length ? h("div", {}, btn(arm === "chat" ? "Press again to clear it" : "Clear this page", () => { if (confirmOnce("chat")) chatDo("clear"); })) : null];
     });
-    const shown = v.lines.map(l => [l.n, l.from, l.text, l.mine, l.mine ? lineStatus(l) : l.key, when(new Date(l.at) / 1000)]), key = JSON.stringify(shown);
+    const shown = inOrder(v.lines).map(l => [l.n, l.from, l.text, l.mine, l.mine ? lineStatus(l) : l.key, when(new Date(l.at) / 1000)]), key = JSON.stringify(shown);
     if (C.shown !== key) {
       const low = !C.shown || C.lines.scrollHeight - C.lines.scrollTop - C.lines.clientHeight < 60 || (shown.length && shown[shown.length - 1][3] && shown[shown.length - 1][0] !== C.top1);
       C.shown = key; C.top1 = shown.length ? shown[shown.length - 1][0] : 0;

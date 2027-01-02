@@ -281,7 +281,7 @@ func TestOutsideNoAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.run(40 * time.Minute)
-	if len(w.said) != 6 || it.Outside.State != core.OutFailed || !strings.Contains(it.Outside.Note, "no answer") {
+	if len(w.said) != 6 || it.Outside.State != core.OutFailed || !strings.Contains(it.Outside.Note, "may have arrived") {
 		t.Fatal(len(w.said), it.Outside)
 	}
 	w.mute = false

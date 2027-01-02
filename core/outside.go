@@ -379,7 +379,7 @@ func (n *Node) passOutside(it *Item) {
 	m, _ := ParseOutside(it.Mail.Body)
 	switch {
 	case s.Tries >= len(outAgain):
-		n.outcome(it, OutFailed, "no answer from "+m.Call)
+		n.outcome(it, OutFailed, "it may have arrived, but "+m.Call+"'s program sent no confirmation")
 		return
 	case now.Sub(it.Since) > outLife:
 		n.outcome(it, OutFailed, "the iGate had no internet for a day")
