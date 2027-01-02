@@ -18,7 +18,7 @@ func TestTurnsHidden(t *testing.T) {
 	deaf := map[[2]int]bool{{0, 2}: true, {0, 3}: true, {2, 3}: true}
 	for _, c := range []struct {
 		senders, chars int
-		median, most   time.Duration // the most the middle round and the 18th of 20 may take
+		median, most   time.Duration // the most the middle round and the slowest tenth of 100 may take
 	}{
 		{2, 60, 40 * time.Second, 80 * time.Second},
 		{2, 7500, 65 * time.Second, 110 * time.Second},
@@ -27,7 +27,7 @@ func TestTurnsHidden(t *testing.T) {
 	} {
 		var ds []time.Duration
 		met := 0
-		for seed := int64(1); seed <= 20; seed++ {
+		for seed := int64(1); seed <= 100; seed++ {
 			a := newParty(t, seed, 350*time.Millisecond, deaf, calls[:c.senders+1]...)
 			from := []int{0, 2, 3}[:c.senders]
 			for _, k := range from {
@@ -39,9 +39,9 @@ func TestTurnsHidden(t *testing.T) {
 			met += m
 		}
 		slices.Sort(ds)
-		t.Logf("%d stations, %d characters each: all through %s; frames met %.1f times a round", c.senders, c.chars, spread(ds), float64(met)/20)
-		if ds[10] > c.median || ds[18] > c.most {
-			t.Errorf("%d characters took %v, and %v in the slowest tenth", c.chars, ds[10], ds[18])
+		t.Logf("%d stations, %d characters each: all through %s; frames met %.1f times a round", c.senders, c.chars, spread(ds), float64(met)/100)
+		if ds[50] > c.median || ds[90] > c.most {
+			t.Errorf("%d characters took %v, and %v in the slowest tenth", c.chars, ds[50], ds[90])
 		}
 	}
 }

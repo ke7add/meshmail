@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.28
+# SkyHop73 0.3.29
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.28_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.28_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.29_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.29_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -240,6 +240,7 @@ From 0.3.29:
   Each station says in its receipts how well it hears the others. If one of
   them is weak, has an older version or has not been heard from lately, lines
   go the sturdy way as before, and so does any line that has to go again.
+- The map is on the Dashboard only, no longer on the Stations page as well.
 
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
