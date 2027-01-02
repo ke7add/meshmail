@@ -50,20 +50,26 @@ const (
 
 	groupHead  = 1 + 8 + 1 + 1 + 1 // kind, number, piece, pieces, how many are named
 	groupName  = 7 + 2             // a station, and which of the addressees it answers for
+	groupRoom  = 0x80              // beside how many are named: after them others get a moment to start
+	groupLines = 7                 // the most lines of chat that are named at once
+	groupMany  = 0x80              // beside how many those are: there are more
+	groupTell  = 1 + 8 + 1 + 1     // where an answer says how long a line of chat its station has waiting, and then which have come
 	groupKey   = 1 << 15           // in the latter: its receipt must hold its key
 	groupTrail = 8                 // clouds that may pass a shared copy on, one after another: each saves as many copies as it is for
 	groupCall  = 6                 // the most stations named at once
 
-	groupSilent = 3                      // a station that leaves so many calls unanswered gets the message the ordinary way
-	groupDeaf   = 5                      // or so many, if nobody else answers either
-	groupAgain  = 3                      // and then all go together again, this many times in all
-	groupStuck  = 4                      // and so does one that answers this often without having got anything more
-	groupLate   = 500 * time.Millisecond // an answer that cannot start within this of its slot is not sent
-	groupSpare  = 900 * time.Millisecond // a slot is this much longer than the answer itself
-	groupAfter  = 400 * time.Millisecond // and after the last one the sender listens this much longer
-	groupFind   = 12 * time.Second       // how long to look for stations nobody here knows, before the others get theirs
-	groupKeeps  = 10 * time.Minute       // pieces that lead to nothing are dropped after this
-	groupNo     = 24 * time.Hour         // a station too old for this is asked again after a day
+	groupSilent = 3                       // a station that leaves so many calls unanswered gets the message the ordinary way
+	groupDeaf   = 5                       // or so many, if nobody else answers either
+	groupAgain  = 3                       // and then all go together again, this many times in all
+	groupStuck  = 4                       // and so does one that answers this often without having got anything more
+	groupLate   = 500 * time.Millisecond  // an answer that cannot start within this of its slot is not sent
+	groupSpare  = 900 * time.Millisecond  // a slot is this much longer than the answer itself
+	groupAfter  = 400 * time.Millisecond  // and after the last one the sender listens this much longer
+	groupFind   = 12 * time.Second        // how long to look for stations nobody here knows, before the others get theirs
+	groupNext   = 2500 * time.Millisecond // after the answers its sender goes on within this
+	groupGone   = 6 * time.Second         // if nothing more of it is heard for so long, it is over
+	groupKeeps  = 10 * time.Minute        // pieces that lead to nothing are dropped after this
+	groupNo     = 24 * time.Hour          // a station too old for this is asked again after a day
 )
 
 // GroupRef says which message for several stations a message belongs to.
@@ -606,6 +612,11 @@ func (pl *groupPlan) end() {
 // ---- sending: the copy on one radio ----
 
 type groupOut struct {
+	fell  int   // times it had to go slower
+	clean bool  // all that were asked have answered, and have all that went
+	run   []int // the pieces that went since they last answered
+	room  bool  // others get a moment after the answers
+	talk  bool  // somebody who has answered has a line of chat
 	pl    *groupPlan
 	n     *Node
 	p     *port
@@ -797,6 +808,7 @@ func (s *groupOut) next() {
 		s.queue = s.queue[1:]
 		data = s.frags[i]
 		s.sent++
+		s.run = append(s.run, i)
 		for _, t := range s.to {
 			t.need[i] = false
 		}
@@ -807,8 +819,8 @@ func (s *groupOut) next() {
 		s.air += s.onAir(HeaderSize + groupHead + len(data))
 		if more = true; s.air > most && len(s.queue) > 0 {
 			more = false // others get a moment to send
-			if !s.early {
-				s.early, s.queue = true, nil // and here the far ends say how it arrives
+			if !s.early || n.chatting() {
+				s.early, s.queue = true, nil // and here the far ends say how it arrives, and who has a line
 				more = true
 			}
 		}
@@ -822,16 +834,24 @@ func (s *groupOut) next() {
 			return
 		}
 		room := max(n.long(), HeaderSize+groupHead+len(s.frags[0]))
-		if len(data) > 0 && HeaderSize+groupHead+3+groupName*len(named)+len(data) > room {
+		if len(data) > 0 && HeaderSize+groupHead+3+groupName*len(named)+1+len(data) > room {
 			named = nil // they are named in a frame of their own, which follows
 		} else {
 			more = false
 		}
 	}
+	s.room = len(named) > 0 && n.othersNear(None) && n.chatBesides(named)
 	b = append(b, byte(i), byte(len(s.frags)), byte(len(named)))
+	if s.room {
+		b[len(b)-1] |= groupRoom
+	}
 	wait := time.Duration(0)
 	if len(named) > 0 {
 		b, wait = s.call(b, named)
+		size := HeaderSize + len(b) + len(data)
+		b = append(b, n.groupGot(p, nil, func(more int) bool {
+			return len(data) == 0 || size+more <= max(n.long(), HeaderSize+groupHead+len(s.frags[0]))
+		})...)
 	}
 	b = append(b, data...)
 	f := &Frame{Type: TGroup, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b, NoAck: more}
@@ -858,6 +878,7 @@ func (s *groupOut) next() {
 			s.asked = named
 			s.names = slices.DeleteFunc(s.names, func(t *groupTo) bool { return slices.Contains(named, t) })
 			s.until = n.L.Now().Add(wait)
+			s.talk, p.talkAt = false, s.until.Add(-groupAfter-p.slack()/4)
 			p.setNav(s.until)
 			s.tm = n.after(wait, func() { s.answers(0) })
 		case more || len(s.queue) == 0:
@@ -910,7 +931,7 @@ func (s *groupOut) call(b []byte, named []*groupTo) ([]byte, time.Duration) {
 		lead = k.Hang() + letGo
 	}
 	tenths := func(d time.Duration) byte { return byte(min(255, (d+99*time.Millisecond)/(100*time.Millisecond))) }
-	l, short, long := tenths(lead), tenths(p.air(HeaderSize+80, false)+groupSpare), tenths(p.air(HeaderSize+112, false)+groupSpare)
+	l, short, long := tenths(lead), tenths(p.air(HeaderSize+82, false)+groupSpare), tenths(p.air(HeaderSize+114, false)+groupSpare)
 	b = append(b, l, short, long)
 	wait := time.Duration(l)
 	for _, t := range named {
@@ -973,8 +994,26 @@ func (s *groupOut) answers(checks int) {
 		}
 	}
 	some := slices.ContainsFunc(s.asked, func(t *groupTo) bool { return t.replied })
+	s.clean = len(s.run) > 0 && !slices.ContainsFunc(s.asked, func(t *groupTo) bool {
+		return !t.replied || slices.ContainsFunc(s.run, func(i int) bool { return i < len(t.need) && t.need[i] })
+	})
 	s.asked = nil
 	s.runs = some // go on before anyone else starts
+	rest := time.Duration(0)
+	if s.talk {
+		// Those who have a line of chat say it now, one after another.
+		rest = max(0, s.p.talkAt.Sub(n.L.Now()))
+		s.p.setNav(s.p.talkAt)
+	}
+	if s.room {
+		// And then those who were not asked.
+		s.runs = false
+		rest += n.jitter(2800, 3000)
+		if n.chatRushed() {
+			rest += gapMore
+		}
+		n.roomTill = n.L.Now().Add(rest)
+	}
 	if some {
 		s.p.lost, s.deaf = 0, 0
 		s.met = true
@@ -983,7 +1022,11 @@ func (s *groupOut) answers(checks int) {
 		// one. The more often, the longer it waits, so that they get apart.
 		s.p.lost, s.p.lostAt = s.p.lost+1, n.L.Now()
 		s.deaf++
-		s.tm = n.after(n.jitter(500, 2000<<min(s.deaf, 4)), s.goOn)
+		s.tm = n.after(rest+n.jitter(500, 2000<<min(s.deaf, 4)), s.goOn)
+		return
+	}
+	if rest > 0 {
+		s.tm = n.after(rest, s.goOn)
 		return
 	}
 	s.goOn()
@@ -1000,11 +1043,35 @@ func (s *groupOut) goOn() {
 	}
 	if s.step > 0 && s.sent > 0 && s.tooFast() {
 		s.top = max(0, s.step-2)
+		s.fell++
 		s.sent = 0
 		s.cut()
+	} else {
+		if s.clean && s.fell < 2 && s.top < s.step+1 {
+			s.top = s.step + 1 // most likely it was not the speed, but somebody else's frame
+		}
+		if step, _, _ := s.speed(); step > s.step && s.most() >= 3 {
+			// Nobody had said how this station arrives there, so it began the
+			// sturdy way. Now they have, and the rest goes as fast as it may.
+			s.cut()
+		}
 	}
-	s.sent = 0
+	s.sent, s.run = 0, nil
 	s.send()
+}
+
+// most is how many pieces the one who lacks the most still needs.
+func (s *groupOut) most() (k int) {
+	for _, t := range s.active() {
+		i := 0
+		for _, need := range t.need {
+			if need {
+				i++
+			}
+		}
+		k = max(k, i)
+	}
+	return k
 }
 
 // tooFast says whether one of them lacks a third or more of what has gone.
@@ -1056,7 +1123,8 @@ func groupText(g MailID, mask uint16, by Addr) []byte {
 func (n *Node) onGroupAnswer(p *port, f *Frame, r reader) {
 	var g MailID
 	copy(g[:], r.take(8))
-	code, snr := r.u8(), r.u8()
+	code, snr, talk := r.u8(), r.u8(), r.u8()
+	r.take(2 * int(r.u8()&^groupMany)) // for readMarks
 	if r.bad || f.Next != n.Cfg.Call {
 		return
 	}
@@ -1114,6 +1182,7 @@ func (n *Node) onGroupAnswer(p *port, f *Frame, r reader) {
 		return
 	}
 	t.replied, t.silent = true, 0
+	s.talk = s.talk || talk > 0
 	if len(s.asked) > 0 && !slices.ContainsFunc(s.asked, func(t *groupTo) bool { return !t.replied }) {
 		s.tm.Stop()
 		s.tm = n.after(20*time.Millisecond, func() { s.answers(0) })
@@ -1285,6 +1354,9 @@ func (n *Node) onGroupPiece(p *port, f *Frame, r reader) {
 		return
 	}
 	now := n.L.Now()
+	room := named&groupRoom != 0
+	named &^= groupRoom
+	all := named < groupCall // who is not named now will not be
 	var mine uint16
 	var before, wait, slots time.Duration
 	if named > 0 {
@@ -1302,6 +1374,7 @@ func (n *Node) onGroupPiece(p *port, f *Frame, r reader) {
 				slots += short
 			}
 		}
+		r.take(2 * int(r.u8()&^groupMany))
 		if r.bad {
 			return
 		}
@@ -1309,7 +1382,26 @@ func (n *Node) onGroupPiece(p *port, f *Frame, r reader) {
 			wait = -k.Lag() // the slots count from when the frame ended
 		}
 		before, slots = before*100*time.Millisecond+wait, slots*100*time.Millisecond+wait
+		if free := now.Add(lead*100*time.Millisecond + wait); p.quiet.After(free) {
+			// The sender says itself when it has let go of its transmitter.
+			// What is assumed of a station that has just been met is so long
+			// that the first of them let its slot pass, every time.
+			p.quiet = free
+		}
+		p.talkAt, p.talkRoom = now.Add(slots), room
+		p.groupPause()
 		p.setNav(now.Add(min(slots, 2*time.Minute)))
+	}
+	if slots == 0 {
+		p.talkAt, p.talkRoom = now, !f.NoAck // the last of a run, or not
+		p.groupPause()
+	}
+	next := groupGone + 2*p.air(HeaderSize+len(f.Payload), false)
+	switch {
+	case slots > 0 && mine == 0 && all:
+		p.groupNot, p.groupTill = g, now
+	case g != p.groupNot:
+		p.groupTill = p.talkAt.Add(next)
 	}
 	k := rxKey{f.Src, g}
 	m := n.gr.in[k]
@@ -1343,6 +1435,13 @@ func (n *Node) onGroupPiece(p *port, f *Frame, r reader) {
 	}
 	answer := func() []byte {
 		b := append([]byte{groupAnswer}, g[:]...)
+		size, tail := 82, 0 // of the slot, and of what follows the marks
+		if key {
+			size = 114
+		}
+		fits := func(more int) bool {
+			return p.air(HeaderSize+1+8+3+more+tail, false) <= p.air(HeaderSize+size, false)
+		}
 		if mine&^(t.own|t.held|t.no) != 0 {
 			bits := make([]byte, listBytes(total))
 			if m != nil && len(m.parts) == total {
@@ -1352,10 +1451,20 @@ func (n *Node) onGroupPiece(p *port, f *Frame, r reader) {
 					}
 				}
 			}
-			return append(append(b, stPartial, heard, byte(total)), bits...)
+			tail = 1 + len(bits)
+			got := n.groupGot(p, nil, fits)
+			b = append(append(b, stPartial, heard, p.talk()), got...)
+			return append(append(b, byte(total)), bits...)
 		}
 		own := mine & t.own
-		b = append(b, stAccepted, heard)
+		if tail = 4; own != 0 {
+			if tail += 64; key {
+				tail += 32
+			}
+		}
+		got := n.groupGot(p, nil, fits)
+		b = append(append(b, stAccepted, heard, p.talk()), got...)
+		p.groupNot, p.groupTill = g, n.L.Now() // it needs nothing more, and is not named again
 		b = binary.BigEndian.AppendUint16(b, own)
 		b = binary.BigEndian.AppendUint16(b, mine&t.held)
 		if own != 0 {
@@ -1461,6 +1570,17 @@ func (n *Node) mostTrail() int {
 		return groupTrail
 	}
 	return maxMailboxes
+}
+
+// groupOn says whether a copy for several stations is on its way from here by
+// a radio.
+func (n *Node) groupOn(p *port) bool {
+	for _, pl := range n.gr.plans {
+		if slices.ContainsFunc(pl.outs, func(s *groupOut) bool { return s.p == p && !s.over }) {
+			return true
+		}
+	}
+	return false
 }
 
 // groupMoving says whether a message for several stations is under way from here.

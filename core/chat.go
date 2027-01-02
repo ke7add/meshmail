@@ -505,6 +505,11 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 		return
 	}
 	for _, p := range n.ports {
+		if (p.groupSoon() || p.mailWith(Everyone)) && now.Sub(l.wrote) < chatStale {
+			l.behind = true
+			n.after(n.jitter(4000, 7000), func() { n.chatCheck(l, last) }) // the next answers say who has it: see unsaid
+			return
+		}
 		if n.mailInWay(p) {
 			l.behind = true
 			if l.tries == 1 && l.Passed == None && len(l.Heard) == 0 && (len(l.wanted) > 0 || n.ackersAbout() && n.chatLeisure()) && now.Sub(l.wrote) > chatNoWord && p.between() {
@@ -1002,6 +1007,9 @@ func (n *Node) chatPassOn(f *Frame) bool {
 	}
 	if line && n.chatAttended() && n.netPort() != nil && n.netAll() && n.ackSoon([]chatRef{{from: f.Src}}) {
 		return false // all have heard it themselves, and our next acknowledgement names it
+	}
+	if line && n.chatAttended() && n.netPort() != nil && n.netAll() && now.Before(n.netPort().talkAt.Add(time.Second)) {
+		return false // the same: it came in its station's turn after the answers to a message for several
 	}
 	if n.netPass(&g) {
 		return true

@@ -4,6 +4,7 @@ import (
 	"math/rand"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,10 +30,12 @@ func TestGroupModem(t *testing.T) {
 		noisy  int
 		hf     bool
 		sizes  []int
+		chat   bool // everyone writes lines meanwhile
 	}
 	star := [][2]int{{0, 2}, {0, 3}, {0, 4}, {2, 3}, {2, 4}, {3, 4}}
 	for _, k := range []kase{
 		{name: "near", calls: []string{"QA1AAA", "QA2BBB", "QA3CCC", "QA4DDD"}, sizes: []int{60, 1500, 12000, 61}},
+		{name: "chat", calls: []string{"QE1AAA", "QE2BBB", "QE3CCC", "QE4DDD"}, sizes: []int{40000}, chat: true},
 		{name: "older", calls: []string{"QB1AAA", "QB2BBB", "QB3CCC", "QB4DDD"}, old: 3, noisy: 1, sizes: []int{60, 3000, 61}},
 		{name: "cloud", calls: []string{"QC1AAA", "QC2BBB", "QC3CCC", "QC4DDD", "QC5EEE"}, cloud: 1, hidden: star, sizes: []int{60, 3000, 61}},
 		{name: "hf", calls: []string{"QD1AAA", "QD2BBB", "QD3CCC"}, hf: true, sizes: []int{60, 700}},
@@ -70,6 +73,15 @@ func TestGroupModem(t *testing.T) {
 			})
 			t.Logf("met after %v", met.Round(time.Second))
 			time.Sleep(time.Minute) // until they have said hello to each other
+			if k.chat {
+				for _, s := range st {
+					s.loop.Do(func() {
+						s.node.OnChat = func(core.Addr, string) {}
+						s.node.ChatJoin(false)
+					})
+					time.Sleep(12 * time.Second)
+				}
+			}
 			var to []core.Addr
 			for i, c := range k.calls[1:] {
 				if i+1 != k.cloud {
@@ -78,6 +90,9 @@ func TestGroupModem(t *testing.T) {
 			}
 			for _, size := range k.sizes {
 				rng, text := rand.New(rand.NewSource(int64(size))), ""
+				for k.chat && len(text) < size {
+					text += strconv.FormatUint(rng.Uint64(), 36) // which squeezes little
+				}
 				for len(text) < size {
 					text += strings.Fields("net meets seven hill repeater bring water batteries map north road closed snow noon cedar generator shelter cots confirm truck creek dark volunteers hurt medical report hour")[rng.Intn(25)] + " "
 				}
@@ -91,13 +106,56 @@ func TestGroupModem(t *testing.T) {
 					}
 				})
 				start := time.Now()
+				type said struct {
+					text     string
+					at, came time.Duration
+				}
+				var lines []*said
+				look := func() {
+					for _, l := range lines {
+						n := 0
+						for _, s := range st {
+							s.loop.Do(func() {
+								if slices.ContainsFunc(s.node.Chat().Lines, func(c *core.ChatLine) bool { return c.Text == l.text }) {
+									n++
+								}
+							})
+						}
+						if n == len(st) && l.came == 0 {
+							l.came = time.Since(start)
+						}
+					}
+				}
 				for done := false; !done && time.Since(start) < 6*time.Minute; time.Sleep(200 * time.Millisecond) {
+					if at := time.Duration(6+9*len(lines)) * time.Second; k.chat && time.Since(start) > at {
+						l := &said{text: "line " + strconv.Itoa(size) + "/" + strconv.Itoa(len(lines)) + " " + strings.Repeat("x", 20*(len(lines)%8)) + k.calls[len(lines)%4], at: time.Since(start)}
+						lines = append(lines, l)
+						w := st[(len(lines)-1)%4]
+						w.loop.Do(func() {
+							if err := w.node.ChatSend(l.text); err != nil {
+								t.Error(err)
+							}
+						})
+					}
+					look()
 					st[0].loop.Do(func() {
 						done = !slices.ContainsFunc(its, func(it *core.Item) bool { return it.Status != core.Delivered })
 					})
 				}
 				took := time.Since(start)
-				time.Sleep(3 * time.Second)
+				for t0 := time.Now(); k.chat && time.Since(t0) < 40*time.Second; time.Sleep(200 * time.Millisecond) {
+					look()
+				}
+				lost := 0
+				for _, l := range lines {
+					t.Logf("LINE written at %.0f s, with all after %.1f s", l.at.Seconds(), (l.came - l.at).Seconds())
+					if l.came == 0 && took-l.at > 15*time.Second { // after the message come the calls that waited for its end
+						lost++
+					}
+				}
+				if lost*10 > len(lines) {
+					t.Errorf("%d of %d lines were not read by all", lost, len(lines))
+				}
 				st[0].loop.Do(func() {
 					for _, it := range its {
 						if it.Status != core.Delivered {

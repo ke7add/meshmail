@@ -490,9 +490,10 @@ number (8 bytes). A 1 is a piece, to everyone:
 |---|---|
 | 1 | which piece this is |
 | 1 | how many there are |
-| 1 | how many stations are asked to answer, mostly 0 until the last piece |
+| 1 | how many stations are asked to answer, mostly 0 until the last piece. With `0x80` the sender leaves others a moment to start after the answers |
 | 3, if any are | when the first answer may begin after the end of this frame, the length of a short slot and that of a long one, all in tenths of a second |
 | 9 each | a station, and two bytes that say for which addressees it is to answer, lowest bit first. The top bit (`0x8000`) asks for its key and gives it a long slot |
+| 1 and 2 each, if any are | lines of chat that have come to the sender: how many, with `0x80` if there are more, and a mark for each (below) |
 | then | the piece, or nothing if this only asks |
 
 The slots follow each other in the order of the list. Everyone else leaves them
@@ -505,10 +506,24 @@ A 2 is an answer, to the station that asked, not acknowledged:
 |---|---|
 | 1 | as in TStatus: 0 if pieces are missing, or 1 if all of it is here |
 | 1 | how well it hears the sender, as in an acknowledgement |
+| 1 | how long a turn it needs for a line of chat that it has waiting, in tenths of a second, or 0 |
+| 1 and 2 each | lines of chat that have come to it, as above |
 | then, pieces missing | how many there are, and a bit for each that has come |
 | then, all here | which of the addressees it has the message for as itself (2), and for which it keeps it to pass it on (2). If the first is not 0: its key (32) if that was asked for, and its signature (64) of `delivered group`, the common number, those first two bytes and its callsign (7) |
 
 That signature stands for the receipt of each message it names.
+
+**Chat after the answers.** All who hear the answers know who has a line, and
+how long it takes. When the last slot is over those stations send it in the
+order of their answers, each when the turns before its own are over, and
+everybody else waits. So no two start together. A station that is late by half a
+second keeps its line for the next time. Only then does the sender go on, or
+leave the moment for others that it spoke of.
+
+The mark of a line is the last 16 bits of the CRC-32 of its author's callsign
+(7) and its number (4). Only its author looks for it, among the lines it wrote
+in the last three minutes, and whoever does not find a line of its own in an
+answer that names all sends it again.
 
 **Clouds.** A station that is not in direct reach is answered for by the cloud
 on the way to it. That cloud then does the same: it sends one copy on to all the

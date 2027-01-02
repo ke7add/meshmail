@@ -102,7 +102,13 @@ func (n *Node) takesRides(a Addr) bool {
 // carries says whether chat may go out just ahead of a frame.
 func (p *port) carries(t *txItem) bool {
 	n := p.n
-	if p.waiting != nil || t.f.Next == Everyone {
+	if p.waiting != nil {
+		return false
+	}
+	if t.f.Type == TGroup && t.f.Src == n.Cfg.Call && t.f.Next == Everyone {
+		return true // a piece for several stations: all of them wait for the rest of the run
+	}
+	if t.f.Next == Everyone {
 		return false
 	}
 	switch t.f.Type {
@@ -156,6 +162,9 @@ func (p *port) mailWith(a Addr) bool {
 	if p.lastMail.IsZero() || now.Sub(p.lastMail) > rideMost {
 		return false
 	}
+	if a == Everyone {
+		return n.groupOn(p)
+	}
 	for _, x := range n.xfers {
 		if nh, o, ok := n.nextHop(x.target, None); x.target == a && !x.over && !x.began.IsZero() && ok && o == p && nh == a && n.burstTo(a) {
 			return true
@@ -170,6 +179,9 @@ func (p *port) mailWith(a Addr) bool {
 
 // rideSoon is mailWith for any station.
 func (p *port) rideSoon() bool {
+	if p.mailWith(Everyone) || p.groupSoon() {
+		return true
+	}
 	for _, x := range p.n.xfers {
 		if p.mailWith(x.target) {
 			return true
@@ -209,12 +221,191 @@ func (p *port) notePair(f *Frame) {
 	}
 }
 
+// A message for several stations ends each run with their answers, and every
+// answer says how long a line of chat its station has waiting. All of them hear
+// that, so after the answers those who have one say it in the same order, one
+// after another, and no two of them start together. Whoever was not asked
+// starts after that, if the sender says that it leaves a moment.
+
+// groupPause follows such a message from somebody else, as notePair does mail
+// for one station.
+func (p *port) groupPause() {
+	n := p.n
+	p.pause.Stop()
+	in := max(0, p.talkAt.Sub(n.L.Now()))
+	gone := groupGone
+	if in > 0 && !p.talkRoom {
+		gone = groupNext
+	}
+	p.pairAt = n.L.Now().Add(in + gone - gapLook) // that long it may go on
+	if !p.talkRoom {
+		p.setNav(n.L.Now().Add(in + gone)) // nor is it a moment for anything else: its sender goes on
+		return
+	}
+	p.pause = n.after(in, func() {
+		p.openGap()
+		t := p.next()
+		if t == nil || p.tryTm == nil || p.waiting != nil || t.f.Type != TChat || t.prio == prioAck {
+			return
+		}
+		p.tryTm.Stop()
+		p.nav = n.L.Now()
+		most := 100 + n.chatSpread()
+		if n.chatRushed() {
+			most = 110 // each has its own moment
+		}
+		p.tryTm = n.after(n.jitter(100, most), p.attempt)
+	})
+}
+
+// groupSoon says whether this station will most likely be asked for an answer
+// to a message for several stations before long.
+func (p *port) groupSoon() bool { return !p.mailStops() && p.n.L.Now().Before(p.groupTill) }
+
+// groupTalk reads in an answer to somebody that its station has a line.
+func (p *port) groupTalk(f *Frame) {
+	if f.Type != TGroup || len(f.Payload) <= groupTell || f.Payload[0] != groupAnswer || !p.n.L.Now().Before(p.talkAt) || p.talkAt.Sub(p.n.L.Now()) > 2*time.Minute {
+		return
+	}
+	if d := time.Duration(f.Payload[groupTell]) * 100 * time.Millisecond; d > 0 {
+		p.talkAt = p.talkAt.Add(d)
+		p.setNav(p.talkAt)
+		if f.Next != p.n.Cfg.Call {
+			p.groupPause()
+		}
+	}
+}
+
+// talk takes a turn after the answers for the chat that waits here, if any
+// does. It gives how long that turn is, in tenths of a second.
+func (p *port) talk() byte {
+	n := p.n
+	n.netLoosen(p)
+	var r *txItem
+	for _, own := range []bool{true, false} { // its own lines go before what it passes on
+		for _, q := range [2]*[]*txItem{&p.rides, &p.q} {
+			if i := slices.IndexFunc(*q, func(t *txItem) bool {
+				return t.f.Type == TChat && t.make == nil && t.prio != prioAck && (!own || t.f.Src == n.Cfg.Call && t.f.Payload[0] == chatLine)
+			}); i >= 0 && r == nil {
+				r = (*q)[i]
+				*q = slices.Delete(*q, i, i+1)
+			}
+		}
+	}
+	if r == nil {
+		return 0
+	}
+	p.bundle(r)
+	size := len(p.encode(r.f))
+	air := p.air(size, false)
+	if t, ok := p.m.(StepTimed); ok && p.chatQuick(size) < 0 && !n.chatMissed(r.f) {
+		air = t.StepAirtime(size, p.chatQuick(size))
+	}
+	turn := (air + groupSpare + 99*time.Millisecond) / (100 * time.Millisecond)
+	if turn > 255 {
+		p.rides = append([]*txItem{r}, p.rides...)
+		return 0
+	}
+	at := p.talkAt
+	p.talkAt = at.Add(turn * 100 * time.Millisecond)
+	p.setNav(p.talkAt)
+	p.groupPause()
+	n.after(at.Sub(n.L.Now()), func() {
+		p.enqueue(&txItem{f: r.f, prio: prioAck, turn: true, done: r.done, make: func() *Frame {
+			if n.L.Now().After(at.Add(groupLate)) {
+				p.ride(r, func() { p.enqueue(r) }) // it would run into the next one's
+				return nil
+			}
+			return r.f
+		}})
+	})
+	return byte(turn)
+}
+
+// lineMark is a line of chat in two bytes. In full its name has 11, and the
+// slots have no room for that beside a signature. Only its author looks for
+// it, among the few that went out in the last minutes.
+func lineMark(r chatRef) uint16 {
+	return uint16(crc32.ChecksumIEEE(binary.BigEndian.AppendUint32(r.from[:], r.num)))
+}
+
+// groupGot adds which lines of chat have come to an answer, or to the names of
+// those who are to answer: how many, or groupMany with it if there are more,
+// and a mark for each. fits says whether the frame may be that much longer.
+func (n *Node) groupGot(p *port, b []byte, fits func(more int) bool) []byte {
+	at := len(b)
+	b = append(b, 0)
+	if !n.chatAttended() {
+		b[at] = groupMany
+		return b
+	}
+	for _, q := range [2]*[]*txItem{&p.rides, &p.q} {
+		// One that waits to go out by itself need not.
+		*q = slices.DeleteFunc(*q, func(t *txItem) bool {
+			f := t.f
+			if f.Type != TChat || t.make != nil || f.Src != n.Cfg.Call || len(f.Payload) < 3 || f.Payload[0] != chatGot {
+				return false
+			}
+			r := reader{b: f.Payload[2:]}
+			for i := int(r.u8()); i > 0; i-- {
+				ref := chatRef{r.addr(), r.u32()}
+				if _, ok := n.ct.owed[ref]; !ok && !r.bad {
+					n.ct.owed[ref] = chatOwed{at: n.L.Now(), hops: int(f.Hops)}
+				}
+			}
+			return true
+		})
+	}
+	_, _, refs := n.chatOwing(1 << 10)
+	for _, r := range refs {
+		if reads, _ := n.readsGroups(r.from); !reads {
+			continue
+		}
+		if b[at] == groupLines || !fits(len(b)-at+2) {
+			b[at] |= groupMany
+			break
+		}
+		b[at]++
+		b = binary.BigEndian.AppendUint16(b, lineMark(r))
+		delete(n.ct.owed, r)
+	}
+	return b
+}
+
+// readMarks reads that in a frame of a message for several stations. many says
+// that not all are named.
+func (f *Frame) readMarks() (marks []uint16, many, ok bool) {
+	if f.Type != TGroup || len(f.Payload) < 2 {
+		return nil, false, false
+	}
+	r := reader{b: f.Payload[1:]}
+	r.take(8)
+	switch f.Payload[0] {
+	case groupAnswer:
+		r.take(3)
+	case groupPiece:
+		r.take(2)
+		named := int(r.u8() &^ groupRoom)
+		if named == 0 {
+			return nil, false, false
+		}
+		r.take(3 + groupName*named)
+	default:
+		return nil, false, false
+	}
+	k := r.u8()
+	for i := k &^ groupMany; i > 0 && !r.bad; i-- {
+		marks = append(marks, r.u16())
+	}
+	return marks, k&groupMany != 0, !r.bad
+}
+
 // chatWaits gives how long a frame of chat must wait because two others are
 // exchanging mail. They cannot tell that it has started, nor it that they
 // have, until about a second in. So it starts only where they leave room.
 func (p *port) chatWaits(t *txItem) time.Duration {
 	now := p.n.L.Now()
-	if t.f.Type != TChat || !p.between() {
+	if t.f.Type != TChat || t.turn || !p.between() {
 		return 0
 	}
 	if now.Before(p.gap) || p.n.chatRushed() && now.Before(p.gap.Add(gapMore)) {
@@ -321,6 +512,14 @@ func (n *Node) runMost(target Addr) time.Duration {
 	return maxRun
 }
 
+// chatBesides says whether someone in a lively chat is not among those who are
+// asked for an answer.
+func (n *Node) chatBesides(named []*groupTo) bool {
+	return n.chatting() && slices.ContainsFunc(n.chatOthers(), func(a Addr) bool {
+		return !slices.ContainsFunc(named, func(t *groupTo) bool { return t.a == a })
+	})
+}
+
 // chatBeside says whether someone in a lively chat is at neither end of a
 // message: they need a gap to say something.
 func (n *Node) chatBeside(target Addr) bool {
@@ -399,6 +598,13 @@ func (n *Node) chatLeisure() bool {
 // ackSoon says whether mail is coming whose next acknowledgement can name the
 // lines that have come.
 func (n *Node) ackSoon(refs []chatRef) bool {
+	if slices.ContainsFunc(n.ports, func(p *port) bool { return p.groupSoon() || p.mailWith(Everyone) }) && !slices.ContainsFunc(refs, func(r chatRef) bool {
+		reads, _ := n.readsGroups(r.from)
+		o, ok := n.ct.owed[r]
+		return !reads || ok && n.L.Now().Sub(o.at) > 2*ackWait
+	}) {
+		return true
+	}
 	for _, r := range refs {
 		if o, ok := n.ct.owed[r]; !n.readsAcks(r.from) || ok && n.L.Now().Sub(o.at) > ackWait {
 			return false
@@ -430,6 +636,14 @@ func (n *Node) ackGot(b []byte) []byte {
 
 // readGot reads it.
 func (n *Node) readGot(f *Frame) {
+	if marks, _, ok := f.readMarks(); ok {
+		for _, l := range n.ct.lines {
+			if l.Mine && slices.Contains(marks, lineMark(chatRef{n.Cfg.Call, l.Num})) && n.L.Now().Sub(l.wrote) < chatLate {
+				n.chatTaken(f.Prev, l.Num)
+			}
+		}
+		return
+	}
 	if f.Type != TAck || len(f.Payload) < 8 || f.Payload[6]&ackTells == 0 {
 		return
 	}
@@ -577,15 +791,21 @@ func (n *Node) chatLately() (k int) {
 // names in it the lines that have come. One of ours that went out before and is
 // not in it met another: it goes again.
 func (n *Node) unsaid(f *Frame) {
-	if f.Type != TAck || len(f.Payload) < 7 || !n.readsAcks(f.Prev) {
+	_, many, group := f.readMarks()
+	if many || !group && (f.Type != TAck || len(f.Payload) < 7) || !n.readsAcks(f.Prev) {
 		return
 	}
 	now := n.L.Now()
 	for _, l := range n.ct.lines {
-		if !l.Mine || l.due || l.tries == 0 || l.tries > 4 || l.went.IsZero() || now.Sub(l.went) < 4*time.Second || l.Passed != None || len(l.Heard) > 0 || l.net != 0 || now.Sub(l.wrote) > chatStale {
+		if !l.Mine || l.due || l.tries == 0 || l.tries > 4 || l.went.IsZero() || now.Sub(l.went) < 4*time.Second || l.Passed != None || l.net != 0 && !(group && l.net == netSent) || now.Sub(l.wrote) > chatStale {
 			continue
 		}
-		l.due, l.went = true, time.Time{}
+		// After a message for several each of them says what it has, and so
+		// a line goes again for the one that lacks it.
+		if len(l.Heard) > 0 {
+			continue
+		}
+		l.due, l.went, l.net = true, time.Time{}, 0
 		n.ct.net.met = now
 		n.chatTransmit(l, true)
 	}

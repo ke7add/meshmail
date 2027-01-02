@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The shared copy gives every addressee the message that was signed for it, and
@@ -90,10 +91,47 @@ func TestGroupHeldByStranger(t *testing.T) {
 	}
 	its[1].Box = Held
 	b := append([]byte{groupAnswer}, its[0].Group.ID[:]...)
-	b = append(b, stAccepted, 0, 0, 0, 0, 3)
+	b = append(b, stAccepted, 0, 0, 0, 0, 0, 0, 3)
 	who := MustAddr("KD1DDD")
 	n.onGroup(n.ports[0], &Frame{Type: TGroup, Hops: 1, Prev: who, Src: who, Next: n.Cfg.Call, Dst: n.Cfg.Call, ID: 7, Payload: b})
 	if its[0].Status == AtMailbox || n.Store.Items[its[1].Mail.ID] == nil {
 		t.Error("a stranger's word was taken")
+	}
+}
+
+// An answer names the lines of chat that have come, in two bytes each, and
+// only as many as its slot has room for.
+func TestGroupMarks(t *testing.T) {
+	n, kb := ackNode("KA1AAA"), MustAddr("KB1BBB")
+	n.ChatJoin(true)
+	n.noteReads(kb, true)
+	n.ct.who[kb] = &chatter{at: n.L.Now(), acks: true}
+	n.ct.owed = map[chatRef]chatOwed{}
+	for i := range 3 {
+		n.ct.owed[chatRef{kb, uint32(i + 1)}] = chatOwed{at: n.L.Now().Add(time.Duration(i) * time.Second), hops: 1}
+	}
+	two := n.groupGot(n.ports[0], nil, func(more int) bool { return more <= 5 })
+	if len(two) != 5 || two[0] != groupMany|2 || len(n.ct.owed) != 1 {
+		t.Fatalf("with room for two it says %x and still owes %d", two, len(n.ct.owed))
+	}
+	f := &Frame{Type: TGroup, Payload: append(append([]byte{groupAnswer}, make([]byte, 8+3)...), two...)}
+	marks, many, ok := f.readMarks()
+	if !ok || !many || len(marks) != 2 || marks[0] != lineMark(chatRef{kb, 1}) {
+		t.Errorf("read as %x, more %v, %v", marks, many, ok)
+	}
+}
+
+// The first station to answer starts in its slot, also when it does not know
+// yet how long the sender takes to let go of its transmitter.
+func TestGroupFirstSlot(t *testing.T) {
+	n, from := ackNode("KA1AAA"), MustAddr("KB1BBB")
+	p := n.ports[0]
+	p.quiet = n.L.Now().Add(unknownHang + letGo) // as receive sets it
+	b := append([]byte{groupPiece}, make([]byte, 8)...)
+	b = append(b, 0, 2, 1, 3, 23, 25)
+	b = append(append(b, n.Cfg.Call[:]...), 0, 1, 0)
+	n.onGroup(p, &Frame{Type: TGroup, Hops: 1, Prev: from, Src: from, Next: Everyone, Dst: Everyone, ID: 7, Payload: b})
+	if d := p.quiet.Sub(n.L.Now()); d > 300*time.Millisecond {
+		t.Errorf("it keeps quiet for %v after the call, and its slot begins after 0.3 s", d)
 	}
 }
