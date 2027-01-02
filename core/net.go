@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/binary"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -30,24 +31,32 @@ const chatPack = 5 // flags, then turns if they say so, then records: src, ID, h
 
 const (
 	packTurns = 1 // number of the pack, long and short slot in 1/10 s, count, and for each station: call, flags, which packs it has
+	packShare = 4 // the sender is a cloud that shares the channel with others, see netPeers
 	packOver  = 2 // the turns are only to say who has what; the net closes
 
 	packRoom = 510 // the sturdy full-size frame
 	recHead  = 7 + 4 + 1 + 2
 	recNamed = 1 // in place of the hop limit of a line that only its name goes of: the leader does not pass it on, so who hears its writer asks that one
 
-	netLong  = 4200 * time.Millisecond // a slot for one who is known to have a line
-	netShort = 2300 * time.Millisecond // and for one who may have: a receipt fits, and a line that starts is heard by the next
-	netLag   = 400 * time.Millisecond
-	netWord  = 3500 * time.Millisecond // within this long after a line the leader has begun to say that it has it
-	netRush  = 45 * time.Second        // after lines met, turns are given for this long
-	netIdle  = 9 * time.Second         // when nobody has said anything for this long, there is time for receipts
-	netFirst = 6 * time.Second         // what the leader is given to answer a line before receipts of the old kind
-	netAsk   = 12 * time.Second        // and for this long, for the leader to ask for them where not all hear each other
-	netSure  = netIdle + 4*time.Second // by now one of the others has said that the leader's own line came
-	netLost  = 20 * time.Second        // and by now somebody has, or it goes again beside mail
-	netMany  = 5                       // with more others than this nobody gives receipts in a pause
-	netTell  = 2100 * time.Millisecond // and they come this far apart
+	netLong     = 4200 * time.Millisecond // a slot for one who is known to have a line
+	netShort    = 2300 * time.Millisecond // and for one who may have: a receipt fits, and a line that starts is heard by the next
+	netLag      = 400 * time.Millisecond
+	netWord     = 3500 * time.Millisecond // within this long after a line the leader has begun to say that it has it
+	netRush     = 45 * time.Second        // after lines met, turns are given for this long
+	netBrief    = 15 * time.Second        // or this long, where such turns are slow and few lines come
+	netIdle     = 9 * time.Second         // when nobody has said anything for this long, there is time for receipts
+	netFirst    = 6 * time.Second         // what the leader is given to answer a line before receipts of the old kind
+	netAsk      = 12 * time.Second        // and for this long, for the leader to ask for them where not all hear each other
+	netSure     = netIdle + 4*time.Second // by now one of the others has said that the leader's own line came
+	netLost     = 20 * time.Second        // and by now somebody has, or it goes again beside mail
+	netMany     = 5                       // with more others than this nobody gives receipts in a pause
+	netTell     = 2100 * time.Millisecond // and they come this far apart
+	netRollOf   = 6                       // slots when a cloud calls the roll
+	netRollMost = 6                       // and how often it does so after it has started
+
+	netCell  = 3                       // slots that a cloud leaves another for a round of its own: a pack, and two turns
+	netTwo   = 2                       // as many give their receipts in one round where not all hear each other
+	netNew   = 5 * time.Minute         // for this long after someone has come there is a slot for others who may have
 	netEased = 3 * time.Minute         // one who led within this long still does
 	netOpen  = 2500 * time.Millisecond // after the last slot the leader goes first; anyone else after this
 
@@ -55,6 +64,7 @@ const (
 	markSelf = 0xFE000000 // in one to the sender itself: what it is
 	selfMore = 1 << 16    // it has more to say
 	selfAll  = 2 << 16    // it hears everyone in the chat itself
+	selfFree = 8 << 16    // it speaks in a slot for anyone
 	selfOnce = 4 << 16    // this line has gone before, and nobody said that they had it
 )
 
@@ -70,6 +80,10 @@ type packRec struct {
 	packs []byte // in which it has gone
 	sent  int
 	at    time.Time
+	lacks int           // packs of the other cloud in which it was not
+	from  Addr          // who we had it from
+	over  map[Addr]bool // clouds that are to pass it on and have not been heard to
+	last  time.Time     // when it last went in a pack
 }
 
 type netSlot struct {
@@ -91,9 +105,24 @@ type chatNet struct {
 	met     time.Time     // when lines last met, or nearly
 	old     map[Addr]bool // stations whose line or greeting showed that they do not read packs
 	unled   int           // times in a row a line of ours went unanswered by any leader
+	watchTm *Timer        // looks for lines that met, see netWatch
+	garbled int           // times in this round that the channel was taken and nothing could be read
+	rollAt  time.Time     // when this cloud last called the roll, see netRoll
+	called  bool          // another cloud has left us room, and waits for our word
+	roll    bool          // it is to do so
+	rolled  int           // times in this run
+	freeAt  int           // which slot for anyone this station uses
+	free    bool          // this station uses the slot of this round that is for anyone
+	unnamed int           // times in a row that it did in vain
+	namedAt time.Time     // when it last had a slot of its own
 	guess   int           // rounds reckoned without having heard the leader
 	able    map[Addr]byte // stations that read packs: how many others they are in the chat with, and 128 if they hear them all
 	direct  map[Addr]time.Time
+	shares  map[Addr]bool // clouds that share the channel, see netPeers
+	away    bool          // the slots now are another cloud's
+	budget  int           // slots that another cloud has left us for this round, 0 if as many as we like
+	lastTo  Addr          // whom we left some last
+	frees   map[Addr]bool // stations that speak in a slot for anyone
 	got     map[uint32]time.Time
 
 	self   uint32 // what we last said of ourselves in a line
@@ -128,6 +157,7 @@ type chatNet struct {
 	silent  map[Addr]int
 	more    map[Addr]bool
 	round   int
+	given   map[Addr]time.Time // when each last had a slot
 }
 
 // start makes the net ready. Its packs are numbered from anywhere, so that a
@@ -136,6 +166,7 @@ func (k *chatNet) start(from byte) {
 	k.mine = from
 	k.old, k.known, k.led = map[Addr]bool{}, map[Addr]bool{}, map[Addr]bool{}
 	k.able, k.direct, k.got = map[Addr]byte{}, map[Addr]time.Time{}, map[uint32]time.Time{}
+	k.frees, k.given, k.shares = map[Addr]bool{}, map[Addr]time.Time{}, map[Addr]bool{}
 	k.have, k.acked = map[byte]time.Time{}, map[Addr]map[byte]time.Time{}
 	k.spoke, k.silent, k.more = map[Addr]bool{}, map[Addr]int{}, map[Addr]bool{}
 }
@@ -149,6 +180,9 @@ func (k *chatNet) forget(now time.Time) {
 			delete(k.known, a)
 			delete(k.led, a)
 			delete(k.able, a)
+			delete(k.frees, a)
+			delete(k.shares, a)
+			delete(k.given, a)
 			delete(k.acked, a)
 			delete(k.silent, a)
 		}
@@ -199,7 +233,7 @@ func (n *Node) netHears(a Addr) bool {
 
 // netSelf is what a station says of itself along with a line.
 func (n *Node) netSelf(more bool) uint32 {
-	v, all, o := uint32(markSelf), true, n.chatOthers()
+	v, all, o := uint32(markSelf|selfFree), true, n.chatOthers()
 	for _, a := range o {
 		all = all && n.netHears(a)
 	}
@@ -218,10 +252,11 @@ func (n *Node) netSelf(more bool) uint32 {
 func (n *Node) netLeads() (bool, time.Duration) {
 	c, k := &n.ct, &n.ct.net
 	o := n.chatOthers()
-	if len(o) < 2 || !n.netAble() || n.netMail(n.netPort()) {
+	if len(o) < 2 && !n.netRolls() || !n.netAble() || n.netMail(n.netPort()) {
 		return false, 0
 	}
-	if k.host != None && k.host != n.Cfg.Call && n.L.Now().Before(k.until.Add(20*time.Second)) {
+	peers := n.netPeers()
+	if k.host != None && k.host != n.Cfg.Call && !slices.Contains(peers, k.host) && n.L.Now().Before(k.until.Add(20*time.Second)) {
 		return false, 0
 	}
 	if !n.isRepeater() && (!c.in || n.chatCloud() && (k.unled < 2 || !k.led[n.home])) {
@@ -232,7 +267,7 @@ func (n *Node) netLeads() (bool, time.Duration) {
 	}
 	rank := 0
 	for _, a := range o {
-		if !n.netHears(a) {
+		if !n.netHears(a) && len(peers) == 0 {
 			return false, 0
 		}
 		if !n.isRepeater() && a.String() < n.Cfg.Call.String() {
@@ -277,7 +312,7 @@ func (n *Node) netAll() bool {
 }
 
 func (n *Node) netRec(f *Frame) *packRec {
-	r := &packRec{f: f, src: f.Src, id: f.ID, line: f.Payload[0] == chatLine, at: n.L.Now()}
+	r := &packRec{f: f, from: f.Prev, src: f.Src, id: f.ID, line: f.Payload[0] == chatLine, at: n.L.Now()}
 	if r.line {
 		r.num = binary.BigEndian.Uint32(f.Payload[2:])
 	}
@@ -298,7 +333,10 @@ func (n *Node) netPass(f *Frame) bool {
 	same := func(o *packRec) bool { return r.line && o.src == r.src && o.num == r.num }
 	if slices.ContainsFunc(k.pend, same) {
 		// Its writer has sent it again, and it waits here already.
-	} else if i := slices.IndexFunc(k.recs, same); i >= 0 && lead {
+	} else if i := slices.IndexFunc(k.recs, same); i >= 0 && lead && slices.Contains(n.netPeers(), f.Prev) {
+		// Another cloud has not heard us pass it on. Ours have it, or will ask.
+		k.pend = append(k.pend, &packRec{f: f, src: f.Src, id: f.ID, at: n.L.Now(), brief: true, named: true})
+	} else if i >= 0 && lead {
 		k.recs[i].brief = false
 		k.pend = append(k.pend, k.recs[i])
 	} else {
@@ -385,7 +423,7 @@ func (n *Node) netOwn(l *ChatLine) bool {
 		if l.tries == 1 && !n.netSplit() {
 			d += n.jitter(0, 5000)
 		} else {
-			d += n.jitter(0, 2500*min(len(n.chatOthers())+1, 5))
+			d += n.jitter(0, 2500*min(n.netCrowd()+1, 8))
 		}
 	}
 	n.netFlushIn(d)
@@ -424,6 +462,7 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 		}
 		return old
 	})
+	peers := n.netPeers()
 	room := packRoom - HeaderSize - 3 - len(turns)
 	var take []*packRec
 	var body []byte
@@ -449,6 +488,9 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 			b = append(b, r.f.Hops)
 			if r.l != nil && leading {
 				b[len(b)-1] = 1
+				if len(peers) > 0 {
+					b[len(b)-1] = 2 // and those of another cloud are to have it too
+				}
 			}
 			b = binary.BigEndian.AppendUint16(b, uint16(len(r.f.Payload)))
 			b = append(b, r.f.Payload...)
@@ -495,7 +537,14 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 			n.chatSave()
 		}
 		if leading && r.line {
-			r.packs = append(r.packs, k.num)
+			if len(r.packs) == 0 && (r.l != nil || r.f.Hops > 1) {
+				r.over = map[Addr]bool{}
+				for _, a := range peers {
+					r.over[a] = a != r.from && a != r.src
+				}
+			}
+			r.lacks = 0
+			r.packs, r.last = append(r.packs, k.num), now
 			if r.l != nil {
 				r.l.packs = append(r.l.packs, k.num)
 			}
@@ -514,6 +563,9 @@ func (n *Node) netBuild(turns []byte, leading, over bool) *Frame {
 	}
 	if over {
 		flags |= packOver
+	}
+	if n.isRepeater() {
+		flags |= packShare
 	}
 	b := append(append([]byte{chatPack, 0x10, flags}, turns...), body...)
 	return &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b, lines: lines}
@@ -899,14 +951,21 @@ func (n *Node) netStep() {
 			delete(k.silent, a)
 		}
 	}
+	if k.garbled > 0 && slices.ContainsFunc(k.slots, func(s netSlot) bool { return s.a == None && !s.long }) && k.rolled < netRollMost {
+		k.roll, k.rollAt = true, time.Time{} // answers to the roll met
+	}
 	n.netGather(p)
 	n.netMissing()
 	over := len(k.pend) == 0
-	calm := n.netCalm()
+	calm := n.netCalm() && !k.called && k.budget == 0
+	called := k.called
+	k.called = false
 	ask := k.ask
-	if k.ask = false; ask && over && k.round1() {
+	if k.ask = false; ask && (over && k.round1() || len(k.pend) > 0) || n.netRolls() || k.garbled > 0 && !n.netAll() {
 		over, calm = false, false
-	} else if over && (!k.leading || n.netAll() || !k.round1()) {
+	} else if over && called && !k.leading {
+		calm = true // just our word that we have nothing
+	} else if over && (!k.leading || n.netAll() || !k.round1() && !slices.ContainsFunc(n.netNear(), n.netOwes)) {
 		k.leading = false
 		return
 	}
@@ -961,23 +1020,38 @@ func (n *Node) netStep() {
 		now := n.L.Now()
 		if over {
 			k.leading, k.slots, k.until = false, nil, now
+			if !n.netAll() && n.isRepeater() {
+				n.netWatch(p, now.Add(12*time.Second))
+			}
+			n.netPeerSure(0)
 			if num := k.num; !n.netAsks() {
 				n.after(netSure, func() { n.netSureOf(num, now, 0) })
 			}
-			if calm && n.netAsks() {
-				// Receipts that nobody asks for would meet, as those who send
-				// them do not all hear each other. So a pause brings turns.
-				n.after(netAsk, func() {
-					silent := slices.ContainsFunc(n.chatOthers(), func(a Addr) bool { return !n.netFresh(k.acked[a][k.num]) })
-					if silent && k.host == n.Cfg.Call && !k.leading && !k.talkAt.After(now) && !k.hostAt.After(now) {
+			if calm && (n.netAsks() || n.netTells()) {
+				// Where not all hear each other, receipts that nobody asks for
+				// would meet. So a pause brings turns. Elsewhere each says by
+				// itself what it has, and only who has said nothing is asked:
+				// one that was sending when the line came knows of none.
+				d := netAsk
+				if !n.netAsks() {
+					d = netIdle + time.Duration(len(n.chatOthers()))*netTell + 3*time.Second
+				}
+				n.after(d, func() {
+					if k.host == n.Cfg.Call && !k.leading && !k.talkAt.After(now) && !k.hostAt.After(now) && slices.ContainsFunc(n.netNear(), n.netMute) {
 						k.ask = true
+						for _, r := range k.recs {
+							if !n.netAsks() && r.line && !r.named && r.sent < 3 && slices.Contains(r.packs, k.num) && !slices.Contains(k.pend, r) {
+								r.brief = false
+								k.pend = append(k.pend, r) // along with the turns, which saves a round
+							}
+						}
 						n.netStepIn(0)
 					}
 				})
 			}
 			return
 		}
-		k.slots = slots
+		k.slots, k.away = slots, false
 		d := netLag
 		for _, s := range slots {
 			d += s.dur()
@@ -990,8 +1064,14 @@ func (n *Node) netStep() {
 				d += netOpen + 2*time.Second // a moment for anything else that waits for the channel
 			}
 		}
+		if peers := n.netPeers(); slots != nil && len(peers) > 0 && peers[0].String() < n.Cfg.Call.String() {
+			d += netLong // two clouds at the very same moments would not hear each other, round after round
+		}
 		k.until = now.Add(d)
 		p.setNav(k.until)
+		if slots != nil && !n.netAll() && n.isRepeater() {
+			n.netWatch(p, k.until)
+		}
 		n.netStepIn(d)
 	}})
 }
@@ -1063,7 +1143,11 @@ func (n *Node) netOwnLost(l *ChatLine) {
 // is enough, and receipts wait for a pause.
 func (n *Node) netCalm() bool {
 	k, now := &n.ct.net, n.L.Now()
-	if !k.met.IsZero() && now.Sub(k.met) < netRush || len(k.more) > 0 {
+	rush := netRush
+	if !n.netAll() && n.chatLately() < 3 {
+		rush = netBrief
+	}
+	if !k.met.IsZero() && now.Sub(k.met) < rush || len(k.more) > 0 {
 		return false
 	}
 	lines := 0
@@ -1092,17 +1176,183 @@ func (s netSlot) dur() time.Duration {
 	return netShort
 }
 
+// netPeers lists the other clouds in reach that share the channel with this
+// one. Each has stations that the other does not hear, and where one cloud
+// could not hear everybody nobody gave any turns: with two clouds and three
+// stations each, nine lines in ten missed someone. So each gives turns to its
+// own, and leaves the next cloud a part of every round to do the same. To its
+// own that is the other's turn, so they keep still.
+func (n *Node) netPeers() (out []Addr) {
+	if !n.isRepeater() || n.ct.net.off {
+		return nil
+	}
+	for a := range n.ct.net.shares { // it says so itself, and its signed call may be long in coming
+		if n.netHears(a) {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b Addr) int { return strings.Compare(a.String(), b.String()) })
+	return out
+}
+
+// netNear lists those to whom this station gives turns when it leads.
+func (n *Node) netNear() []Addr {
+	o, peers := n.chatOthers(), n.netPeers()
+	if len(peers) == 0 {
+		return o
+	}
+	return slices.DeleteFunc(o, func(a Addr) bool {
+		nb := n.nb[a]
+		return slices.Contains(peers, a) || !n.netHears(a) || nb != nil && nb.Home != n.Cfg.Call && slices.Contains(peers, nb.Home)
+	})
+}
+
+// netPeerSure sends again what another cloud has not been heard to pass on.
+func (n *Node) netPeerSure(looks int) {
+	if len(n.netPeers()) == 0 || looks > 8 {
+		return
+	}
+	n.after(n.jitter(9000, 14000), func() {
+		k, p := &n.ct.net, n.netPort()
+		if p == nil || k.leading {
+			return
+		}
+		if p.m.Busy() || n.L.Now().Before(k.until) {
+			n.netPeerSure(looks + 1)
+			return
+		}
+		for _, r := range k.recs {
+			if r.sent < 4 && len(r.over) > 0 && slices.ContainsFunc(n.netPeers(), func(a Addr) bool { return r.over[a] }) && !slices.Contains(k.pend, r) {
+				r.brief = false
+				k.pend = append(k.pend, r)
+			}
+		}
+		if len(k.pend) > 0 {
+			n.netStepIn(0)
+		}
+	})
+}
+
+// netPeerPack is called when another cloud has given turns to its own. What
+// we sent it and it does not pass on goes again, and our own round comes when
+// it has left us room.
+func (n *Node) netPeerPack(p *port, f *Frame, slots []netSlot, over bool, lines map[chatRef]bool, names map[uint32]bool) {
+	k, now := &n.ct.net, n.L.Now()
+	began := now.Add(-p.air(packRoom, false) - time.Second)
+	for _, r := range k.recs {
+		if !r.over[f.Prev] {
+			continue
+		}
+		num := r.num
+		if r.l != nil {
+			num = r.l.Num
+		}
+		if lines[chatRef{r.src, num}] || names[r.id] {
+			delete(r.over, f.Prev)
+		} else if r.last.After(began) {
+			continue
+		} else if r.lacks++; r.lacks < 2 && !over {
+			continue // it may have more waiting than fitted in
+		} else if r.sent < 5 && now.Sub(r.at) < chatLate && !slices.Contains(k.pend, r) {
+			r.brief = false
+			k.pend = append(k.pend, r)
+		}
+	}
+	at, mine, end := now.Add(50*time.Millisecond), time.Time{}, now
+	k.budget = 0
+	for _, s := range slots {
+		if s.a == n.Cfg.Call {
+			if k.budget++; mine.IsZero() {
+				mine = at
+			}
+		}
+		at = at.Add(s.dur())
+		end = at
+	}
+	k.away = true
+	k.stepTm.Stop()
+	k.stepTm = nil
+	switch {
+	case !mine.IsZero():
+		k.until, k.called = mine, true
+		p.setNav(mine)
+		n.netStepIn(mine.Sub(now))
+	case len(slots) > 0:
+		k.until = end
+		p.setNav(end)
+		n.netStepIn(end.Sub(now))
+	case !over: // more of it follows at once
+		k.until = now.Add(5 * time.Second)
+		p.setNav(k.until)
+		n.netStepIn(5 * time.Second)
+	case k.leading:
+		k.until = now // it needs no more of what we left it
+		n.netStepIn(0)
+	case len(k.pend) > 0:
+		n.netStepIn(n.jitter(150, 500))
+	}
+}
+
 // netSlots puts those known to have something first.
 func (n *Node) netSlots() []netSlot {
 	k := &n.ct.net
+	out := n.netOwnSlots()
+	peers := n.netPeers()
+	if k.budget > 0 {
+		out = out[:min(len(out), max(k.budget-1, 1))]
+	}
+	k.budget = 0
+	if len(peers) == 0 {
+		return out
+	}
+	i := slices.Index(peers, k.lastTo) + 1
+	k.lastTo = peers[i%len(peers)]
+	for range netCell {
+		out = append(out, netSlot{a: k.lastTo, long: true})
+	}
+	return out
+}
+
+func (n *Node) netOwnSlots() []netSlot {
+	k := &n.ct.net
 	var out []netSlot
+	if n.netRolls() {
+		known := n.netNear()
+		for _, a := range known {
+			if k.more[a] || !k.frees[a] {
+				out = append(out, netSlot{a: a, long: true})
+			}
+		}
+		for i := range max(netRollOf-k.rolled-len(out), 3) {
+			s := netSlot{}
+			if i < len(known) {
+				s.have = shortName(known[len(known)-1-i])
+			}
+			out = append(out, s)
+		}
+		k.roll, k.rollAt, k.rolled = false, n.L.Now(), k.rolled+1
+		return out
+	}
 	// A line begun in a short slot holds up those who hear it. Where some do
 	// not, every slot has to hold a whole line.
 	deaf := !n.netAll()
-	for _, a := range n.chatOthers() {
-		if k.silent[a] >= 6 && k.round%4 != 0 {
-			continue // gone, most likely
+	others, now := n.netNear(), n.L.Now()
+	rest, free := map[Addr]bool{}, 0
+	if deaf && n.netNewcomers() {
+		free = 1
+	}
+	if deaf && (len(others) > netTwo || k.garbled > 0) {
+		rest = n.netRest(others, netTwo)
+		if len(rest) > 0 {
+			free = max(free, 1)
 		}
+	}
+	k.garbled = 0
+	for _, a := range others {
+		if rest[a] || k.silent[a] >= 6 && k.round%4 != 0 {
+			continue // gone, most likely, or its turn comes in a later round
+		}
+		k.given[a] = now
 		s := netSlot{a: a, long: k.more[a] || deaf}
 		for i := 0; i < 16; i++ {
 			if n.netFresh(k.acked[a][k.num-1-byte(i)]) {
@@ -1120,7 +1370,208 @@ func (n *Node) netSlots() []netSlot {
 		}
 		return 1
 	})
-	return out[:min(len(out), 12)]
+	out = out[:min(len(out), 12)]
+	for range free {
+		out = append(out, netSlot{a: None, long: true})
+	}
+	return out
+}
+
+// netRolls says whether this cloud is to call the roll: to give a number of
+// short slots for anyone, in which those who chat say that they are here, with
+// the short names of those it knows in place of what they have. Just
+// after a cloud has started it knows nobody, and where they hear only the cloud
+// all their greetings, calls and receipts met for minutes.
+func (n *Node) netRolls() bool {
+	k := &n.ct.net
+	return k.roll && n.isRepeater() && n.netPort() != nil && n.L.Now().Sub(k.rollAt) > 15*time.Second
+}
+
+// netRollSoon has this cloud call the roll, in place of everyone's greetings.
+func (n *Node) netRollSoon(d time.Duration) {
+	k := &n.ct.net
+	if k.off || !n.isRepeater() || n.netPort() == nil || k.rolled >= netRollMost {
+		return
+	}
+	k.roll = true
+	n.after(d, func() {
+		if k.roll && !k.leading && (k.stepTm == nil || k.stepTm.dead) {
+			n.netStepIn(0)
+		}
+	})
+}
+
+// netCrowd is how many others there may be in the chat: those we know, or as
+// many as our cloud says it knows, or a few if it has said nothing yet. Those
+// who hear the cloud and not each other do not know of each other at first.
+func (n *Node) netCrowd() int {
+	o := len(n.chatOthers())
+	if n.isRepeater() || n.home == None || !n.up(n.home) {
+		return o
+	}
+	if v, ok := n.ct.net.able[n.home]; ok && v&127 > 0 {
+		return max(o, int(v&127))
+	}
+	return max(o, 4)
+}
+
+// netWatch looks for lines that met, after the leader's pack number num and
+// until then. The channel was taken, and nothing could be read: two who do not
+// hear each other have spoken at once. They would try again blindly, and meet
+// others. So they are given turns without delay.
+func (n *Node) netWatch(p *port, until time.Time) {
+	k := &n.ct.net
+	if !slices.ContainsFunc(k.slots, func(s netSlot) bool { return s.a == None }) {
+		return
+	}
+	num, from := k.num, time.Time{}
+	k.watchTm.Stop()
+	var look func()
+	look = func() {
+		now := n.L.Now()
+		if k.host != n.Cfg.Call || k.num != num || p.sending {
+			return
+		}
+		busy := p.m.Busy()
+		switch {
+		case busy && from.IsZero():
+			from = now
+		case !busy && !from.IsZero():
+			if d := now.Sub(from); p.lastAir.Before(from) && d < 9*time.Second {
+				k.garbled++
+			}
+			from = time.Time{}
+		}
+		if now.Before(until) || busy && now.Before(until.Add(5*time.Second)) {
+			k.watchTm = n.after(100*time.Millisecond, look)
+		}
+	}
+	k.watchTm = n.after(100*time.Millisecond, look)
+}
+
+// netRest lists those who have no slot of their own in this round. Where not
+// all hear each other a slot holds a whole line, and with five of them a round
+// took 25 seconds, most of it for receipts. So two at a time give theirs, and
+// whoever has a line meanwhile speaks in the slot for anyone.
+func (n *Node) netRest(others []Addr, two int) map[Addr]bool {
+	k := &n.ct.net
+	rest := map[Addr]bool{}
+	var can []Addr
+	for _, a := range others {
+		if k.frees[a] && !k.more[a] {
+			can = append(can, a)
+		}
+	}
+	slices.SortStableFunc(can, func(a, b Addr) int {
+		if x, y := n.netOwes(a), n.netOwes(b); x != y {
+			if x {
+				return -1
+			}
+			return 1
+		}
+		return k.given[a].Compare(k.given[b])
+	})
+	for _, a := range can[min(two, len(can)):] {
+		rest[a] = true
+	}
+	return rest
+}
+
+// netMute says whether a station has not said that it has the last lines, or
+// that it lacks them.
+func (n *Node) netMute(a Addr) bool {
+	k := &n.ct.net
+	return k.silent[a] < 3 && slices.ContainsFunc(k.recs, func(r *packRec) bool {
+		return r.src != a && !r.named && slices.Contains(r.packs, k.num) &&
+			!slices.ContainsFunc(r.packs, func(p byte) bool { return n.netFresh(k.acked[a][p]) })
+	})
+}
+
+// netOwes says whether a station has had no slot since a line went out that it
+// has not said to have.
+func (n *Node) netOwes(a Addr) bool {
+	k := &n.ct.net
+	if k.silent[a] >= 3 {
+		return false
+	}
+	return slices.ContainsFunc(k.recs, func(r *packRec) bool {
+		return r.src != a && !r.named && len(r.packs) > 0 && r.last.After(k.given[a]) &&
+			!slices.ContainsFunc(r.packs, func(p byte) bool { return n.netFresh(k.acked[a][p]) })
+	})
+}
+
+// netNewcomers says whether this round should have a slot for anyone who is not
+// named in it. Where some hear only the cloud, one whose first line met another
+// was given no turn, as the cloud did not know of it. It had to find a gap
+// between the rounds, and there is none: lines waited minutes for it, or for
+// good. Versions before this one let such a slot pass.
+func (n *Node) netNewcomers() bool {
+	c, now := &n.ct, n.L.Now()
+	if now.Sub(c.since) < netNew {
+		return true
+	}
+	for _, w := range c.who {
+		if now.Sub(w.came) < netNew {
+			return true
+		}
+	}
+	return c.net.round%3 == 0
+}
+
+// netMine says whether a slot is for this station, by its place among all.
+func (n *Node) netMine(i int, s netSlot) bool {
+	return s.a == n.Cfg.Call || s.a == None && n.ct.net.free && n.ct.net.freeAt == i
+}
+
+// netTakeFree decides whether this station, which the leader has not named,
+// speaks in the slot for anyone. Others may want it too, and they may not hear
+// each other, so after each time in vain it is less likely to.
+func (n *Node) netTakeFree(slots []netSlot) bool {
+	k, now := &n.ct.net, n.L.Now()
+	used := k.free
+	if slices.ContainsFunc(slots, func(s netSlot) bool { return s.a == n.Cfg.Call }) {
+		k.unnamed, k.namedAt = 0, now
+		return false
+	}
+	var open []int
+	for i, s := range slots {
+		if s.a == None {
+			open = append(open, i)
+		}
+	}
+	if len(open) == 0 {
+		return false
+	}
+	k.freeAt = open[n.rng.Intn(len(open))]
+	if !slots[k.freeAt].long { // the roll is called
+		me := shortName(n.Cfg.Call)
+		if !n.netListens() || slices.ContainsFunc(slots, func(s netSlot) bool { return s.a == None && s.have == me }) {
+			return false
+		}
+		k.owe, k.unnamed = true, 0
+		return true
+	}
+	odds := 1
+	if i := slices.IndexFunc(k.pend, func(r *packRec) bool { return r.l != nil }); i >= 0 {
+		if used && k.pend[i].l.tries > 0 {
+			k.unnamed = min(k.unnamed+1, 3)
+		} else if k.pend[i].l.tries == 0 {
+			k.unnamed = 0
+		}
+		if len(open) == 1 {
+			odds += k.unnamed
+		}
+	} else {
+		if !n.netListens() || now.Sub(k.namedAt) < netNew {
+			return false
+		}
+		if used {
+			k.unnamed = min(k.unnamed+1, 4)
+		}
+		k.owe = true // so that the leader knows of us, if nobody has a line
+		odds = 2 * (1 + k.unnamed)
+	}
+	return n.rng.Intn(odds) == 0
 }
 
 func (n *Node) netTurns(slots []netSlot) []byte {
@@ -1149,14 +1600,14 @@ func (n *Node) netNoTurns(b []byte) []byte {
 func (n *Node) netMissing() {
 	k, now := &n.ct.net, n.L.Now()
 	k.recs = slices.DeleteFunc(k.recs, func(r *packRec) bool { return now.Sub(r.at) > chatLate || r.sent >= 5 })
-	quiet := map[Addr]bool{}
+	quiet, peers := map[Addr]bool{}, n.netPeers()
 	for _, r := range k.recs {
 		if r.named || slices.Contains(k.pend, r) {
 			continue
 		}
 		missing := false
 		for _, s := range k.slots {
-			if s.a == r.src || k.silent[s.a] >= 3 {
+			if s.a == None || s.a == r.src || k.silent[s.a] >= 3 || slices.Contains(peers, s.a) {
 				continue
 			}
 			has := false
@@ -1191,6 +1642,7 @@ func (n *Node) netReceipt(p *port, f *Frame, a Addr, v uint32) bool {
 			k.reads(a, true)
 			n.readWord(p, a, byte(v>>8))
 			k.able[a] = byte(v & 127)
+			k.frees[a] = v&selfFree != 0
 			if v&selfAll != 0 {
 				k.able[a] |= 128
 			}
@@ -1294,12 +1746,15 @@ func (n *Node) netHeard(p *port, f *Frame) {
 	}
 	k.spoke[f.Prev] = true
 	i := slices.IndexFunc(k.slots, func(s netSlot) bool { return s.a == f.Prev })
-	if i < 0 || !now.Before(k.until.Add(netLong)) {
+	if i < 0 {
+		i = slices.IndexFunc(k.slots, func(s netSlot) bool { return s.a == None && s.long })
+	}
+	if i < 0 || k.away || !now.Before(k.until.Add(netLong)) {
 		return
 	}
 	end, mine, past := now, time.Time{}, false
-	for _, s := range k.slots[i+1:] {
-		if s.a == n.Cfg.Call {
+	for j, s := range k.slots[i+1:] {
+		if n.netMine(i+1+j, s) {
 			mine = end.Add(50 * time.Millisecond)
 			past = true
 		}
@@ -1344,8 +1799,10 @@ func (n *Node) netSlotAt(p *port, at time.Time) {
 		began := n.L.Now()
 		p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioAck, again: func() {},
 			hold: func() bool { return n.L.Now().Sub(began) > 700*time.Millisecond }, make: func() *Frame {
-				if f := n.netBuild(nil, false, false); f != nil {
-					return f
+				if !k.free || len(k.slots) <= k.freeAt || k.slots[k.freeAt].long {
+					if f := n.netBuild(nil, false, false); f != nil {
+						return f
+					}
 				}
 				return n.netGot()
 			}})
@@ -1402,7 +1859,11 @@ func (n *Node) netTellIn(d time.Duration) {
 
 // netGot is a receipt by itself.
 func (n *Node) netGot() *Frame {
-	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1|n.saysBrief(gotBrief)|n.chatIdle(), n.chatWord())}
+	more := byte(0)
+	if slices.ContainsFunc(n.ct.net.pend, func(r *packRec) bool { return r.l != nil }) {
+		more = gotMore
+	}
+	f := &Frame{Type: TChat, Hops: 1, Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: append(append(n.chatHead(chatGot, 1), n.netHave()...), 1|gotFree|more|n.saysBrief(gotBrief)|n.chatIdle(), n.chatWord())}
 	n.sealWith(f, false)
 	n.ct.net.owe, n.ct.net.telling, n.ct.net.lacks = false, false, false
 	return f
@@ -1451,6 +1912,9 @@ func (n *Node) onPack(p *port, f *Frame) {
 	}
 	k.reads(f.Prev, true)
 	flags := f.Payload[2]
+	if flags&packShare != 0 {
+		k.shares[f.Prev] = true
+	}
 	r := reader{b: f.Payload[3:]}
 	num := byte(0)
 	var slots []netSlot
@@ -1491,7 +1955,9 @@ func (n *Node) onPack(p *port, f *Frame) {
 	if r.bad {
 		return
 	}
-	lead := flags&packTurns != 0 && p == n.netPort() && !(k.leading && n.Cfg.Call.String() < f.Prev.String() && (n.isRepeater() || n.nb[f.Prev] == nil || n.nb[f.Prev].Role == Client))
+	peer := n.isRepeater() && flags&packTurns != 0 && p == n.netPort() && slices.Contains(n.netPeers(), f.Prev)
+	elsewhere := !n.isRepeater() && f.Prev != n.home && k.host == n.home && n.netLed() && flags&packShare != 0
+	lead := flags&packTurns != 0 && !peer && !elsewhere && p == n.netPort() && !(k.leading && n.Cfg.Call.String() < f.Prev.String() && (n.isRepeater() || n.nb[f.Prev] == nil || n.nb[f.Prev].Role == Client))
 	if lead {
 		if k.host != f.Prev {
 			n.netNewHost()
@@ -1555,6 +2021,22 @@ func (n *Node) onPack(p *port, f *Frame) {
 			n.onChat(p, x.g)
 		}
 	}
+	if peer {
+		lines := map[chatRef]bool{}
+		for _, x := range recs {
+			if b := x.g.Payload; len(b) >= 6 && b[0] == chatLine {
+				lines[chatRef{x.g.Src, binary.BigEndian.Uint32(b[2:])}] = true
+			}
+		}
+		n.netPeerPack(p, f, slots, flags&packOver != 0, lines, names)
+	}
+	if elsewhere && len(slots) > 0 { // another cloud's round, which we can hear
+		end := now
+		for _, s := range slots {
+			end = end.Add(s.dur())
+		}
+		p.setNav(end)
+	}
 	if !lead {
 		return
 	}
@@ -1605,8 +2087,9 @@ func (n *Node) onPack(p *port, f *Frame) {
 		}
 	} else {
 		at := now.Add(50 * time.Millisecond)
-		for _, s := range slots {
-			if s.a == n.Cfg.Call {
+		k.free = n.netTakeFree(slots)
+		for i, s := range slots {
+			if n.netMine(i, s) {
 				n.netSlotAt(p, at)
 			}
 			at = at.Add(s.dur())

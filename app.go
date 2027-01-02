@@ -48,6 +48,7 @@ type Settings struct {
 	APRS       aprsSettings     `json:"aprs"`
 	Board      core.BoardConfig `json:"board"`            // the bulletin board, if this station is a cloud
 	Chat       core.ChatConfig  `json:"chat"`             // live chat
+	ChatFar    bool             `json:"chatFar"`          // saved since the usual hop limit of chat is 3; before, a 2 may be only the old default
 	Groups     []callGroup      `json:"groups,omitempty"` // callsigns to write to together: see SaveGroup
 	Guide      bool             `json:"guide"`            // the first setup is still going on, so the dashboard shows what is next
 }
@@ -109,6 +110,10 @@ func OpenApp(dir string) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("could not read settings.json: %w", err)
 	}
+	if !a.set.ChatFar && a.set.Chat.Hops == 2 {
+		a.set.Chat.Hops = core.ChatHops // the default up to 0.3.31, with which a line stopped at the first of two clouds
+	}
+	a.set.ChatFar = true
 	if p := &a.set.APRS; p.Symbol == "/-" && p.Lat == 0 && p.Lon == 0 {
 		p.Symbol = aprsDefaults.Symbol // the default up to 0.3.23; nobody has chosen it, as no position was ever saved
 	}

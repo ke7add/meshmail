@@ -88,3 +88,33 @@ func (p *port) hasCall(a Addr, ask bool) bool {
 	}
 	return same(p.calls[a])
 }
+
+// callYields says whether a call that went unanswered must leave the channel to
+// people who chat. Stations that hear only a cloud do not hear each other's
+// calls, so those met, and each went again within seconds: with five of them
+// calls alone took more time than there is, for ten minutes after the cloud
+// had started, and hardly a line of chat came through. Nothing in a chat needs
+// the call, so it waits longer each time.
+func (p *port) callYields(t *txItem) bool {
+	return aCall(t.f) && !p.longRange() && !p.lastChat.IsZero() && p.n.L.Now().Sub(p.lastChat) < 3*time.Minute && !p.n.Sending()
+}
+
+// hearsLately says whether a station has been heard in the last minutes.
+func (p *port) hearsLately(a Addr) bool {
+	lk := p.n.link(p, a)
+	return lk != nil && p.n.L.Now().Sub(lk.Heard) < 2*time.Minute
+}
+
+// callLater gives up a call without blaming the link: the station is there, and
+// a crowd of others in the chat is the likely reason that it did not answer.
+func (p *port) callLater(t *txItem) {
+	a := t.f.Next
+	if t.done != nil {
+		t.done(false)
+	}
+	p.n.after(p.n.jitter(60000, 120000), func() {
+		if a == p.n.home {
+			p.n.register()
+		}
+	})
+}

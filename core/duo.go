@@ -122,6 +122,7 @@ func (n *Node) duoSilent() {
 	}
 	o, ok := n.duo()
 	d.met++
+	n.netRollSoon(0) // as a cloud: others may have answered at the same moment, whom we do not know
 	n.duoAgain()
 	if !ok || len(n.ct.net.pend) == 0 {
 		return
@@ -175,5 +176,13 @@ func (n *Node) duoHeard(f *Frame) {
 		return
 	}
 	n.ct.owedTm.Stop()
-	n.duoIn(duoAnswer)
+	wait := duoAnswer
+	if nb := n.nb[o]; nb != nil && nb.Role != Client && (n.ct.net.able[o]&127 != 1 || n.L.Now().Sub(n.ct.net.met) < time.Second) {
+		// A cloud that has not said that we are the only one. Others may hear
+		// it and not us, and each of them takes itself for the only one too:
+		// all their answers met, time after time. So it is when it says its line
+		// again.
+		wait += n.jitter(0, 1500*(2+min(int(n.ct.net.able[o]&127), 4)))
+	}
+	n.duoIn(wait)
 }

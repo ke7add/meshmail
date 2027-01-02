@@ -638,8 +638,9 @@ line is up to 200 characters, and nobody keeps it for a station that is off.
 For that, write a message. It has worked between
 two stations on the air.
 
-**How far.** Your own transmission and one cloud, unless you choose otherwise
-(1 to 4 hops). Every cloud sends the line again, at most 12 frames a minute for
+**How far.** Your own transmission and up to two clouds, unless you choose
+otherwise (1 to 4 hops). Two clouds that hear each other take turns, each with
+the stations around it. Every cloud sends the line again, at most 12 frames a minute for
 one station. Clouds up to 0.3.25 do not pass chat on, and stations up to 0.3.25
 do not show it.
 

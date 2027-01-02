@@ -81,8 +81,8 @@ line feed between them. The `aprs` may become the name of another network later.
 | TPos format | 1 | |
 | TChat first byte | 1 a line: number (4 bytes), count of receipts, each a station (7) and the number of its line (4), then text; 2 receipts alone: count, then the same; 3 "I am here", with flag 1 to ask who else is; 4 "I have left"; from 0.3.28: 5 several lines in one frame, with turns (see "A busy chat") | 6-255 |
 | TChat second byte | low half: room, 0; high half: the hop limit it set out with | rooms 1-15 |
-| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others; from 0.3.30: 8 reads the brief header | 16, 32, 64, 128 |
-| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes"); from 0.3.30: 4 reads the brief header, 8 the lines have come, but nobody has had the page open for ten minutes (said only when one other is in the chat) | 2, 16, 32, 64, 128 |
+| TChat "I am here" flags | 1 who else is?; from 0.3.28: 2 reads kind 5; from 0.3.29: 4 reads in acknowledgements which lines have come, and another byte follows: how well it hears the others; from 0.3.30: 8 reads the brief header; from 0.3.32: 16 a cloud that is about to call the roll, so nobody need answer | 32, 64, 128 |
+| TChat receipts alone, byte after the receipts | from 0.3.28: 1 reads kind 5; from 0.3.29 another byte follows: how well it hears the others (see "How quick a line goes"); from 0.3.30: 4 reads the brief header, 8 the lines have come, but nobody has had the page open for ten minutes (said only when one other is in the chat); from 0.3.32: 16 speaks in a turn for anyone, 32 has more to say | 2, 64, 128 |
 | TChat line number in a receipt | up to `0xFDFFFFFF` a line; from 0.3.28: top byte `0xFF` the packs held, `0xFE` what the sender is (see "A busy chat") | |
 | TPos flags | 1 "for the mesh only"; from 0.3.25: 2 speed in 1/10 m/s and course in degrees follow the comment, 4 height in metres follows them, two bytes each | 8, 16, 32, 64, 128 |
 | modem73 `tx` flags | `0x1000` wide, `0x2000` another frame follows, `0x4000` alone: the data is Morse to sound, as dots, dashes and spaces | |
@@ -99,9 +99,9 @@ end first.
 |---|---|
 | 1 | 5 |
 | 1 | `0x10` |
-| 1 | flags: 1 turns follow; 2 the turns only say who has what, and nobody is to answer |
+| 1 | flags: 1 turns follow; 2 the turns only say who has what, and nobody is to answer; from 0.3.32: 4 the sender is a cloud that shares the channel with others (see "Several clouds") |
 | 4, if flag 1 | number of this pack, which comes round after 255; length of a long and of a short turn in 1/10 s; count of turns |
-| 10 for each turn | station (7); 1 for a long turn, 0 for a short one; which of the 16 packs before this one it is known to have (2), lowest bit for the newest |
+| 10 for each turn | station (7), from 0.3.32 all zeros for anyone; 1 for a long turn, 0 for a short one; which of the 16 packs before this one it is known to have (2), lowest bit for the newest |
 | 14 and more for each line | station that wrote it (7), frame ID (4), hop limit (1), length of what follows (2), then the signed contents of its TChat frame |
 
 A line of length 0 is only named: all should have heard it, and one that has
@@ -140,11 +140,42 @@ round of turns for them after 12 s. A pack with no line in it needs no receipt. 
 the leader wrote the line itself and nobody has spoken or given a receipt 13 s
 after the pack, it sends the line again.
 
+From 0.3.32 the leader also asks when the rest give their receipts by
+themselves and one of them has said nothing 3 s after the last of them was due:
+it sends the line again with a round of turns. That one was sending itself when
+the line came, most likely, and does not know of it.
+
+**A turn for anyone** (from 0.3.32). Where not all hear each other, the leader
+cannot know who else is there, and they would run into each other. So for 5
+minutes after someone has come, and when it has heard something garbled, a round
+has a turn whose station is all zeros. Whoever has no turn of its own and has
+something to say may take it. Older versions pass over it. At most two give
+their receipts in one round there, and those who lack something come first.
+
+A cloud that has just started, or hears someone new, calls the roll: a pack with
+short turns for anyone. Each that it does not know takes one of them by chance
+and sends its receipts alone. The two bytes of such a turn, which would say what
+packs a station has, hold a short form of the call of one that it knows already
+and that need not answer. It does so six times at most.
+
+**Several clouds** (from 0.3.32). A cloud sets flag 4 in its packs. One that
+hears another do so leads only the stations that it hears itself and that have
+not chosen the other, and it leads although it cannot hear everybody. At the end
+of each round it gives the other cloud three long turns. To its own stations
+these are like any others, so they keep still. The other cloud sends its own
+pack in the first of them, and begins its round so. With nothing to send it
+says so with flags 2 and 4. With no word from it within those turns the first
+goes on, and the one whose callsign comes later waits 4.2 s more, so that they
+do not go on at the same moments. A line that a cloud has passed on and that two
+packs of the other do not hold goes again. A cloud that gets a line for the
+second time from the other only names it, with a hop limit of 1 and a length of 0.
+Lines set out with a hop limit of 3, so that they get past two clouds.
+
 **Receipts to the leader.** They take the form of the others, a station and four
 bytes. With the leader's call, `0xFF`, the number of its last pack, and two bytes
 for that one and the 15 before, lowest bit for the newest. With the sender's own
-call, `0xFE`, then flags, 1 it has more to say, 2 it hears everyone itself and 4 this line
-has gone before,
+call, `0xFE`, then flags, 1 it has more to say, 2 it hears everyone itself, 4 this line
+has gone before and 8 it speaks in a turn for anyone (from 0.3.32),
 then a byte on how well it hears the others (from 0.3.29, 0 before; see "How
 quick a line goes") and one for how many others it chats with. Versions before 0.3.28 take
 them for lines they do not know and leave them alone.

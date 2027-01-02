@@ -34,6 +34,9 @@ const (
 	ackBrief  = 32 // in an acknowledgement's seventh byte: reads the brief header
 	hereBrief = 8  // the same in "I am here"
 	gotBrief  = 4  // and in the byte after receipts alone
+	gotFree   = 16 // and this: it speaks in a slot for anyone, see netTakeFree
+	gotMore   = 32 // it has a line waiting
+	hereFree  = 16 // in "I am here": this cloud calls the roll, so nobody need answer
 	gotIdle   = 8  // in the same byte: the lines have come, but nobody has had a screen open for a while
 )
 

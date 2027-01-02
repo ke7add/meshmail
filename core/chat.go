@@ -28,7 +28,7 @@ import (
 const (
 	MaxChat     = 200 // characters in a line
 	maxChatSize = 300 // and bytes, so that it fits the sturdy full-size frame with all it may carry
-	ChatHops    = 2   // the usual hop limit: our own transmission and one cloud
+	ChatHops    = 3   // the usual hop limit: our own transmission and two clouds, ours and that of whoever hears only another
 	MaxChatHops = 4   // a cloud passes nothing on further than this
 
 	chatKeep    = 200 // lines kept
@@ -211,6 +211,7 @@ func (n *Node) ChatJoin(quiet bool) {
 	c.in, c.since = true, n.L.Now()
 	if !quiet {
 		n.chatSayHere(n.jitter(100, 4000), true)
+		n.netRollSoon(6 * time.Second)
 	}
 }
 
@@ -494,6 +495,13 @@ func (n *Node) chatCloud() bool {
 	return n.home != None && n.up(n.home) && n.ct.noRelay <= 2
 }
 
+// chatByCloud says whether our cloud is sure to pass a line on when it gets it.
+// Where stations hear only the cloud they meet often, and a line that it has
+// not passed on never got there.
+func (n *Node) chatByCloud() bool {
+	return n.ct.cfg.Hops > 1 && n.home != None && n.up(n.home) && n.ct.net.frees[n.home] && n.netPort() != nil
+}
+
 // chatCheck looks whether a line has reached those it should have, and if not
 // sends it once more. It looks twice: early on for a line of which nothing at
 // all has been heard, which most likely met another frame, and then when
@@ -562,7 +570,7 @@ func (n *Node) chatCheck(l *ChatLine, last bool) {
 		return
 	}
 	switch {
-	case missing && (l.tries == 1 && (quiet || last) || l.tries == 2 && quiet):
+	case missing && (l.tries == 1 && (quiet || last) || l.tries == 2 && quiet) || quiet && l.tries < 5 && n.chatByCloud() && now.Sub(l.wrote) < chatStale:
 		n.chatTransmit(l, true)
 	case last:
 		n.after(25*time.Second, func() { n.chatSettle(l) })
@@ -659,6 +667,9 @@ func (n *Node) chatSayHere(d time.Duration, ask bool) {
 		}
 		if n.netPort() != nil {
 			flags |= 2
+			if n.ct.net.roll && n.isRepeater() {
+				flags |= hereFree
+			}
 		}
 		if c.in {
 			c.hereAt = n.L.Now()
@@ -694,7 +705,10 @@ func (n *Node) chatGiveIn(from Addr, d time.Duration) {
 			turn++
 		}
 	}
-	if more == 0 {
+	if n.netCrowd() > more+1 && c.net.known[n.home] {
+		// Others hear our cloud and not us. It is about to give turns.
+		turn = n.rng.Intn(2 * n.netCrowd())
+	} else if more == 0 {
 		// There may be someone who has not been heard yet, and which
 		// takes itself for the only one as well.
 		turn = n.rng.Intn(3)
@@ -736,7 +750,7 @@ func (n *Node) chatGive() {
 	c.owed = map[chatRef]chatOwed{}
 	reads := n.saysBrief(gotBrief) | n.chatIdle()
 	if n.netPort() != nil {
-		reads |= 1 // it reads packs
+		reads |= 1 | gotFree // it reads packs
 	}
 	b = append(b, reads, n.chatWord()) // older versions leave what follows the receipts alone
 	n.chatNotice(chatGot, b, hops, time.Time{}, func() {
@@ -852,6 +866,9 @@ func (n *Node) onChat(p *port, f *Frame) {
 		w = &chatter{came: now}
 		c.who[f.Src] = w
 		c.keyDue = true
+		if now.Sub(c.since) < netNew {
+			n.netRollSoon(n.jitter(1000, 3000))
+		}
 	}
 	w.at, w.missed = now, 0
 	num := uint32(0)
@@ -898,6 +915,10 @@ func (n *Node) onChat(p *port, f *Frame) {
 	if kind == chatGot {
 		c.net.reads(f.Src, len(r.b) > 0 && r.b[0]&1 != 0)
 		n.readsBrief(f.Src, len(r.b) > 0 && r.b[0]&gotBrief != 0)
+		c.net.frees[f.Src] = len(r.b) > 0 && r.b[0]&gotFree != 0
+		if len(r.b) > 0 && r.b[0]&gotMore != 0 {
+			c.net.more[f.Src] = true
+		}
 		if len(r.b) > 0 && r.b[0]&gotIdle != 0 && counts {
 			for _, l := range c.lines {
 				if l.Mine && slices.Contains(l.Heard, f.Src) && !slices.Contains(had, l) {
@@ -922,7 +943,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		if b := r.u8(); !r.bad && counts {
 			n.readWord(p, f.Src, b)
 		}
-		if others := len(n.chatOthers()); flags&1 != 0 && n.chatAttended() && now.Sub(c.hereAt) > time.Minute && n.rng.Intn(max(others, 1)) < chatFew {
+		if others := len(n.chatOthers()); flags&1 != 0 && flags&hereFree == 0 && n.chatAttended() && now.Sub(c.hereAt) > time.Minute && n.rng.Intn(max(others, 1)) < chatFew {
 			n.chatSayHere(n.jitter(2000, 9000), false)
 		}
 	case chatLine:

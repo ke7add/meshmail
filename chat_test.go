@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,5 +46,23 @@ func TestChatInPractice(t *testing.T) {
 	a.Chat("leave", "")
 	if c := a.State("").Chat; c.In || len(c.Lines) != 0 {
 		t.Errorf("%+v", c)
+	}
+}
+
+// A hop limit of 2 that was saved before is the old default, and a line then
+// stops at the first of two clouds. One that is chosen from now on stays.
+func TestChatHopsMoved(t *testing.T) {
+	for saved, want := range map[string]int{"": 3, `{"chat":{"hops":2}}`: 3, `{"chat":{"hops":1}}`: 1, `{"chat":{"hops":4}}`: 4, `{"chat":{"hops":2},"chatFar":true}`: 2} {
+		dir := t.TempDir()
+		if saved != "" {
+			os.WriteFile(filepath.Join(dir, "settings.json"), []byte(saved), 0o600)
+		}
+		a, err := OpenApp(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.set.Chat.Hops; got != want || !a.set.ChatFar {
+			t.Errorf("%s: %d, %v", saved, got, a.set.ChatFar)
+		}
 	}
 }

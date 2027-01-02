@@ -1135,8 +1135,15 @@ func (p *port) noAnswer(t *txItem, checks int) {
 		t.tries++
 	}
 	if t.tries < max(1, min(maxTries, maxTries-t.fewer)) {
+		if p.callYields(t) {
+			p.putOff(t, p.n.jitter(3000, 6000<<min(t.tries, 4)))
+			p.kick()
+			return
+		}
 		p.enqueue(t)
 		return
+	} else if p.callYields(t) && p.hearsLately(t.f.Next) {
+		p.callLater(t)
 	} else {
 		p.n.linkFailed(p, t.f.Next)
 		if t.done != nil {

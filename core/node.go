@@ -238,6 +238,7 @@ type Node struct {
 	signedAt   time.Time // when a signed call last went to everyone
 	regHome    Addr      // the home repeater last told that we use it, and when
 	regAt      time.Time
+	regOK      time.Time // when our home cloud last acknowledged a signed call
 	routeTimer *Timer
 	lastRoute  time.Time
 	stopped    bool
@@ -596,6 +597,9 @@ func (n *Node) gotOurs(a Addr, ok bool) {
 	if nb := n.nb[a]; ok && nb != nil {
 		nb.introduced = true
 	}
+	if ok && a == n.home {
+		n.regOK = n.L.Now()
+	}
 }
 
 // askIntro asks a station that said something unsigned to sign it, a little
@@ -644,8 +648,20 @@ func (n *Node) register() {
 	if n.regHome == n.home && now.Sub(n.regAt) < 30*time.Second {
 		return // it has just been told
 	}
+	if n.ct.in && n.regHome == n.home && now.Sub(n.regOK) < 3*time.Minute {
+		return // it has said that it knows, and people are chatting
+	}
 	if p, lk := n.bestLinkTo(n.home); lk != nil {
 		n.regHome, n.regAt = n.home, now
+		if home := n.home; n.ct.in && !p.longRange() && !n.Sending() {
+			// Others in the chat want to do the same, and may not hear us.
+			n.after(n.jitter(500, 40000), func() {
+				if n.home == home && n.L.Now().Sub(n.regOK) > time.Minute {
+					n.helloTo(p, home, false)
+				}
+			})
+			return
+		}
 		n.helloTo(p, n.home, false)
 	}
 }
@@ -766,7 +782,11 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 		n.repeats = 0
 	}
 	// Answer someone who has just started, so they need not wait ten minutes.
-	if f.Next == n.Cfg.Call {
+	if n.ct.in && !n.isRepeater() && f.Next == Everyone && (f.Prev == n.home || n.home == None && nb.Role != Client) && !p.longRange() {
+		// Our cloud: it gets a call of its own below. One to everyone besides
+		// would meet those of others in the chat who do not hear us.
+		n.introSoft = n.introSoft || caps&capAsk != 0
+	} else if f.Next == n.Cfg.Call {
 		if caps&capAsk != 0 {
 			n.answer(p, f.Prev, true) // asked by name: it wants our signature
 		}
