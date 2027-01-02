@@ -419,7 +419,7 @@ func (p *port) heardAs(from Addr) []byte {
 func (p *port) ack(f *Frame) {
 	b := binary.BigEndian.AppendUint32(nil, f.ID)
 	b = append(b, p.heardAs(f.Prev)...)
-	b = append(b, ackRides)
+	b = append(b, ackRides|p.n.saysBrief(ackBrief))
 	a := &Frame{Type: TAck, Hops: 1, Next: f.Prev, Src: p.n.Cfg.Call, Dst: f.Src, ID: f.ID, Payload: b}
 	p.enqueue(&txItem{f: a, prio: prioAck})
 }
@@ -681,7 +681,7 @@ func (p *port) sayAgain(f *Frame) bool {
 func (p *port) transmit(t *txItem) {
 	n := p.n
 	t.f.Prev = n.Cfg.Call
-	data := t.f.Encode()
+	data := p.encode(t.f)
 	unicast := t.f.Next != Everyone && t.f.Type != TAck
 	t.wide = false
 	if _, rated := p.m.(Rated); rated {

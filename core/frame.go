@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+var (
+	errDamaged = errors.New("damaged frame")
+	errCall    = errors.New("bad callsign")
+)
+
 type Type byte
 
 const (
@@ -47,6 +52,9 @@ type Frame struct {
 	Payload []byte
 	Signed  bool // the payload ends in a time stamp and the sender's signature
 	NoAck   bool // one of a run of mail pieces: not to be acknowledged, the last one is
+
+	brief bool // came with the brief header, see brief.go
+	full  bool // must not go with it
 }
 
 // signedBit in the type byte marks a signed frame. Versions before 0.3.9 do
@@ -79,6 +87,9 @@ func (f *Frame) Encode() []byte {
 }
 
 func Decode(b []byte) (*Frame, error) {
+	if len(b) > 0 && b[0] == versionBrief {
+		return decodeBrief(b)
+	}
 	if len(b) < HeaderSize || b[0] != version {
 		return nil, errors.New("not a mesh frame")
 	}
@@ -88,7 +99,7 @@ func Decode(b []byte) (*Frame, error) {
 	}
 	b = b[:HeaderSize+n]
 	if crc32.ChecksumIEEE(b[:37+n]) != binary.BigEndian.Uint32(b[37+n:]) {
-		return nil, errors.New("damaged frame")
+		return nil, errDamaged
 	}
 	f := &Frame{Type: Type(b[1] &^ (signedBit | noAckBit)), Signed: b[1]&signedBit != 0, NoAck: b[1]&noAckBit != 0, Hops: b[2], ID: binary.BigEndian.Uint32(b[31:])}
 	copy(f.Prev[:], b[3:])
@@ -97,7 +108,7 @@ func Decode(b []byte) (*Frame, error) {
 	copy(f.Dst[:], b[24:])
 	f.Payload = append([]byte(nil), b[37:37+n]...)
 	if !f.Prev.Valid() || !f.Src.Valid() {
-		return nil, errors.New("bad callsign")
+		return nil, errCall
 	}
 	return f, nil
 }

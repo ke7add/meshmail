@@ -373,12 +373,12 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 	c.hereTm.Stop() // a line shows as well that we are here
 	c.hereAt = n.L.Now()
 	c.spoke++
-	f := &Frame{Type: TChat, Hops: byte(hops), Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b}
+	f := &Frame{Type: TChat, Hops: byte(hops), Next: Everyone, Src: n.Cfg.Call, Dst: Everyone, ID: n.newID(), Payload: b, full: l.tries >= 2}
 	l.id = f.ID
 	left, out := len(ports), false
 	var air time.Duration
 	for _, p := range ports {
-		air = max(air, p.air(HeaderSize+len(f.Payload)+sigWithKey, false))
+		air = max(air, p.chatAir(len(f.Payload)+sigWithKey))
 		p.chatSendLine(n.L.Now(), chatPatient, chatStale, func() *Frame {
 			g := *f
 			n.chatSeal(&g, ports, again) // only now, so that the wait does not make it look old
@@ -392,10 +392,10 @@ func (n *Node) chatTransmit(l *ChatLine, again bool) {
 				// Those who got it are about to say so.
 				w := time.Duration(1+len(n.chatOthers())) * chatTurn
 				if hops > 1 && n.chatCloud() {
-					w += chatPassIn + p.air(HeaderSize+len(f.Payload), false)
+					w += chatPassIn + p.chatAir(len(f.Payload))
 				}
 				c.clearAt = n.L.Now().Add(w)
-				if t := n.L.Now().Add(chatQuiet + p.air(HeaderSize+len(f.Payload), false)); t.After(p.hold) {
+				if t := n.L.Now().Add(chatQuiet + p.chatAir(len(f.Payload))); t.After(p.hold) {
 					p.hold = t
 				}
 			}
@@ -544,12 +544,12 @@ func (n *Node) chatSettle(l *ChatLine) {
 // a line that was not heard may have been refused for want of it.
 func (n *Node) chatSeal(f *Frame, ports []*port, force bool) {
 	c, now := &n.ct, n.L.Now()
-	bare := HeaderSize + len(f.Payload) + sigPlain
+	bare := len(f.Payload) + sigPlain
 	with := force || c.keyDue || c.keyAt.IsZero() || now.Sub(c.keyAt) > 10*time.Minute
 	if !with {
 		with = true
 		for _, p := range ports {
-			if p.air(bare+sigWithKey-sigPlain, false) > p.air(bare, false) {
+			if p.chatAir(bare+sigWithKey-sigPlain) > p.chatAir(bare) {
 				with = false
 			}
 		}
@@ -610,9 +610,9 @@ func (n *Node) chatSayHere(d time.Duration, ask bool) {
 	c := &n.ct
 	c.hereTm.Stop()
 	c.hereTm = n.after(d, func() {
-		flags := byte(0)
+		flags := n.saysBrief(hereBrief)
 		if ask {
-			flags = 1
+			flags |= 1
 		}
 		if n.netPort() != nil {
 			flags |= 2
@@ -682,9 +682,11 @@ func (n *Node) chatGive() {
 	}
 	was := c.owed
 	c.owed = map[chatRef]chatOwed{}
+	reads := n.saysBrief(gotBrief)
 	if n.netPort() != nil {
-		b = append(b, 1) // it reads packs; older versions leave what follows the receipts alone
+		reads |= 1 // it reads packs
 	}
+	b = append(b, reads) // older versions leave what follows the receipts alone
 	n.chatNotice(chatGot, b, hops, time.Time{}, func() {
 		for _, r := range refs {
 			if _, ok := c.owed[r]; !ok {
@@ -830,11 +832,13 @@ func (n *Node) onChat(p *port, f *Frame) {
 	}
 	if kind == chatGot {
 		c.net.reads(f.Src, len(r.b) > 0 && r.b[0]&1 != 0)
+		n.readsBrief(f.Src, len(r.b) > 0 && r.b[0]&gotBrief != 0)
 	}
 	switch kind {
 	case chatHere:
 		flags := r.u8()
 		c.net.reads(f.Src, flags&2 != 0)
+		n.readsBrief(f.Src, flags&hereBrief != 0)
 		if others := len(n.chatOthers()); flags&1 != 0 && n.chatAttended() && now.Sub(c.hereAt) > time.Minute && n.rng.Intn(max(others, 1)) < chatFew {
 			n.chatSayHere(n.jitter(2000, 9000), false)
 		}
@@ -848,7 +852,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		if n.chatAttended() {
 			wait := chatTurn
 			if pass {
-				wait += chatPassIn + p.air(HeaderSize+len(f.Payload), false) // after it has been passed on
+				wait += chatPassIn + p.chatAir(len(f.Payload)) // after it has been passed on
 			}
 			// To pass a line on is to say that we have got it: a frame more
 			// would only meet the answers. Otherwise one that comes again is
