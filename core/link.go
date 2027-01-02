@@ -476,9 +476,18 @@ func (p *port) kick() {
 		return
 	}
 	var gap time.Duration
+	again := false // a call that went unanswered
 	switch {
 	case t.prio == prioAck || t.rode:
 		gap = 50 * time.Millisecond
+	case t.f.Type == THello && t.tries > 0 && p.onlyCalls() && !p.n.trafficLately() && !p.n.Sending():
+		// A call can wait. Stations that hear a cloud and not each other each
+		// think that only two are about, and would go again almost at once:
+		// three of them met each other so for minutes. With mail to send it
+		// may be the test of a link that the mail waits for, and during mail
+		// or chat it must not hang about.
+		gap = p.n.jitter(50, 4000<<min(t.tries, 3))
+		again = true
 	case t.answer && p.lost > 0 && p.lost <= 2 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second:
 		gap = p.n.jitter(50, 300)
 	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next):
@@ -536,7 +545,7 @@ func (p *port) kick() {
 		gap += max(0, p.hold.Sub(p.n.L.Now()))
 	}
 	c := p.crowd(t)
-	if p.spread = c > 0; p.spread {
+	if p.spread = c > 0 || again; c > 0 {
 		gap += p.n.jitter(0, crowdGap*c)
 	}
 	p.tryTm = p.n.after(gap, p.attempt)
@@ -564,7 +573,7 @@ const crowdGap = 4000
 // about, more than half of all calls met another. Nothing is slower for two,
 // nor for mail that waits behind a call.
 func (p *port) crowd(t *txItem) int {
-	if t.f.Type != THello || slices.ContainsFunc(p.q, func(o *txItem) bool { return o.f.Type != THello }) {
+	if t.f.Type != THello || !p.onlyCalls() {
 		return 0
 	}
 	k, now := 0, p.n.L.Now()
@@ -574,6 +583,11 @@ func (p *port) crowd(t *txItem) int {
 		}
 	}
 	return min(max(k-1, 0), 6)
+}
+
+// onlyCalls says whether nothing but calls waits to go.
+func (p *port) onlyCalls() bool {
+	return !slices.ContainsFunc(p.q, func(o *txItem) bool { return o.f.Type != THello })
 }
 
 func (p *port) attempt() {

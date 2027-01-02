@@ -467,7 +467,9 @@ func (n *Node) hello(ask bool) {
 	if n.repeating = false; repeat && !n.introNext && n.trafficLately() {
 		// Whoever takes part is heard without it, and it would be in the way.
 		if ask { // a repeater is still to be found
-			n.sendHelloIn(n.jitter(60000, 120000), true)
+			n.lonely = max(3, min(n.lonely+1, 6))
+			ms := int(min(10*time.Second<<n.lonely, helloEvery) / time.Millisecond)
+			n.sendHelloIn(n.jitter(ms*6/10, ms*14/10), true)
 		} else {
 			n.sendHelloIn(helloEvery+n.jitter(-30000, 30000), false)
 		}

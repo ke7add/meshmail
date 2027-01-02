@@ -19,7 +19,7 @@ func TestFiveHurriedBesideMail(t *testing.T) {
 		{"QK1AAA", "QK2BBB", "QK3CCC", "QK4DDD", "QK5EEE"},
 	} {
 		lost, lines, mails := 0, 0, 0
-		for seed := int64(1); seed <= 12; seed++ {
+		for seed := int64(1); seed <= 30; seed++ {
 			a := newParty(t, seed, 1200*time.Millisecond, nil, calls...)
 			for _, n := range a.node {
 				n.OnChat = func(core.Addr, string) {}
@@ -58,7 +58,7 @@ func TestFiveHurriedBesideMail(t *testing.T) {
 			}
 		}
 		t.Logf("%s and four others: %d of %d lines lost, %d long messages arrived", calls[0], lost, lines, mails)
-		if lost*100 > 15*lines || mails < 12 {
+		if lost*100 > 15*lines || mails < 30 {
 			t.Error("not as it should be")
 		}
 	}

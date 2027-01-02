@@ -282,12 +282,13 @@ func TestLostList(t *testing.T) {
 		big, lists int // how many of the full-size pieces, and of the lists, are lost
 		limit      time.Duration
 	}{
-		{"one piece lost", 1, 0, 40 * time.Second},
+		{"one piece lost", 1, 0, 55 * time.Second},
 		// In about one round in thirty a signed call meets the question that
-		// goes ahead of the message, which costs 9 to 17 s before it begins.
-		{"and the piece sent again", 2, 0, 50 * time.Second},
-		{"and the list", 1, 1, 50 * time.Second},
-		{"and the list twice", 1, 2, 55 * time.Second},
+		// goes ahead of the message, which costs 9 to 17 s before it begins,
+		// and in one in a hundred the next one does too.
+		{"and the piece sent again", 2, 0, 65 * time.Second},
+		{"and the list", 1, 1, 65 * time.Second},
+		{"and the list twice", 1, 2, 70 * time.Second},
 	} {
 		for from := 0; from < 2; from++ {
 			var ds []time.Duration

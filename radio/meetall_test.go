@@ -16,7 +16,7 @@ import (
 func TestMeetAll(t *testing.T) {
 	seeds := int64(40)
 	if os.Getenv("MEET_SEEDS") != "" {
-		seeds = 100
+		seeds = 300
 	}
 	for _, c := range []struct {
 		name  string
@@ -28,7 +28,7 @@ func TestMeetAll(t *testing.T) {
 		{"two", 1000, nil, []string{"QK1AAA", "QK2BBB"}, 2 * time.Minute},
 		{"cloud and two", 1000, nil, []string{"QR1AAA-1", "QK1BBB", "QK2CCC"}, 3 * time.Minute},
 		{"four", 1000, nil, []string{"QA1AAA", "QA2BBB", "QA3CCC", "QA4DDD"}, 5 * time.Minute},
-		{"cloud and three that hear only it", 1000, map[[2]int]bool{{1, 2}: true, {2, 1}: true, {1, 3}: true, {3, 1}: true, {2, 3}: true, {3, 2}: true}, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, 9 * time.Minute},
+		{"cloud and three that hear only it", 1000, map[[2]int]bool{{1, 2}: true, {2, 1}: true, {1, 3}: true, {3, 1}: true, {2, 3}: true, {3, 2}: true}, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, 5 * time.Minute},
 		{"six", 1000, nil, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD", "QK4EEE", "QK5FFF"}, 8 * time.Minute},
 		{"two, a minute apart", 60000, nil, []string{"QK1AAA", "QK2BBB"}, 2 * time.Minute},
 		{"four, minutes apart", 180000, nil, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, 3 * time.Minute},
