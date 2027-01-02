@@ -31,6 +31,7 @@ type rekeyed struct {
 	lines, missed int
 	marked, plain int // times a line of the one set up again was shown with the warning, and without
 	air           time.Duration
+	got, untrue   int // marks that a line has come, and those of them that are wrong
 }
 
 // rekeyTalk is 8 minutes of chat after station i was set up again.
@@ -108,6 +109,20 @@ func rekeyTalk(t *testing.T, calls []string, i int, fresh, talk bool, seed int64
 					r.marked++
 				} else {
 					r.plain++
+				}
+			}
+		}
+	}
+	for _, n := range a.node {
+		for _, l := range n.Chat().Lines {
+			if !l.Mine {
+				continue
+			}
+			for _, by := range l.Heard {
+				j := slices.IndexFunc(a.node, func(o *core.Node) bool { return o.Cfg.Call == by })
+				r.got++
+				if !slices.ContainsFunc(a.node[j].Chat().Lines, func(o *core.ChatLine) bool { return o.From == l.From && o.Num == l.Num }) {
+					r.untrue++
 				}
 			}
 		}
@@ -302,4 +317,19 @@ func TestChatKeyOfAnother(t *testing.T) {
 	if string(me.Store.State.Contacts[d.String()]) != file {
 		t.Error("the key on file has changed")
 	}
+}
+
+// A cloud names a line that came under a new key and does not pass it on. Who
+// has only been told of it has not got it, and its writer must not think so.
+func TestChatNewKeyMarksTrue(t *testing.T) {
+	star := map[[2]int]bool{{1, 2}: true, {1, 3}: true, {2, 3}: true}
+	got := 0
+	for seed := int64(1); seed <= 12; seed++ {
+		r := rekeyTalk(t, []string{"QR1AAA-1", "QK1BBB", "QK2CCC", "QK3DDD"}, 2, true, seed%2 == 0, seed, star)
+		got += r.got
+		if r.untrue > 0 {
+			t.Errorf("seed %d: %d of %d marks are not true", seed, r.untrue, r.got)
+		}
+	}
+	t.Logf("%d marks", got)
 }

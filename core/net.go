@@ -1194,6 +1194,9 @@ func (n *Node) netTold(who, host Addr, num byte) {
 	}
 	for _, l := range n.ct.lines {
 		if l.Mine && slices.Contains(l.packs, num) && n.L.Now().Sub(l.wrote) < chatLate {
+			if l.named && !n.netHears(who) {
+				continue // it was told of the line, which the leader does not pass on, and cannot have heard it
+			}
 			n.chatTaken(who, l.Num)
 		}
 	}
