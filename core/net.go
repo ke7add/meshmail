@@ -1294,7 +1294,7 @@ func (n *Node) netTellIn(d time.Duration) {
 			d += netTell
 		}
 	}
-	looks := 0
+	looks, late := 0, 0
 	var tell func()
 	tell = func() {
 		p, now := n.netPort(), n.L.Now()
@@ -1310,7 +1310,15 @@ func (n *Node) netTellIn(d time.Duration) {
 		// Someone may have begun to speak just before, unheard as yet: then
 		// this waits for the next pause, and leaves the leader its answer.
 		k.telling = pause
-		p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioBulk, again: func() {},
+		mine := k.tellTm
+		p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioBulk, again: func() {
+			// It waited too long behind another frame, such as a call (with the
+			// real modem, 2 Jan 2027: the writer never heard that the line had
+			// come). It is tried again, but not for ever.
+			if late++; late <= 2 && k.owe && k.tellTm == mine && !mine.dead && !(pause && k.talkAt.After(now)) {
+				k.tellTm = n.after(n.jitter(300, 1500), tell)
+			}
+		},
 			hold: func() bool {
 				return !k.owe || n.L.Now().Sub(now) > 4*time.Second || pause && k.talkAt.After(now)
 			}, make: n.netGot})
