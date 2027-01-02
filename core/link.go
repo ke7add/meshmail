@@ -558,6 +558,14 @@ func (p *port) attempt() {
 			return
 		}
 	}
+	if t.f.Type == THello && p.duoDue() {
+		// Nor may a call run into the answer to a line of chat (on the air,
+		// 1 Jan 2027): it goes when that has come.
+		p.q = p.q[1:]
+		p.n.after(p.n.jitter(3000, 5000), func() { p.enqueue(t) })
+		p.kick()
+		return
+	}
 	if t.f.Type == THello && t.f.Next != Everyone && p.n.mailMoving(p) {
 		// The same for a call to one station (a signed introduction, an
 		// answer to a call): on the air, 31 Dec 2026, three of them went out

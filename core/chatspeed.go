@@ -64,8 +64,10 @@ func (p *port) chatStep(f *Frame, size int) int {
 	for _, r := range refs {
 		if w, ok := s.went[r]; ok {
 			step = 0 // somebody missed it
-			if w.quick {
-				s.missed(now)
+			if _, two := n.duo(); w.quick && two {
+				s.missed(now, 0.5) // two who start at once meet now and then, which says nothing of the signal
+			} else if w.quick {
+				s.missed(now, 1)
 			}
 		}
 	}
@@ -118,9 +120,10 @@ func (n *Node) chatWent(r chatRef, quick bool) {
 }
 
 // missed notes that a quick line has to go again. One may have met another
-// frame, but after two in a short while the quick mode is left alone.
-func (s *chatSpeed) missed(now time.Time) {
-	if s.score++; s.score >= 2 {
+// frame, but after two in a short while, or four where just two are in the chat,
+// the quick mode is left alone.
+func (s *chatSpeed) missed(now time.Time, weight float64) {
+	if s.score += weight; s.score >= 2 {
 		s.score, s.until = 0, now.Add(speedSlow)
 	}
 }

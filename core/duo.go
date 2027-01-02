@@ -51,6 +51,16 @@ func (n *Node) duo() (Addr, bool) {
 	return o[0], true
 }
 
+// duoDue says whether one of two in a chat is about to answer the other.
+func (p *port) duoDue() bool {
+	d := &p.n.ct.duo
+	if _, ok := p.n.duo(); !ok || p != p.n.netPort() {
+		return false
+	}
+	return d.waitTm != nil || d.sendTm != nil || d.going || len(p.n.ct.owed) > 0 ||
+		slices.ContainsFunc(p.q, func(t *txItem) bool { return t.f.Type == TChat })
+}
+
 // duoOwn takes a line of our own.
 func (n *Node) duoOwn(l *ChatLine) bool {
 	d := &n.ct.duo
