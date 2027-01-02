@@ -351,11 +351,3 @@ show.dashboard = {
     update();
   }
 };
-
-// The map on the Stations screen, with everyone whose place is known.
-let posMap = null;
-function positionsMap() {
-  if (!posMap) posMap = new LocalMap(c => { if (c === S.settings.call) return; go("dashboard"); if (!D) buildDash(); choosePeer(c); });
-  posMap.update([...mePoint(), ...around().filter(p => p.placed)], null);
-  return posMap.el;
-}

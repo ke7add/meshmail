@@ -151,14 +151,14 @@ func TestChatDuringMail(t *testing.T) {
 		noise            float64
 		median, most     time.Duration // the most the middle line and nine in ten may take
 	}{
-		{"client sends the mail and writes", two, 0, 1, 0, 0, 14 * time.Second, 20 * time.Second},
-		{"client sends the mail, the cloud writes", two, 0, 1, 1, 0, 14 * time.Second, 25 * time.Second},
-		{"cloud sends the mail and writes", two, 1, 0, 1, 0, 14 * time.Second, 22 * time.Second},
-		{"cloud sends the mail, the client writes", two, 1, 0, 0, 0.15, 16 * time.Second, 30 * time.Second},
-		{"three, client sends the mail and writes", three, 0, 1, 0, 0, 20 * time.Second, 32 * time.Second},
-		{"three, client sends the mail, the cloud writes", three, 0, 1, 1, 0, 18 * time.Second, 30 * time.Second},
-		{"three, client sends the mail, the third writes", three, 0, 1, 2, 0, 33 * time.Second, 70 * time.Second},
-		{"three, cloud sends the mail, the third writes", three, 1, 0, 2, 0, 28 * time.Second, 50 * time.Second},
+		{"client sends the mail and writes", two, 0, 1, 0, 0, 8 * time.Second, 13 * time.Second},
+		{"client sends the mail, the cloud writes", two, 0, 1, 1, 0, 8 * time.Second, 13 * time.Second},
+		{"cloud sends the mail and writes", two, 1, 0, 1, 0, 8 * time.Second, 13 * time.Second},
+		{"cloud sends the mail, the client writes", two, 1, 0, 0, 0.15, 9 * time.Second, 20 * time.Second},
+		{"three, client sends the mail and writes", three, 0, 1, 0, 0, 9 * time.Second, 15 * time.Second},
+		{"three, client sends the mail, the cloud writes", three, 0, 1, 1, 0, 9 * time.Second, 15 * time.Second},
+		{"three, client sends the mail, the third writes", three, 0, 1, 2, 0, 9 * time.Second, 16 * time.Second},
+		{"three, cloud sends the mail, the third writes", three, 1, 0, 2, 0, 9 * time.Second, 16 * time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

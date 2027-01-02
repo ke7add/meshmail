@@ -114,7 +114,8 @@ func newStation(t *testing.T, w interface{ Addr() string }, call string, bin str
 	if roles[call] != core.Client {
 		cfg.Role, cfg.Mailbox = roles[call], true
 	}
-	cfg.Wide = os.Getenv("TEST_STURDY") == "" // TEST_STURDY=1 keeps every piece at the sturdy size, as a weak link does
+	cfg.Wide = os.Getenv("TEST_STURDY") == ""   // TEST_STURDY=1 keeps every piece at the sturdy size, as a weak link does
+	cfg.Plain = os.Getenv("TEST_SQUEEZE") == "" // these tests are about long messages, and most of their text squeezes to nothing
 	cfg.Trace = func(step string, f *core.Frame, n int) { traced(call, step, f, n) }
 	s.node = core.NewNode(s.loop, cfg, st, []core.Port{{Name: "radio", Modem: s.link}}, time.Now().UnixNano())
 	up := false
@@ -230,6 +231,10 @@ func TestOverModem73(t *testing.T) {
 				c.n, m.name, end.Sub(start).Seconds(), a.link.Airtime(c.n, c.fast).Seconds(), g.at.Sub(end).Seconds(), g.rx.SNR)
 			if d := end.Sub(start) - a.link.Airtime(c.n, c.fast); d > 700*time.Millisecond || d < -700*time.Millisecond {
 				t.Errorf("%d bytes in %s: took %v, planned %v", c.n, m.name, end.Sub(start), a.link.Airtime(c.n, c.fast))
+			}
+			// Up to 0.3.28 the modem handed a frame over 0.55 s late. See Lag.
+			if late := g.at.Sub(end); late > 250*time.Millisecond {
+				t.Errorf("%d bytes in %s: heard only %v after the sender had let go; is radio/bin/modem73 older than modem/early_apply.py?", c.n, m.name, late)
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%d bytes in %s: not heard", c.n, m.name)

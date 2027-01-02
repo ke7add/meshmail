@@ -387,10 +387,12 @@ function compose() {
       return;
     }
     files.replaceChildren(...att.map((a, i) => h("div", { class: "row" }, h("span", {}, a.name + " (" + a.size.toLocaleString() + " bytes)"), btn("Remove", () => { att.splice(i, 1); count(); }))));
-    const all = bytes(whole()), n = 130 + bytes(subj.value) + all, one = n <= 205, me = S.me, over = all > 60000;
+    const all = bytes(whole()), me = S.me, over = all > 60000;
     // From this station's own radio. A repeater answers every piece; a station
     // in reach answers once for a run of about twelve seconds of them.
     const nb = me.neighbors.find(x => x.call === to.value.trim().toUpperCase() && !x.down);
+    // A station that reads squeezed mail gets English text in under half the bytes, and a file in three quarters.
+    const text = bytes(body.value), n = 130 + bytes(subj.value) + (nb && nb.squeeze && all > 60 ? .45 * text + .77 * (all - text) : all), one = n <= 205;
     const run = nb ? Math.ceil(n / nb.piece) * nb.secs : 0;
     const sec = one ? me.shortSecs + me.ackSecs : nb ? run + Math.ceil(run / 12) * me.ackSecs : Math.ceil(n / me.piece) * (me.pieceSecs + me.ackSecs);
     const time = sec < 90 ? sec.toFixed(0) + " seconds" : (sec / 60).toFixed(sec < 600 ? 1 : 0) + " minutes";
@@ -452,8 +454,7 @@ function map(points, links, label) {
 }
 const meAt = () => ({ call: S.settings.call, role: S.me.role, lat: S.lat, lon: S.lon, me: true });
 show.stations = {
-  live: true, // nothing is typed here, and the map stays where it was put
-  key: () => [S.settings.mode, S.me.neighbors.map(n => [n.call, n.role, n.band, n.use, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, n.mode, n.step6, Math.round(n.their6 || 0), n.signed, n.lat, n.lon, Math.floor(n.ago / 60)]), S.me.home, S.me.keyChanged, S.map.here, S.map.lat, S.map.lon, S.map.pieces.length,
+  key: () => [S.settings.mode, S.me.neighbors.map(n => [n.call, n.role, n.band, n.use, n.home, n.down, n.wide, n.mailbox, Math.round(n.snr), n.said, Math.round(n.their), n.rate, n.mode, n.step6, Math.round(n.their6 || 0), n.signed, n.lat, n.lon, Math.floor(n.ago / 60)]), S.me.home, S.me.keyChanged, S.map.here, S.map.lat, S.map.lon,
     (S.aprs.positions || []).map(p => [p.call, p.lat, p.lon, p.symbol, p.comment, p.private, p.via, p.speed, p.course, Math.floor(p.ago / 60)])],
   draw(root) {
     const ps = around(), me = S.map.here ? S.map : null, own = (S.aprs.positions || []).find(p => p.call === S.settings.call);
@@ -464,14 +465,10 @@ show.stations = {
       return [mono(p.call), [about, p.comment, p.secret ? "Not for the internet" : ""].filter(Boolean).map(x => h("div", {}, x[0].toUpperCase() + x.slice(1))), where({ ...p, speed: q.speed, course: q.course }), ns.length ? ns.map(link) : heard(p), ago(p.ago), btn("Write", () => write(p.call))];
     });
     if (own) rows.unshift([mono(own.call), [h("div", {}, "This station"), own.comment ? h("div", {}, own.comment) : null], where({ ...own, me: true, placed: true }), "Its position was last sent " + ago(own.ago), "", ""]);
-    const keep = posMap && posMap.el.isConnected && posMap.el.parentNode === root, mapped = me || ps.some(p => p.placed), m = mapped ? positionsMap() : null;
-    const before = [...title("stations"), h("p", {}, ps.length ? "Stations heard directly, and those a cloud has passed a position on for. Everyone else is reached through a cloud." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
+    root.replaceChildren(...title("stations"), h("p", {}, ps.length ? "Stations heard directly, and those a cloud has passed a position on for. Everyone else is reached through a cloud." : "Nobody heard yet. Stations announce themselves when they start, and every 10 minutes."),
       h("details", { "data-k": "cloud" }, h("summary", {}, "What is a cloud?"), h("p", { class: "note" }, "A cloud is what hams know as a repeater or an iGate: a station that passes messages on for others, or passes positions on to the internet. An area cloud serves the stations near it. A backbone cloud also keeps the routes between clouds. Most clouds hold mail for stations that are off.")),
-      (S.me.keyChanged || []).map(c => h("p", { class: "err" }, c + " is signing with a different key than the one this station has on file, so what it says about itself and about routes is being ignored. If you know that station was set up again, accept its new key. ", btn("Accept the new key for " + c, () => call("/api/key/accept", { call: c }).then(refresh))))].flat();
-    const after = [mapped ? mapLegend() : null, rows.length ? h("div", { class: "people" }, table(["Station", "What it is", "Where", "How it is heard", "Last heard", ""], rows, "")) : null].filter(Boolean);
-    if (!keep || !m) return root.replaceChildren(...before, ...(m ? [m] : []), ...after);
-    for (const e of [...root.children]) if (e !== m) e.remove(); // the map keeps its place while it is dragged
-    m.before(...before); m.after(...after);
+      ...(S.me.keyChanged || []).map(c => h("p", { class: "err" }, c + " is signing with a different key than the one this station has on file, so what it says about itself and about routes is being ignored. If you know that station was set up again, accept its new key. ", btn("Accept the new key for " + c, () => call("/api/key/accept", { call: c }).then(refresh)))),
+      rows.length ? h("div", { class: "people" }, table(["Station", "What it is", "Where", "How it is heard", "Last heard", ""], rows, "")) : "");
   }
 };
 
@@ -617,8 +614,8 @@ async function loadGPS() { gpsList = gpsList || []; try { gpsList = await call("
 const ways = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
 const moving = p => p.speed >= 1.4 ? Math.round(p.speed * 2.237) + " mph " + ways[Math.round(p.course / 45) % 8] : "";
 const gpsText = g => (g.status || "") + (g.ok ? " " + g.lat.toFixed(5) + ", " + g.lon.toFixed(5) + (moving(g) ? ", moving " + moving(g) : "") + (g.sats ? ", from " + g.sats + " satellites" : "") + "." : "");
-// liveGPS keeps the line and the map current without redrawing the screen.
-function liveGPS() { if (!S || !S.aprs) return; if (page === "positions" && gpsLine && gpsLine.isConnected) { const t = gpsText(S.aprs.gps || {}); if (gpsLine.textContent !== t) gpsLine.textContent = t; } if (page === "stations" && S.me && posMap && posMap.el.isConnected) positionsMap(); }
+// liveGPS keeps the line current without redrawing the screen.
+function liveGPS() { if (!S || !S.aprs) return; if (page === "positions" && gpsLine && gpsLine.isConnected) { const t = gpsText(S.aprs.gps || {}); if (gpsLine.textContent !== t) gpsLine.textContent = t; } }
 async function setGPS(id, more) { pblur(); try { await call("/api/settings", { aprs: { gps: id, ...more } }); if (more) Object.assign(pdraft, { lat: String(more.lat), lon: String(more.lon) }); problem = ""; } catch (e) { fail(e); } last = ""; await refresh(); }
 const pbody = d => { const n = (t, what) => { const v = Number(t); if (!String(t).trim() || !isFinite(v)) throw new Error("Enter the " + what + " as a number, such as " + (what === "latitude" ? "44.05823" : "-121.31531") + ". West and south are negative."); return v; };
   return { ...(S.settings.aprs.gps ? { follow: d.follow } : { lat: n(d.lat, "latitude"), lon: n(d.lon, "longitude") }), symbol: d.symbol, comment: d.comment, meshOnly: d.meshOnly, minutes: +d.minutes, hops: +d.hops }; };

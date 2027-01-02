@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +56,7 @@ type Item struct {
 	N         uint64    `json:"n,omitempty"`         // order of arrival here, whatever any clock says
 	Outside   *OutState `json:"outside,omitempty"`   // to or from APRS, see outside.go
 	retry     *Timer
+	form      map[Addr]byte // how it has gone to each station so far: see squeeze.go
 	lastTry   time.Time
 }
 
@@ -258,6 +260,8 @@ type xfer struct {
 	// when each piece of this cut last went out in a run
 	sent map[int]time.Time
 
+	short bool        // cut into short pieces, for a chat
+	left  bool        // others have just had their moment: the next piece goes at once
 	gave  time.Time   // when others last had a moment to send
 	ask   bool        // the next piece goes alone, to hear what has arrived
 	cuts  map[int]int // the piece sizes used so far, by the number of pieces
@@ -337,7 +341,7 @@ func (x *xfer) begin() {
 	for _, a := range it.Trail {
 		b = append(b, a[:]...)
 	}
-	b = append(b, it.Mail.Encode()...)
+	b = append(b, x.pack()...)
 	n := x.n
 	if nb := n.nb[x.target]; nb != nil {
 		x.stumbled = x.stumbles(nb)
@@ -372,7 +376,13 @@ func (x *xfer) begin() {
 				})
 				return
 			}
-			if f := n.frameFor(p, nh); f > n.long() {
+			f := n.frameFor(p, nh)
+			if x.short = n.shortCut(p, nh); x.short {
+				if g := n.cutFor(p, nh, true); len(b)/(g-HeaderSize-dataHeader) < maxPieces-1 {
+					f = g
+				}
+			}
+			if f > n.long() {
 				x.big, x.wasBig, x.cut = true, true, f
 				size = f - HeaderSize - dataHeader
 			}
@@ -469,6 +479,10 @@ func (x *xfer) next() {
 		x.begin() // also when it now goes through a cloud, in pieces any link takes
 		return
 	}
+	if hop0 && nh0 == x.target && x.big && !x.ran && len(x.todo) > 1 && x.short != x.n.shortCut(p0, nh0) {
+		x.begin() // a chat has begun or ended
+		return
+	}
 	i := x.todo[0]
 	x.hi = max(x.hi, i+1)
 	x.moved = x.n.L.Now()
@@ -496,7 +510,8 @@ func (x *xfer) next() {
 	if x.ask {
 		more, x.ask, x.runAir = false, false, 0
 	}
-	follows := x.ran
+	follows := x.ran || x.left
+	x.left = false
 	x.ran = more
 	round := x.round
 	ok := x.n.routeRun(TData, target, b, more, follows, func(ok bool) {
@@ -508,7 +523,7 @@ func (x *xfer) next() {
 		}
 		x.sent[i] = x.n.L.Now()
 		if !ok {
-			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.frameFor(p, nh) != x.cut {
+			if nh, p, hop := x.n.nextHop(target, None); x.big && hop && nh == target && x.n.cutFor(p, nh, x.short) != x.cut && x.n.frameFor(p, nh) != x.cut {
 				// The fast pieces did not get through, and the link has
 				// stepped down. Cut it again, smaller.
 				x.begin()
@@ -538,10 +553,11 @@ func (x *xfer) next() {
 					x.timer.Stop()
 					// Longer than the latest moment a waiting station starts
 					// (see receive), plus the time it takes to hear that it has.
-					wait := x.n.jitter(2800, 3000)
+					wait, quick := x.n.jitter(2800, 3000), x.n.chatting()
 					x.n.leaveRoom(target, wait)
 					x.timer = x.n.after(wait, func() {
 						if !x.over && x.target == target {
+							x.left = quick
 							x.next()
 						}
 					})
@@ -778,7 +794,11 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 	// which it does only after more than a minute.
 	var try func(left int)
 	try = func(left int) {
-		n.route(TStatus, to, b, func(ok bool) {
+		out := b
+		if code == stAccepted && !n.Cfg.Plain {
+			out = append(slices.Clip(b), squeezeTail...)
+		}
+		n.route(TStatus, to, out, func(ok bool) {
 			if !ok && left > 0 && !n.stopped {
 				n.after(n.jitter(4000, 6000), func() { try(left - 1) })
 			}
@@ -790,6 +810,7 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 		// Like an acknowledgement it ends by saying how well the piece was heard.
 		n.folded = true
 		g := &Frame{Type: TStatus, Hops: byte(n.Cfg.HopLimit), Next: to, Src: n.Cfg.Call, Dst: to, ID: f.ID, Payload: append(append([]byte(nil), b...), p.heardAs(to)...)}
+		p.statusTurn(g, code == stAccepted)
 		p.enqueue(&txItem{f: g, prio: prioAck, done: func(ok bool) {
 			if !ok && !n.stopped {
 				try(3)
@@ -818,6 +839,9 @@ func (n *Node) onStatus(f *Frame) {
 		return
 	}
 	it := x.it
+	if code == stAccepted && tailSays(r.b) {
+		n.noteSqueeze(f.Src, true)
+	}
 	switch code {
 	case stPartial:
 		m := r.take(min(len(r.b), listBytes(len(x.frags))))
@@ -891,7 +915,7 @@ func (n *Node) onStatus(f *Frame) {
 			x.ran = true // it answers the list, so it goes without taking a turn
 		}
 		x.next()
-		n.resent = !x.over
+		n.resent = !x.over && !n.floorHolds(x.target)
 	case stAccepted:
 		if len(x.frags) >= longPieces && n.othersNear(x.target) {
 			n.leaveRoom(x.target, n.jitter(4900, 5100)) // before the next message too
@@ -959,6 +983,11 @@ func (n *Node) onStatus(f *Frame) {
 		}
 		n.Store.Save(it)
 	case stDamaged:
+		if x.plainAgain() {
+			x.has, x.hasAt = nil, None
+			x.begin()
+			return
+		}
 		x.failed(whyDamaged, None)
 	default:
 		x.failed(whySilent, None)
@@ -1170,13 +1199,8 @@ func (n *Node) askMissing(k rxKey, m *rxMail) {
 }
 
 func (n *Node) complete(from Addr, id MailID, blob []byte) {
-	r := reader{b: blob}
-	var trail []Addr
-	for k := int(r.u8()); k > 0 && !r.bad; k-- {
-		trail = append(trail, r.addr())
-	}
-	m, err := DecodeMail(r.b)
-	if r.bad || err != nil || m.ID != id {
+	trail, m, err := openMail(blob)
+	if err != nil || m.ID != id {
 		n.logf("Refused mail from %s: %v", from, err)
 		n.sendStatus(from, id, stDamaged, nil)
 		return

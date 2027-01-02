@@ -3,7 +3,7 @@
   <img alt="SkyHop73" src="docs/logo/logo-light.svg" width="420">
 </picture>
 
-# SkyHop73 0.3.28
+# SkyHop73 0.3.29
 
 SkyHop73 brings packet radio up to date, with faster, more resilient modes
 and robust automatic routing. It also gives new hams new things to do on the
@@ -32,8 +32,8 @@ Closing the window stops SkyHop73.
 
 **Raspberry Pi (64-bit), Ubuntu, Debian:**
 
-    sudo apt install ./meshmail_0.3.28_arm64.deb    # Raspberry Pi
-    sudo apt install ./meshmail_0.3.28_amd64.deb    # Ubuntu or Debian PC
+    sudo apt install ./meshmail_0.3.29_arm64.deb    # Raspberry Pi
+    sudo apt install ./meshmail_0.3.29_amd64.deb    # Ubuntu or Debian PC
 
 If Meshmail 0.3.1 or older was installed from a package on Linux and its
 Updates screen says a new version "did not pass its self-check", install the
@@ -222,6 +222,31 @@ From 0.3.28:
 - A very busy cloud no longer stops sending on a radio until it is restarted,
   and a rare crash while a cloud could not be reached is gone.
 
+From 0.3.29:
+
+- Every frame is read as soon as it has arrived. The modem used to hold each
+  one for half a second first. A line of chat shows up half a second sooner,
+  and a station keyed directly is answered about half a second sooner too. The
+  signal on the air is the same, so this needs nothing from other stations: a
+  station gains by it as soon as it has 0.3.29 itself.
+- Mail is squeezed (compressed) on its way to a station that can read it so,
+  which takes English text in under half the bytes. Stations find out by
+  themselves, from the first few answers they get from each other. One with an
+  older version gets its mail as before, and a cloud in between may be of any
+  version. Nothing is hidden: [docs/PROTOCOL.md](docs/PROTOCOL.md) says how to
+  read it, word list included.
+- A line of chat goes in a quicker mode while everyone in the chat is heard
+  well, and then takes about one second on the air where it took nearly three.
+  Each station says in its receipts how well it hears the others. If one of
+  them is weak, has an older version or has not been heard from lately, lines
+  go the sturdy way as before, and so does any line that has to go again.
+- Two people who type at the same time no longer lose lines. Each answers the
+  other at once, and several lines go together in one transmission.
+- When stations cannot hear each other, a cloud says whose mail goes next.
+- Each writer's lines are shown in the order they were written, and the map is on
+  the Dashboard only.
+- The map is on the Dashboard only, no longer on the Stations page as well.
+
 Update every station, both ends together. Mail with a 0.3.22 station works, but
 the older one still refuses a long message that changes speed on the way.
 
@@ -254,9 +279,9 @@ page can save the last 40 seconds of receive audio as a sound file to find
 out why.
 
 Every station says in its call how long its transmitter hangs on after a
-frame: about 0.7 s for an interface that keys from the audio (VOX), hardly
-anything for one keyed directly. Other stations wait that long before
-answering it, and no longer. Untick "Use faster
+frame: up to 0.7 s for an interface that keys from the audio (VOX), hardly
+anything for one keyed directly. Other stations wait that long and 0.15 s more
+before answering it, and no longer. Untick "Use faster
 modes" in Setup, Radio to stay in the sturdy mode.
 
 Set the transmit audio level with the level test in Setup, Radio,
@@ -411,8 +436,8 @@ says how the map is made.
 
 A station can tell the mesh where it is, and a station with internet can pass
 that on to APRS-IS, the network aprs.fi reads. Both are off until you switch
-them on, in Setup under "My position" and "iGate to APRS". The Stations
-screen shows everyone whose place is known. Both have worked with two stations on the air
+them on, in Setup under "My position" and "iGate to APRS". The map on
+the Dashboard shows everyone whose place is known. Both have worked with two stations on the air
 and the real APRS-IS.
 
 **Sharing your position** publishes where you are. Anyone listening can read
@@ -586,25 +611,44 @@ stations that cannot hear each other. That takes about 8 seconds, and about 10 i
 miss someone when all type at once. It works when everyone in the chat has
 0.3.28 or later. With one older station among them, chat goes as it did before.
 
+**Turns for mail.** Stations that reach the same cloud often cannot hear each
+other, so each used to start sending in the middle of the other's message. Now
+the cloud says whose mail goes next. In simulation, two messages of 7500
+characters from two such stations took about 45 seconds together, and more than
+four minutes before. While people chat there, mail stops every ten seconds or so
+to let them talk: mail takes longer, and far fewer lines of chat are lost.
+Nothing changes where everyone hears everyone, on a quiet channel, or where two
+clouds hear each other. The cloud and the stations need the version after
+0.3.28. Older ones go on as before, beside the rest.
+
 **Telling mail from chat.** Each has its own sound and its own count. Mail is a
 bell that rises, chat is two low knocks. The browser tab shows both counts: mail
 in a red square on the left, chat in a round teal one on the right. Each sound
 can be switched off in Setup, Station. A browser plays no sound until you have
 clicked on the page once.
 
-**While mail is moving.** A line written at either end of a long message goes
-out in the same transmission as its next piece or answer. In simulation with
-strong signals half the lines arrived within about 11 seconds, where they took
-20 to 50 before. A third station speaks in the gaps left for it and waits
-longer, about 10 to 15 seconds. While people are talking, mail goes in shorter
-runs: one line makes a message of 56,000 characters about 8 seconds slower in
-the same simulation, and a line every 17 seconds makes it about a third slower,
-or half with a third station. When three stations chat and mail keeps going
-both ways at once, about 7% less mail gets through. Both ends need this version.
+**While mail is moving.** Chat goes first. A line written at either end of a
+long message goes out in the same transmission as its next piece or answer, and
+a third station speaks in the gaps left for it. For three minutes after a line,
+long mail goes in short pieces, one at a time, so that the next moment for a
+line is never far off. In simulation with strong signals half the lines arrived
+within about 6 seconds and nine in ten within about 11, or 15 with one frame in
+seven spoiled. The first line of a talk can wait longer, for the run of mail
+that is on the air.
 
-If only one other station has been heard in the last quarter of an hour, a
-cloud does not send that station's lines again while they come along with its
-mail. Someone who only listens, and cannot hear the writer, misses those.
+Mail pays for that while people are talking: a message of 56,000 characters took
+about 1.8 times as long in the same simulation, or a little over twice as long
+with a third station. Without chat it is as fast as before. Every station needs
+this version for the full gain.
+
+While just two stations are in the chat and hear each other, a cloud that is one
+of them does not send the other's lines again. Someone who only reads along, and
+cannot hear the writer, misses those until joining the chat.
+
+**Two who type at the same time.** Each answers what comes at once, and lines
+written meanwhile go together in one frame. In simulation, with both typing five
+lines about 3 seconds apart, none was lost and nine in ten arrived within 12
+seconds. Before 0.3.29 up to one in ten was lost that way.
 
 A line still waiting after two minutes is not sent, and the screen says so.
 Transmit has to be on: a line typed with it off is refused, not kept.

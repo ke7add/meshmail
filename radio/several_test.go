@@ -31,7 +31,7 @@ func bare(t *testing.T, call, bin string, role core.Role, cfgs ...Config) (*core
 			t.Logf("%6.1f %s %-10s %-9s %-4s %s>%s %d", time.Since(t0).Seconds(), call, step, f.Type, radio, f.Prev, f.Next, n)
 		}
 	}
-	node := core.NewNode(loop, core.Config{TraceOn: trace, Call: core.MustAddr(call), Role: role, Mailbox: role != core.Client, Wide: true, HopLimit: 8}, st, ports, time.Now().UnixNano())
+	node := core.NewNode(loop, core.Config{TraceOn: trace, Call: core.MustAddr(call), Role: role, Mailbox: role != core.Client, Wide: true, HopLimit: 8, Plain: true}, st, ports, time.Now().UnixNano())
 	up := false
 	for i, k := range links {
 		go k.Run(func() {

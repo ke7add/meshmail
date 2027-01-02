@@ -52,6 +52,7 @@ type Config struct {
 	TxOff    bool
 	HopLimit int
 	MailFrom time.Time // hold all mail until then; zero for no wait
+	Plain    bool      // neither squeeze mail nor say that it reads it squeezed, like a station before 0.3.29: for tests
 
 	// Trace, when set, is told each step a frame takes: queued, sending,
 	// sent, heard, unanswered. It is for timing exchanges in tests.
@@ -77,6 +78,8 @@ type Neighbor struct {
 	Role       Role
 	Caps       byte
 	rides      bool // it takes chat in front of an answer: see ride.go
+	turns      bool // it reads what is said about turns for mail: see floor.go
+	deaf       bool // and does not hear everyone around it
 	Home       Addr
 	HomeSeq    uint32
 	Lat, Lon   float64
@@ -101,6 +104,13 @@ type Link struct {
 	NoWide     time.Time
 	Their      float64   // how well the far station hears us, from its last acknowledgement
 	TheirAt    time.Time // when it said so about ordinary traffic; zero if it never has
+	latest     float64   // the last frame from it, where SNR is an average that lags behind
+	word       float64   // how well it hears us by its last word on that, in an acknowledgement or in chat
+	wordAt     time.Time
+	wordSNR    float64 // how well it came in here at that time
+	unsaid     int     // quick lines of chat since it last said anything of that
+	unsaidAt   time.Time
+	gotQuick   time.Time // when it last said that it has a line of chat that went in a quick mode
 	said       time.Time // when it last said anything, test frames included
 	NoFast     time.Time // big, fast frames failed: sturdy pieces only until then
 	NoQuick    time.Time // small frames go the sturdy way until then
@@ -156,11 +166,12 @@ type LogLine struct {
 
 // Node is one station. Every method must be called on the Loop.
 type Node struct {
-	L     *Loop
-	Cfg   Config
-	Store *Store
-	kept  time.Time // when the neighbours were last written down
-	Log   []LogLine
+	noFloor bool // for tests: no turns for mail
+	L       *Loop
+	Cfg     Config
+	Store   *Store
+	kept    time.Time // when the neighbours were last written down
+	Log     []LogLine
 
 	// OnMail is called when a message for this station has been saved.
 	OnMail func(*Item)
@@ -288,6 +299,11 @@ func (n *Node) Start() {
 		n.after(15*time.Minute, n.routeTick)
 	}
 	n.resumeMail()
+	if n.isRepeater() {
+		for _, p := range n.ports {
+			p.floorWatch()
+		}
+	}
 }
 
 // Reconnected says the channel is back after a break.
@@ -655,6 +671,7 @@ func (n *Node) onHello(p *port, f *Frame, snr float64) {
 	wasDown := now.Before(lk.DownUntil) || now.Sub(lk.Heard) > neighborExpiry
 	lk.Heard = now
 	lk.SNR += (snr - lk.SNR) * 0.3
+	lk.latest = snr
 	if caps&capAsk != 0 || now.Sub(lk.failed) > 20*time.Second {
 		lk.DownUntil = time.Time{}
 		if lk.Quality < 0.5 {
@@ -951,7 +968,7 @@ func (n *Node) receive(p *port, rx Rx) {
 		if nb := n.nb[f.Prev]; nb != nil && nb.Hang > 0 {
 			hang = nb.Hang
 		}
-		if q := now.Add(hang - k.Lag()); q.After(p.quiet) {
+		if q := now.Add(hang + letGo - k.Lag()); q.After(p.quiet) {
 			p.quiet = q
 		}
 	}
@@ -972,6 +989,7 @@ func (n *Node) receive(p *port, rx Rx) {
 				lk.SNR6, lk.Heard6 = rx.SNR, now
 			} else {
 				lk.SNR += (rx.SNR - lk.SNR) * 0.3
+				lk.latest = rx.SNR
 			}
 		}
 	}
@@ -985,8 +1003,11 @@ func (n *Node) receive(p *port, rx Rx) {
 		}
 		n.stranger(p, f.Prev)
 	}
+	word, said := p.readTurn(f)
 	p.noteRides(f)
+	n.readGot(f)
 	p.overheard(f)
+	p.floorStir(f, true)
 	p.notePair(f)
 	if f.Next != Everyone && f.Next != n.Cfg.Call {
 		// Between two other stations. What comes next on the channel is
@@ -1027,7 +1048,10 @@ func (n *Node) receive(p *port, rx Rx) {
 			p.gap = now.Add(gapOpen)
 		}
 	}
-	if f.Type == TAck {
+	if said {
+		p.turnHeard(f.Prev, word)
+	}
+	if f.Type == TAck || f.Type == TTurn {
 		return
 	}
 	if f.Next != Everyone && f.Next != n.Cfg.Call {
@@ -1040,7 +1064,7 @@ func (n *Node) receive(p *port, rx Rx) {
 	k := seenKey(f.Src, f.ID)
 	_, dup := n.seen[k]
 	n.seen[k] = now
-	if f.NoAck {
+	if f.NoAck && f.Type != TStatus {
 		// One of a run of pieces to this station: the next follows at once,
 		// so nothing of ours goes out for a moment.
 		if hold := now.Add(1500 * time.Millisecond); hold.After(p.quiet) {
@@ -1049,13 +1073,13 @@ func (n *Node) receive(p *port, rx Rx) {
 	}
 	if f.Next == n.Cfg.Call && f.NoAck {
 		// One of a run of pieces. Nothing is sent back until the last one.
-		if !dup && f.Dst == n.Cfg.Call && f.Type == TData {
+		if !dup && f.Dst == n.Cfg.Call && (f.Type == TData || f.Type == TStatus) {
 			n.handle(p, f, rx.SNR)
 		}
 		return
 	}
 	if f.Next == n.Cfg.Call {
-		if dup {
+		if dup && !n.saidFinal(f) {
 			if p.sayAgain(f) {
 				return
 			}
@@ -1103,6 +1127,7 @@ func (n *Node) handle(p *port, f *Frame, snr float64) {
 	}
 	if f.Type == TChat {
 		n.onChat(p, f) // so does this, since a line from a stranger is shown too
+		n.duoHeard(f)
 		return
 	}
 	if !n.proven(f) {

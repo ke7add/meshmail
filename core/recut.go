@@ -126,12 +126,8 @@ func (m *rxMail) cutAgain(i, total int, b []byte) bool {
 
 // fits says whether the pieces make up the message they are to be.
 func fits(id MailID, blob []byte) bool {
-	r := reader{b: blob}
-	for k := int(r.u8()); k > 0 && !r.bad; k-- {
-		r.addr()
-	}
-	m, err := DecodeMail(r.b)
-	return !r.bad && err == nil && m.ID == id
+	_, m, err := openMail(blob)
+	return err == nil && m.ID == id
 }
 
 // mixed drops what may come from another cut when all the pieces are there
