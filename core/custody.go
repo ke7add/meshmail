@@ -232,31 +232,34 @@ func (n *Node) stationHeard(a Addr) {
 // ---- sending ----
 
 type xfer struct {
-	n        *Node
-	it       *Item
-	target   Addr
-	frags    [][]byte
-	todo     []int
-	polls    int
-	timer    *Timer
-	places   []Addr // mailboxes to try if the addressee cannot be reached
-	started  bool
-	over     bool
-	moves    int           // times it went on by another radio or another way
-	big      bool          // cut into full-size pieces for a fast link
-	round    int           // counts the cuts
-	wasBig   bool          // and has been at some time: fast pieces were tried
-	probes   int           // times the link was measured before cutting
-	by       *port         // the radio it goes by
-	cut      int           // the frame size it was cut for, when big
-	ran      bool          // the piece before this one went unacknowledged, in a run
-	stumbled int           // lost pieces on the links to the target when it was cut
-	moved    time.Time     // when a piece of it was last queued
-	began    time.Time     // when it was last cut and started
-	runAir   time.Duration // time on the air of the run of pieces now going
-	yield    bool          // the run was ended to let others in
-	has      spans         // what has arrived, by the receiver's lists
-	hasAt    Addr          // and which station has it
+	n         *Node
+	it        *Item
+	target    Addr
+	frags     [][]byte
+	packed    []byte // the message as it goes to that station: see pack
+	packedAs  byte
+	packedFor Addr
+	todo      []int
+	polls     int
+	timer     *Timer
+	places    []Addr // mailboxes to try if the addressee cannot be reached
+	started   bool
+	over      bool
+	moves     int           // times it went on by another radio or another way
+	big       bool          // cut into full-size pieces for a fast link
+	round     int           // counts the cuts
+	wasBig    bool          // and has been at some time: fast pieces were tried
+	probes    int           // times the link was measured before cutting
+	by        *port         // the radio it goes by
+	cut       int           // the frame size it was cut for, when big
+	ran       bool          // the piece before this one went unacknowledged, in a run
+	stumbled  int           // lost pieces on the links to the target when it was cut
+	moved     time.Time     // when a piece of it was last queued
+	began     time.Time     // when it was last cut and started
+	runAir    time.Duration // time on the air of the run of pieces now going
+	yield     bool          // the run was ended to let others in
+	has       spans         // what has arrived, by the receiver's lists
+	hasAt     Addr          // and which station has it
 	// when each piece of this cut last went out in a run
 	sent map[int]time.Time
 
@@ -810,6 +813,9 @@ func (n *Node) sendStatus(to Addr, id MailID, code byte, rest []byte) {
 		// Like an acknowledgement it ends by saying how well the piece was heard.
 		n.folded = true
 		g := &Frame{Type: TStatus, Hops: byte(n.Cfg.HopLimit), Next: to, Src: n.Cfg.Call, Dst: to, ID: f.ID, Payload: append(append([]byte(nil), b...), p.heardAs(to)...)}
+		if code == stAccepted && n.tell[to] {
+			g.Payload = append(g.Payload, squeezeTail...)
+		}
 		p.statusTurn(g, code == stAccepted)
 		p.enqueue(&txItem{f: g, prio: prioAck, done: func(ok bool) {
 			if !ok && !n.stopped {
@@ -839,8 +845,8 @@ func (n *Node) onStatus(f *Frame) {
 		return
 	}
 	it := x.it
-	if code == stAccepted && tailSays(r.b) {
-		n.noteSqueeze(f.Src, true)
+	if code == stAccepted && tailSays(r.b)&ackSqueeze != 0 {
+		n.noteSqueeze(f.Src, tailSays(r.b))
 	}
 	switch code {
 	case stPartial:
@@ -956,6 +962,9 @@ func (n *Node) onStatus(f *Frame) {
 			return
 		}
 		if key := n.receiptKey(it, r); key != nil {
+			if it.Mail.Kind == KindMail {
+				n.hasKey[x.target] = true // it came with a message, this one or an earlier one
+			}
 			x.end()
 			n.delivered(it, n.checkKey(it.Mail.To, key))
 		}
@@ -1148,7 +1157,7 @@ func (n *Node) onData(f *Frame) {
 		m.timer = n.after(d, func() { n.askWhenFree(k, m, 0) })
 		return
 	}
-	if total > 1 && m.bad < 2 && !fits(id, blob) {
+	if total > 1 && m.bad < 2 && !n.fits(f.Src, id, blob) {
 		m.mixed()
 		m.timer = n.after(25*time.Second, func() { n.askWhenFree(k, m, 0) })
 		n.askMissing(k, m)
@@ -1199,12 +1208,16 @@ func (n *Node) askMissing(k rxKey, m *rxMail) {
 }
 
 func (n *Node) complete(from Addr, id MailID, blob []byte) {
-	trail, m, err := openMail(blob)
+	trail, m, err := n.open(from, id, blob)
 	if err != nil || m.ID != id {
 		n.logf("Refused mail from %s: %v", from, err)
 		n.sendStatus(from, id, stDamaged, nil)
 		return
 	}
+	// A receipt that stands in for the acknowledgement has no room for flags
+	// that an older version would read past. So whoever still sends the longer
+	// forms is told in it only once it has shown that it knows these bytes.
+	n.tell[from] = !n.Cfg.Plain && n.Store.State.Mixed[from.String()] && !isMixed(blob)
 	now := n.L.Now()
 	if n.boardMail(from, m) {
 		return

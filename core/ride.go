@@ -62,8 +62,16 @@ func (p *port) noteRides(f *Frame) {
 	if f.Type == TAck {
 		if nb := p.n.nb[f.Prev]; nb != nil {
 			nb.rides = len(f.Payload) >= 7 && f.Payload[6]&ackRides != 0
-			p.n.noteSqueeze(f.Prev, len(f.Payload) >= 7 && f.Payload[6]&ackSqueeze != 0)
+			flags := byte(0)
+			if len(f.Payload) >= 7 {
+				flags = f.Payload[6]
+			}
+			p.n.noteSqueeze(f.Prev, flags)
 		}
+		return
+	}
+	if f.Type == TStatus {
+		p.n.readTail(f)
 		return
 	}
 	if t := p.waiting; f.Type == TChat && f.NoAck && t != nil && t.f.Next == f.Prev {

@@ -125,9 +125,9 @@ func (m *rxMail) cutAgain(i, total int, b []byte) bool {
 }
 
 // fits says whether the pieces make up the message they are to be.
-func fits(id MailID, blob []byte) bool {
-	_, m, err := openMail(blob)
-	return err == nil && m.ID == id
+func (n *Node) fits(from Addr, id MailID, blob []byte) bool {
+	_, m, err := n.open(from, id, blob)
+	return err == nil && m.ID == id || err == errNoKey // whole for all we can tell
 }
 
 // mixed drops what may come from another cut when all the pieces are there
