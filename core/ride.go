@@ -41,9 +41,10 @@ const (
 	longPieces = 5                       // a message in this many pieces or more is a long one
 	rideFrames = 2                       // ahead of one piece or answer
 
-	gapSlot = 1600 * time.Millisecond // in a busy chat those who wait for a gap start this far apart
-	gapLate = 300 * time.Millisecond  // one who is later than this lets it pass
-	gapMore = 600 * time.Millisecond  // and the gap is this much longer
+	gapSlot       = 1600 * time.Millisecond // in a busy chat those who wait for a gap start this far apart
+	gapLate       = 300 * time.Millisecond  // one who is later than this lets it pass
+	groupAfterFor = 40 * time.Second        // so long after a message for several each who chats keeps to its own moment
+	gapMore       = 600 * time.Millisecond  // and the gap is this much longer
 )
 
 // shortCut says whether a long message for a neighbour goes in pieces of half
@@ -669,10 +670,14 @@ func (p *port) chatTurn(t *txItem) time.Duration {
 	all := append(n.chatOthers(), n.Cfg.Call)
 	// In an order drawn from that frame, so that two who do not know of the
 	// same stations still agree on which of them goes first.
+	over := p.groupOver()
 	draw := func(a Addr) uint32 {
+		if over {
+			return 0 // what they heard last may differ after two have met, so by callsign
+		}
 		return crc32.ChecksumIEEE(a[:]) * (p.refID*2 + 1) >> 8
 	}
-	slices.SortFunc(all, func(a, b Addr) int { return cmp.Compare(draw(a), draw(b)) })
+	slices.SortFunc(all, func(a, b Addr) int { return cmp.Or(cmp.Compare(draw(a), draw(b)), bytes.Compare(a[:], b[:])) })
 	if p.between() {
 		all = slices.DeleteFunc(all, func(a Addr) bool { return a == p.navFrom || a == p.navTo })
 	}
@@ -686,6 +691,9 @@ func (p *port) chatTurn(t *txItem) time.Duration {
 	}
 	if p.quiet.After(free) {
 		free = p.quiet // the last one still lets go of its transmitter until then
+	}
+	if over {
+		free = p.lastGroup // nor do all know when the channel came free
 	}
 	if t.f.Type == TData {
 		return max(0, free.Add(2*gapSlot+gapMore).Sub(now)) // whoever has a line goes first
@@ -705,6 +713,9 @@ func (p *port) chatTurn(t *txItem) time.Duration {
 // ownMoment says whether a frame waits for its own moment: while lines come
 // thick and fast chat does, and calls, and mail that begins or had no answer.
 func (p *port) ownMoment(t *txItem) bool {
+	if p.groupOver() && (t.first || t.prio != prioAck && (t.f.Type == TChat || t.f.Type == THello)) {
+		return true
+	}
 	if t.prio == prioAck || t.quick || p.n.netPort() != p || !p.n.chatRushed() {
 		return false
 	}
@@ -717,6 +728,17 @@ func (p *port) ownMoment(t *txItem) bool {
 		return t.f.Src == p.n.Cfg.Call && (p.lost > 0 || !p.mailEnd.IsZero() || p.n.L.Now().Sub(p.lastMail) > 6*time.Second)
 	}
 	return false
+}
+
+// groupOver says whether a message for several ended a moment ago and nobody
+// has handed out turns since. All those who had to wait for it see its end at
+// the same time. They started within half a second of each other, and a second
+// time together after that.
+func (p *port) groupOver() bool {
+	n, now := p.n, p.n.L.Now()
+	return !p.lastGroup.IsZero() && now.Sub(p.lastGroup) < groupAfterFor && p == n.netPort() && len(n.chatOthers()) >= 2 &&
+		!p.between() && !n.mailOpen() && !p.rideSoon() &&
+		(n.ct.net.host == n.Cfg.Call || n.ct.net.hostAt.Before(p.lastGroup))
 }
 
 // bundle puts other lines of ours that wait for the channel in the same frame:

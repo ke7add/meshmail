@@ -86,6 +86,7 @@ type chatNet struct {
 	known   map[Addr]bool // stations that showed that they do read them
 	led     map[Addr]bool // and that have handed out turns
 	alone   int           // rounds in a row that nobody at all was heard in
+	shifted bool          // this round begins later than it should, see netStep
 	rest    time.Time     // no leading before this
 	met     time.Time     // when lines last met, or nearly
 	old     map[Addr]bool // stations whose line or greeting showed that they do not read packs
@@ -702,6 +703,35 @@ func (n *Node) netLoosen(p *port) {
 	n.netScatter()
 }
 
+// netGather takes lines of our own that wait in the queue one by one, as they
+// do beside mail, into what goes with the turns. The turns keep the queue shut,
+// so that such a line waited until the chat paused.
+func (n *Node) netGather(p *port) {
+	k := &n.ct.net
+	mine := func(t *txItem) *ChatLine {
+		if t.f.Type != TChat || t.make != nil || t.turn || t.prio == prioAck || t.f.Src != n.Cfg.Call || len(t.f.Payload) < 6 || t.f.Payload[0] != chatLine {
+			return nil
+		}
+		for _, l := range n.ct.lines {
+			if l.Mine && l.Num == binary.BigEndian.Uint32(t.f.Payload[2:]) && l.net == 0 {
+				return l
+			}
+		}
+		return nil
+	}
+	for _, q := range [2]*[]*txItem{&p.rides, &p.q} {
+		*q = slices.DeleteFunc(*q, func(t *txItem) bool {
+			l := mine(t)
+			if l == nil {
+				return false
+			}
+			l.net, l.due = netWaits, false
+			k.pend = append(k.pend, &packRec{l: l, src: n.Cfg.Call, line: true, at: n.L.Now()})
+			return true
+		})
+	}
+}
+
 // netFlush puts a pack in the queue. What goes in it is settled only as it
 // leaves, so all that comes while the channel is busy goes along.
 func (n *Node) netFlush(p *port, since time.Time) {
@@ -851,12 +881,23 @@ func (n *Node) netStep() {
 			}
 			return
 		}
+		if !k.shifted && len(k.spoke) > 0 && !n.netReached() {
+			// Somebody spoke, and nobody has our last turns. Most likely
+			// another leads at the very same moments and the rounds are of one
+			// length, so that they would go on meeting (with the real modem,
+			// 2 Jan 2027: three rounds running). One of us must be heard.
+			k.shifted = true
+			k.stepTm = n.after(n.jitter(200, 4000), n.netStep)
+			return
+		}
+		k.shifted = false
 	}
 	if !k.leading {
 		for a := range k.silent {
 			delete(k.silent, a)
 		}
 	}
+	n.netGather(p)
 	n.netMissing()
 	over := len(k.pend) == 0
 	calm := n.netCalm()
@@ -871,10 +912,11 @@ func (n *Node) netStep() {
 		n.netNewHost()
 		k.recs, k.acked = nil, map[Addr]map[byte]time.Time{}
 	}
+	first := !k.leading
 	k.leading, k.host, k.hostAt = true, n.Cfg.Call, now
 	var slots []netSlot
 	start := now
-	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioAck, again: func() {
+	p.enqueue(&txItem{f: &Frame{Type: TChat, Payload: []byte{chatPack}}, prio: prioAck, first: first, again: func() {
 		n.netStepIn(500 * time.Millisecond)
 	}, hold: func() bool {
 		// Another may have taken the lead while this waited. Its numbers are
@@ -950,6 +992,17 @@ func (n *Node) netStep() {
 		p.setNav(k.until)
 		n.netStepIn(d)
 	}})
+}
+
+// netReached says whether anybody has the last turns that we gave out.
+func (n *Node) netReached() bool {
+	k := &n.ct.net
+	for _, got := range k.acked {
+		if n.netFresh(got[k.num]) {
+			return true
+		}
+	}
+	return false
 }
 
 // netTells says whether the chat is small enough for receipts in a pause.
@@ -1512,8 +1565,14 @@ func (n *Node) onPack(p *port, f *Frame) {
 		}
 	}
 	k.out = nil
+	n.netGather(p)
 	for _, l := range c.lines {
-		if l.Mine && l.net == 0 && l.Status == "sent" && now.Sub(l.wrote) < 20*time.Second && len(l.packs) == 0 && l.Passed == None {
+		if !l.Mine || l.due || len(l.packs) > 0 || l.Passed != None {
+			continue
+		}
+		unheard := (l.net == 0 || l.net == netSent) && l.tries > 0 && l.tries < 5 && len(l.Heard) == 0 && p.lastGroup.After(l.wrote) && now.Sub(l.wrote) < chatStale &&
+			!slices.ContainsFunc(k.pend, func(r *packRec) bool { return r.l == l }) // it met another each time, when a message for several had ended
+		if unheard || l.net == 0 && l.Status == "sent" && now.Sub(l.wrote) < 20*time.Second {
 			l.net = netWaits
 			k.pend = append(k.pend, &packRec{l: l, src: n.Cfg.Call, line: true, at: l.wrote})
 		}

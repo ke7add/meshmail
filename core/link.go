@@ -45,6 +45,7 @@ type txItem struct {
 	answer    bool // it goes in place of an acknowledgement, and whoever asked keeps quiet for it
 	came      bool // something came after this question, so its answer was most likely sent and not heard
 	gave      bool // and that has been waited for
+	first     bool // the first round of a station that begins to lead the chat
 	timed     bool // it starts at a time that was picked to follow the others
 	tries     int
 	putOff    int  // times this call has been put off
@@ -71,21 +72,22 @@ type airUse struct {
 
 // port is one radio: it takes turns on the channel, repeats and acknowledges.
 type port struct {
-	n        *Node
-	i        int
-	name     string
-	m        Modem
-	q        []*txItem
-	rides    []*txItem // chat waiting to go along with mail: see ride.go
-	sending  bool
-	waiting  *txItem
-	calls    map[Addr]*txItem // calls to one station that wait outside the queue: see calls.go
-	waitTm   *Timer
-	tryTm    *Timer
-	spread   bool      // and that is a call's wide turn among many
-	pause    *Timer    // until a message for several stations leaves others a moment: see groupPause
-	talkAt   time.Time // when the answers to it are over, and the lines of those who said that they have one
-	talkRoom bool      // and whether others get a moment then
+	n         *Node
+	i         int
+	name      string
+	m         Modem
+	q         []*txItem
+	rides     []*txItem // chat waiting to go along with mail: see ride.go
+	sending   bool
+	waiting   *txItem
+	calls     map[Addr]*txItem // calls to one station that wait outside the queue: see calls.go
+	waitTm    *Timer
+	tryTm     *Timer
+	spread    bool      // and that is a call's wide turn among many
+	lastGroup time.Time // when a frame of a message for several was last heard or sent
+	pause     *Timer    // until a message for several stations leaves others a moment: see groupPause
+	talkAt    time.Time // when the answers to it are over, and the lines of those who said that they have one
+	talkRoom  bool      // and whether others get a moment then
 
 	groupTill time.Time // until then this station may still be asked for an answer to one
 	groupNot  MailID    // the one that it has no more part in
@@ -498,7 +500,8 @@ func (p *port) kick() {
 		again = true
 	case t.answer && p.lost > 0 && p.lost <= 2 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second:
 		gap = p.n.jitter(50, 300)
-	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next):
+	case p.lost > 0 && p.n.L.Now().Sub(p.lostAt) < 20*time.Second && t.f.Next != Everyone && !isList(t.f) && !p.n.othersNear(t.f.Next) && !(t.f.Type == THello && t.f.Next == p.n.home):
+		// (Not so for a call to our cloud: others may hear it and not us.)
 		// Only the two of us are about, so an unanswered frame met either
 		// noise or a frame that the other station sent at the same moment.
 		// Then its frame went unanswered too, at about the same time as
@@ -897,6 +900,9 @@ func (p *port) transmit(t *txItem) {
 		p.trace("sent", t.f, len(data))
 		p.sending = false
 		p.lastAir, p.refID = n.L.Now(), t.f.ID
+		if t.f.Type == TGroup {
+			p.lastGroup = p.lastAir // the others count from its end
+		}
 		p.runTill = time.Time{}
 		if p.lastAir.Before(n.roomTill) && t.f.Type == TAck {
 			// Others start after this one.
@@ -1216,6 +1222,9 @@ func (p *port) sawMail(f *Frame) {
 	}
 	if f.Type == TData || f.Type == TStatus || f.Type == TProbe || f.Type == TGroup {
 		p.lastMail = p.n.L.Now()
+		if f.Type == TGroup {
+			p.lastGroup = p.lastMail
+		}
 		if p.mailEnd = (time.Time{}); f.Type == TStatus && len(f.Payload) > 8 && f.Payload[8] != stPartial {
 			p.mailEnd = p.lastMail
 		}

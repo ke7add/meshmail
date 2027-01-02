@@ -522,7 +522,7 @@ func (n *Node) hello(ask bool) {
 			base = 5 * time.Second // nobody at all yet, and so no mail to get in the way of
 		}
 		if d := n.callAgain(); d > 0 && d < base<<n.lonely {
-			n.sendHelloIn(d, true)
+			n.sendHelloIn(d, !n.isRepeater()) // all who know a cloud would answer it, and it only says that it is here
 			n.repeating = true
 			return
 		}
