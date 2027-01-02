@@ -34,6 +34,7 @@ const (
 	ackBrief  = 32 // in an acknowledgement's seventh byte: reads the brief header
 	hereBrief = 8  // the same in "I am here"
 	gotBrief  = 4  // and in the byte after receipts alone
+	gotIdle   = 8  // in the same byte: the lines have come, but nobody has had a screen open for a while
 )
 
 // encodeBrief is Encode with the brief header. Only a frame to everyone has one.

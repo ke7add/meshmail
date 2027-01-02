@@ -85,10 +85,11 @@ type ChatLine struct {
 	At     time.Time `json:"at"` // when it was written or came in, by this computer's clock
 	Text   string    `json:"text"`
 	Mine   bool      `json:"mine"`
-	Status string    `json:"status"` // for our own: waiting, sent, again (sent a second time), failed
-	Passed Addr      `json:"passed"` // the cloud first heard passing it on
-	Heard  []Addr    `json:"heard"`  // who has said they got it
-	Key    string    `json:"key"`    // empty: signed with the key known for its sender; new: that key is not known yet; changed: it is another
+	Status string    `json:"status"`         // for our own: waiting, sent, again (sent a second time), failed
+	Passed Addr      `json:"passed"`         // the cloud first heard passing it on
+	Heard  []Addr    `json:"heard"`          // who has said they got it
+	Idle   []Addr    `json:"idle,omitempty"` // and of those, the ones with nobody at the screen
+	Key    string    `json:"key"`            // empty: signed with the key known for its sender; new: that key is not known yet; changed: it is another
 
 	wrote  time.Time // on the loop's clock
 	tries  int       // times it has gone out
@@ -229,7 +230,7 @@ func (n *Node) ChatLeave() {
 }
 
 // ChatLook notes that someone has a screen open. With none open for a while
-// the station no longer says that it has got a line.
+// the station says that it has got a line only as chatSays tells.
 func (n *Node) ChatLook() {
 	if n.ct.in {
 		n.ct.looked = n.L.Now()
@@ -238,6 +239,20 @@ func (n *Node) ChatLook() {
 
 func (n *Node) chatAttended() bool {
 	return n.ct.in && (n.OnChat != nil || n.L.Now().Sub(n.ct.looked) < chatAway)
+}
+
+// chatSays says whether this station tells that a line has come. With nobody at
+// the screen it does so only for the one other in the chat, who would send the
+// line again and again for want of a word; chatIdle then says how it is.
+func (n *Node) chatSays() bool {
+	return n.chatAttended() || n.ct.in && len(n.chatOthers()) == 1
+}
+
+func (n *Node) chatIdle() byte {
+	if n.chatAttended() {
+		return 0
+	}
+	return gotIdle
 }
 
 // ChatSend sends a line to everyone in reach.
@@ -691,7 +706,7 @@ func (n *Node) chatGiveIn(from Addr, d time.Duration) {
 func (n *Node) chatGive() {
 	c := &n.ct
 	b, hops, refs := n.chatOwing(chatAlone)
-	if len(refs) == 0 || !n.chatAttended() {
+	if len(refs) == 0 || !n.chatSays() {
 		return
 	}
 	for _, p := range n.ports {
@@ -713,7 +728,7 @@ func (n *Node) chatGive() {
 	}
 	was := c.owed
 	c.owed = map[chatRef]chatOwed{}
-	reads := n.saysBrief(gotBrief)
+	reads := n.saysBrief(gotBrief) | n.chatIdle()
 	if n.netPort() != nil {
 		reads |= 1 // it reads packs
 	}
@@ -848,6 +863,14 @@ func (n *Node) onChat(p *port, f *Frame) {
 			c.net.reads(f.Src, marked)
 		}
 	}
+	var had []*ChatLine // lines of ours that it had said it has before this
+	if kind == chatGot {
+		for _, l := range c.lines {
+			if l.Mine && slices.Contains(l.Heard, f.Src) {
+				had = append(had, l)
+			}
+		}
+	}
 	if kind == chatLine || kind == chatGot {
 		for i := int(r.u8()); i > 0 && !r.bad; i-- {
 			a, k := r.addr(), r.u32()
@@ -868,6 +891,14 @@ func (n *Node) onChat(p *port, f *Frame) {
 	if kind == chatGot {
 		c.net.reads(f.Src, len(r.b) > 0 && r.b[0]&1 != 0)
 		n.readsBrief(f.Src, len(r.b) > 0 && r.b[0]&gotBrief != 0)
+		if len(r.b) > 0 && r.b[0]&gotIdle != 0 && key == "" {
+			for _, l := range c.lines {
+				if l.Mine && slices.Contains(l.Heard, f.Src) && !slices.Contains(had, l) {
+					l.Idle = append(l.Idle, f.Src)
+					n.chatSave()
+				}
+			}
+		}
 		if len(r.b) > 1 && key == "" {
 			n.readWord(p, f.Src, r.b[1])
 		}
@@ -894,7 +925,7 @@ func (n *Node) onChat(p *port, f *Frame) {
 		if text == "" || len(text) > 2*maxChatSize {
 			return
 		}
-		if n.chatAttended() {
+		if n.chatSays() {
 			wait := chatTurn
 			if pass {
 				wait += chatPassIn + p.chatAir(len(f.Payload)) // after it has been passed on
@@ -942,7 +973,7 @@ func (n *Node) chatTaken(a Addr, num uint32) {
 // signature, so a large one is not trusted. It says whether the frame will go.
 func (n *Node) chatPassOn(f *Frame) bool {
 	c, now := &n.ct, n.L.Now()
-	if o, ok := n.duo(); ok && o == f.Src && n.chatAttended() && len(f.Payload) > 0 && f.Payload[0] != chatHere && f.Payload[0] != chatLeft {
+	if o, ok := n.duo(); ok && o == f.Src && n.chatSays() && len(f.Payload) > 0 && f.Payload[0] != chatHere && f.Payload[0] != chatLeft {
 		return false // our receipt is shorter, and nobody else is to read it
 	}
 	hops := min(f.Hops, MaxChatHops)

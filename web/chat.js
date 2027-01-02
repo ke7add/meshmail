@@ -20,10 +20,11 @@ function newTalk() {
 // What became of a line of our own.
 function lineStatus(l) {
   const by = l.passed ? "passed on by " + l.passed : "";
-  if (l.heard.length) return "Got by " + l.heard.join(", ") + (by ? ", " + by : "");
+  const idle = l.idle || [], read = l.heard.filter(c => !idle.includes(c));
+  if (l.heard.length) return [read.length ? "Got by " + read.join(", ") : "", idle.length ? (read.length ? "reached " : "Reached ") + idle.join(", ") + ", where nobody has the page open" : "", by].filter(Boolean).join(", ");
   if (l.status === "waiting") return S.chat.busy ? "Waiting for mail on the channel" : "Waiting for the channel";
   if (l.status === "failed") return "Not sent";
-  return (l.status === "again" ? "Sent twice" : "Sent") + (by ? ", " + by : "") + (by ? "" : ". Nobody has said they got it" + (l.status === "again" ? "" : " yet"));
+  return (l.status === "again" ? "Sent more than once" : "Sent") + (by ? ", " + by : "") + (by ? "" : ". Nobody has said they got it" + (l.status === "again" ? "" : " yet"));
 }
 
 // A line that had to be sent again can come after the writer's next one. Within
